@@ -5,6 +5,10 @@
         android:name="android.hardware.vulkan.version"
         android:required="false" />
 
+    <queries>
+        <package android:name="com.termux" />
+    </queries>
+
     <application
         android:name=".OrtApp"
         android:allowBackup="true"
@@ -29,10 +33,6 @@
             android:exported="false"
             android:parentActivityName=".ui.MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden" />
-
-        <queries>
-            <package android:name="com.termux" />
-        </queries>
     </application>
 
 </manifest>
