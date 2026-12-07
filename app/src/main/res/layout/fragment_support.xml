@@ -64,6 +64,27 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:layout_marginBottom="8dp"
+            android:text="原生安卓（建议）" />
+
+        <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.Ort.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <TextView
+                style="@style/Text.Body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:padding="18dp"
+                android:text="运行原生 Android 虚拟机时，建议选用已预置 Magisk（root 级）与 LSPosed（LSP）的镜像；也可在可写系统中自行安装。应用本身不内置 Magisk/LSP 二进制，需由镜像或用户操作提供。" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <TextView
+            style="@style/Text.Label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:layout_marginBottom="8dp"
             android:text="引擎说明" />
 
         <com.google.android.material.card.MaterialCardView
@@ -76,7 +97,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:padding="18dp"
-                android:text="QEMU / TCG 引擎位置：\napp 私有 nativeLibraryDir/libqemu-system-aarch64.so\n\n没有硬件加速时使用 TCG 软件模拟，速度较慢。\n放入引擎后，系统库里的镜像即可直接启动。" />
+                android:text="QEMU / TCG 引擎位置：\napp 私有 nativeLibraryDir/libqemu-system-aarch64.so\n\n没有硬件加速时使用 TCG 软件模拟，速度较慢。\n放入引擎后，系统库里的镜像即可通过虚拟机启动。" />
         </com.google.android.material.card.MaterialCardView>
     </LinearLayout>
 </androidx.core.widget.NestedScrollView>

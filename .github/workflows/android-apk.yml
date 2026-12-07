@@ -1,4 +1,4 @@
-name: Android APK (debug)
+name: Android APK
 
 on:
   workflow_dispatch:
@@ -27,14 +27,14 @@ jobs:
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Build debug APK
+      - name: Build release APK (signed)
         run: |
           chmod +x gradlew 2>/dev/null || true
-          ./gradlew --no-daemon :app:assembleDebug
+          ./gradlew --no-daemon :app:assembleRelease
 
-      - name: Upload APK
+      - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
-          name: ort-ui-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: ort-ui-apk
+          path: app/build/outputs/apk/release/*.apk
 

@@ -25,39 +25,33 @@ class SupportFragment : Fragment() {
     private val rows = listOf(
         Row(
             "A",
-            "Android（AOSP / LineageOS / GSI）",
-            "含 boot 分区的完整镜像，或带分区表的磁盘镜像（.img / .qcow2）。需要 QEMU 引擎已放入应用。",
-            "可运行", TONE_OK
+            "Android（AOSP / LineageOS / GSI，目标 API 37）",
+            "建议使用已预置 Magisk（root）与 LSPosed（LSP）的原生安卓镜像，或由用户在可写系统中自行刷入；导入完整可引导镜像（.img/.qcow2，或含 boot+system 的包）后通过 QEMU 虚拟机运行（最低宿主 Android 12）。",
+            "虚拟机", TONE_OK
         ),
         Row(
             "L",
             "Linux（vmlinuz + initrd + rootfs）",
-            "QEMU 直接挂载内核与根文件系统，是最容易跑起来的一类镜像。",
-            "可运行", TONE_OK
+            "QEMU 直接加载内核与根文件系统，适合作为辅助系统或工具环境。",
+            "虚拟机", TONE_OK
         ),
         Row(
             "V",
-            "厂商 ROM 卡刷包（HyperOS / ColorOS / OriginOS）",
-            "官方卡刷包带机型校验与加密分区，只能刷真机，不能作为虚拟机磁盘引导。",
-            "部分", TONE_WARN
-        ),
-        Row(
-            "O",
-            "Android 官方 OTA 更新包",
-            "payload.bin / system.new.dat 需要先转换成磁盘镜像，本应用不做刷机包转换。",
-            "不支持", TONE_ERR
+            "厂商定制 ROM（HyperOS / ColorOS / OriginOS 等）",
+            "通过虚拟机方案尝试运行：若提供可用磁盘镜像或可引导镜像文件可尝试启动；纯卡刷包仍可能无法引导。",
+            "虚拟机尝试", TONE_WARN
         ),
         Row(
             "i",
-            "iOS / iPadOS（.ipsw）",
-            "系统只在 Apple 设备上合法运行，镜像不对外分发，也没有可用的 ARM 模拟路径。",
-            "不支持", TONE_ERR
+            "iOS（按虚拟机方案尝试）",
+            "不提供官方 IPSW 分发；若你拥有可虚拟化的磁盘镜像，可导入后尝试以 QEMU 启动，实际可用性取决于镜像与驱动。",
+            "虚拟机尝试", TONE_WARN
         ),
         Row(
             "H",
-            "HarmonyOS NEXT",
-            "系统镜像未开放下载，缺少公开的虚拟化文档与镜像，无法引导。",
-            "不支持", TONE_ERR
+            "HarmonyOS / HarmonyOS NEXT（按虚拟机方案尝试）",
+            "无官方公开虚拟化镜像；若你有可引导的磁盘/分区镜像可尝试导入虚拟机启动，成功与否视镜像而定。",
+            "虚拟机尝试", TONE_WARN
         )
     )
 

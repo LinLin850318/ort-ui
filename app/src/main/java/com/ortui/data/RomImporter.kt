@@ -233,56 +233,55 @@ class RomImporter(
 
         return when {
             has(".ipsw", "kernelcache") -> Detection(
-                ImageKind.IOS, arch, null, false,
-                "iOS 系统镜像",
-                "识别为 iOS（.ipsw）。iOS 只在 Apple 设备上合法运行，系统镜像不可分发，" +
-                    "也没有可在 Android 上使用的模拟器，因此无法导入运行。"
+                ImageKind.IOS, arch, discImage ?: names.firstOrNull { n ->
+                    val l = n.lowercase(Locale.US); l.endsWith(".dmg") || l.endsWith(".img") || l.endsWith(".qcow2") || l.endsWith(".raw")
+                }, true,
+                "iOS 相关镜像（需用户自备可虚拟化磁盘镜像）",
+                "识别到 iOS 相关文件。若你导入的是可用于虚拟化的磁盘镜像（如 .qcow2/.img），本应用将尝试通过 QEMU 启动；官方 IPSW 通常不可直接作为通用虚拟机磁盘使用。"
             )
 
             has(".hap", "harmony", "ohos", "hmos") -> Detection(
-                ImageKind.HARMONY, arch, null, false,
-                "HarmonyOS 系统镜像",
-                "识别为 HarmonyOS / OpenHarmony 镜像。官方未开放可虚拟化的系统镜像，" +
-                    "无法在 QEMU 中引导，因此不支持导入。"
+                ImageKind.HARMONY, arch, discImage ?: systemPart ?: bootPart, discImage != null || systemPart != null,
+                "HarmonyOS/Harmony 相关镜像（以导入的磁盘/分区文件为准）",
+                "识别到 HarmonyOS 相关标记。若包内包含可启动磁盘镜像或可挂载分区，将尝试以 QEMU 方式加载；具体能否启动取决于镜像格式与内核。"
             )
 
             has("miui", "hyperos", "coloros", "originos", "flyme", "oneui", "oxygenos", "emui") -> Detection(
-                ImageKind.VENDOR, arch, bootPart, false,
-                "厂商卡刷包 / 固件",
-                "识别为厂商 ROM 卡刷包。这类包只用于通过 Recovery 刷入真机，" +
-                    "包含加密的分区与机型校验，无法作为虚拟机磁盘启动。"
+                ImageKind.VENDOR, arch, discImage ?: systemPart ?: bootPart, discImage != null || bootPart != null || systemPart != null,
+                "厂商定制 ROM 包（虚拟机方案：按镜像/分区尝试启动）",
+                "识别为厂商定制 ROM 相关文件。若包含可用磁盘镜像（.img/.qcow2）或 boot/system 等分区文件，本应用会尝试通过 QEMU 以虚拟机方式加载；刷机包的专有格式可能无法直接引导。"
             )
 
             has("payload.bin") || (has("system.new.dat", "system.new.dat.br") && bootPart != null) -> Detection(
-                ImageKind.ANDROID_OTA, arch, bootPart, false,
-                "Android 官方 OTA 包",
-                "识别为 OTA 更新包（payload.bin / new.dat）。它需要先解包并转换成磁盘镜像，本应用不做刷机包转换。"
+                ImageKind.ANDROID_OTA, arch, discImage ?: bootPart ?: systemPart, discImage != null || (bootPart != null && systemPart != null),
+                "Android OTA 包（需先转换为可引导镜像）",
+                "识别为 OTA 更新包。建议先用第三方工具解包转换为可引导的 .img/.qcow2，再导入本应用以虚拟机方式运行。"
             )
 
             has("vmlinuz", "bzimage", "initrd", "initramfs") -> Detection(
                 ImageKind.LINUX, arch, bootPart ?: systemPart ?: discImage, true,
                 "Linux 内核 + 根文件系统",
-                "可直接作为 QEMU 内核与 initrd 启动。"
+                "可尝试作为 QEMU 内核与 initrd 启动（若提供）。"
             )
 
             discImage != null -> Detection(
                 if (haystack.contains("gsi")) ImageKind.ANDROID_GSI else ImageKind.ANDROID,
                 arch, discImage, true,
-                "完整磁盘镜像",
-                "含分区表的磁盘镜像，可直接挂载为 virtio 磁盘启动。"
+                "完整磁盘镜像（虚拟机）",
+                "含磁盘镜像文件，将通过 QEMU 挂载启动。"
             )
 
             bootPart != null && systemPart != null -> Detection(
                 ImageKind.ANDROID, arch, bootPart, true,
-                "boot 分区 + system 分区",
-                "使用 boot.img 作内核、system 作根分区启动。需要 QEMU 引擎已就位。"
+                "boot + system（尝试虚拟机引导）",
+                "检测到 boot.img/system.img，将尝试生成 QEMU 启动参数（需要内核/镜像兼容）。"
             )
 
             systemPart != null -> Detection(
                 if (haystack.contains("gsi")) ImageKind.ANDROID_GSI else ImageKind.ANDROID,
                 arch, systemPart, false,
                 "仅 system 分区",
-                "只有 system 分区，缺少内核与分区表，无法单独引导。请导入含 boot.img 的完整包或磁盘镜像。"
+                "只有 system 分区，缺少可引导内核/分区表。建议导入完整磁盘镜像（.img/.qcow2）或包含 boot.img 的包以便虚拟机启动。"
             )
 
             else -> Detection(

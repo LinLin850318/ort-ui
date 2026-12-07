@@ -5,12 +5,21 @@ plugins {
 
 android {
     namespace = "com.ortui"
-    compileSdk = 36
+    compileSdk = 37
+
+    signingConfigs {
+        create("release") {
+            storeFile = file("../MoYun.jks")
+            storePassword = "DLAM For 2026"
+            keyAlias = "MoYun By DLAM"
+            keyPassword = "DLAM For 2026"
+        }
+    }
 
     defaultConfig {
         applicationId = "com.ortui.vm"
         minSdk = 31
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 1
         versionName = "1.0.0"
         vectorDrawables.useSupportLibrary = true
@@ -19,6 +28,7 @@ android {
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
@@ -38,7 +48,10 @@ android {
     }
 
     packaging {
-        resources.excludes += setOf("META-INF/*.kotlin_module")
+        resources {
+            excludes += setOf("META-INF/*.kotlin_module")
+            jniLibs.useLegacyPackaging = true
+        }
     }
 }
 
