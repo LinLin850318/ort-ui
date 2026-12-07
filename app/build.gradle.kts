@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.ortui"
-    compileSdk = 37
+    compileSdk = 35
 
     signingConfigs {
         create("release") {
@@ -19,7 +19,7 @@ android {
     defaultConfig {
         applicationId = "com.ortui.vm"
         minSdk = 31
-        targetSdk = 37
+        targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
         vectorDrawables.useSupportLibrary = true
