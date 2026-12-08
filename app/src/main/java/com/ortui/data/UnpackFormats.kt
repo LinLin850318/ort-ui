@@ -67,60 +67,61 @@ object UnpackFormats {
         var written = 0L
         val buffer = ByteArray(256 * 1024)
         for (chunkIndex in 0 until totalChunks) {
-            val type = try {
-                readLeShort(input)
+            try {
+                val type = readLeShort(input)
+                readLeShort(input) // reserved
+                val chunkBlocks = readLeInt(input).toLong() and 0xFFFFFFFFL
+                val totalSize = readLeInt(input).toLong() and 0xFFFFFFFFL
+                var payload = totalSize - chunkHeaderSize
+                skipFully(input, (chunkHeaderSize - 12).coerceAtLeast(0).toLong())
+                val outBytes = chunkBlocks * blockSize
+                when (type) {
+                    0xCAC1 -> { // raw
+                        var left = outBytes
+                        while (left > 0) {
+                            val n = input.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
+                            if (n <= 0) throw java.io.EOFException("sparse 数据提前结束")
+                            output.write(buffer, 0, n)
+                            left -= n
+                            written += n
+                            payload -= n
+                        }
+                    }
+                    0xCAC2 -> { // fill
+                        val fill = ByteArray(4)
+                        readFully(input, fill, 0, 4)
+                        payload -= 4
+                        var left = outBytes
+                        while (left > 0) {
+                            val n = minOf(left, buffer.size.toLong()).toInt()
+                            for (i in 0 until n step 4) {
+                                buffer[i] = fill[0]; buffer[i + 1] = fill[1]
+                                buffer[i + 2] = fill[2]; buffer[i + 3] = fill[3]
+                            }
+                            output.write(buffer, 0, n)
+                            left -= n
+                            written += n
+                        }
+                    }
+                    0xCAC3 -> { // don't care
+                        var left = outBytes
+                        while (left > 0) {
+                            val n = minOf(left, buffer.size.toLong()).toInt()
+                            java.util.Arrays.fill(buffer, 0, n, 0)
+                            output.write(buffer, 0, n)
+                            left -= n
+                            written += n
+                        }
+                    }
+                    else -> Unit // CRC32 等，直接跳过
+                }
+                skipFully(input, payload.coerceAtLeast(0))
             } catch (e: java.io.EOFException) {
                 throw java.io.IOException(
-                    "sparse 第 ${chunkIndex + 1}/$totalChunks 个 chunk 头读取失败（已写出 $written 字节）", e
+                    "sparse 头: 第 ${chunkIndex + 1}/$totalChunks 个 chunk 数据截断" +
+                        "（已写出 ${written / blockSize} 块 / $written 字节）", e
                 )
             }
-            readLeShort(input) // reserved
-            val chunkBlocks = readLeInt(input).toLong() and 0xFFFFFFFFL
-            val totalSize = readLeInt(input).toLong() and 0xFFFFFFFFL
-            var payload = totalSize - chunkHeaderSize
-            skipFully(input, (chunkHeaderSize - 12).coerceAtLeast(0).toLong())
-            val outBytes = chunkBlocks * blockSize
-            when (type) {
-                0xCAC1 -> { // raw
-                    var left = outBytes
-                    while (left > 0) {
-                        val n = input.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
-                        if (n <= 0) throw java.io.EOFException("sparse 数据提前结束")
-                        output.write(buffer, 0, n)
-                        left -= n
-                        written += n
-                        payload -= n
-                    }
-                }
-                0xCAC2 -> { // fill
-                    val fill = ByteArray(4)
-                    readFully(input, fill, 0, 4)
-                    payload -= 4
-                    var left = outBytes
-                    while (left > 0) {
-                        val n = minOf(left, buffer.size.toLong()).toInt()
-                        for (i in 0 until n step 4) {
-                            buffer[i] = fill[0]; buffer[i + 1] = fill[1]
-                            buffer[i + 2] = fill[2]; buffer[i + 3] = fill[3]
-                        }
-                        output.write(buffer, 0, n)
-                        left -= n
-                        written += n
-                    }
-                }
-                0xCAC3 -> { // don't care
-                    var left = outBytes
-                    while (left > 0) {
-                        val n = minOf(left, buffer.size.toLong()).toInt()
-                        java.util.Arrays.fill(buffer, 0, n, 0)
-                        output.write(buffer, 0, n)
-                        left -= n
-                        written += n
-                    }
-                }
-                else -> Unit // CRC32 等，直接跳过
-            }
-            skipFully(input, payload.coerceAtLeast(0))
         }
         output.flush()
         return written

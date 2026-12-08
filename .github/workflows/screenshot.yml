@@ -64,8 +64,8 @@ jobs:
             chmod +x scripts/screenshot.sh
             bash scripts/screenshot.sh
 
-      - name: Upload screenshot
+      - name: Upload screenshots
         uses: actions/upload-artifact@v4
         with:
           name: ort-ui-screenshot
-          path: screenshot.png
+          path: docs/screenshots/*.png
