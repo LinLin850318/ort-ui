@@ -38,7 +38,7 @@ object UnpackFormats {
                 raf.seek(1024)
                 val fsHead = ByteArray(4)
                 raf.readFully(fsHead)
-                if (leInt(fsHead, 0) == 0xF2F52010) return ImageFormat.F2FS
+                if (leInt(fsHead, 0) == 0xF2F52010.toInt()) return ImageFormat.F2FS
             }
             if (file.length() >= 1080 + 2) {
                 raf.seek(1080)

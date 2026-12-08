@@ -11,8 +11,7 @@ data class FieldCheck(
 ) {
     enum class Status { HIT, MISSING, MISMATCH, WILDCARD }
 
-    val label: String
-        get() = when (field) {
+    val label: String = when (field) {
             "vendor" -> "厂商"
             "brand" -> "品牌"
             "series" -> "系列"
