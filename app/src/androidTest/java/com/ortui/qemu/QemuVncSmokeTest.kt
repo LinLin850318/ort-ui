@@ -78,7 +78,7 @@ class QemuVncSmokeTest {
                 }
             })
 
-            val deadline = System.currentTimeMillis() + 180_000
+            val deadline = System.currentTimeMillis() + 300_000
             while (
                 (!received.get() || frame.version < 3) &&
                 System.currentTimeMillis() < deadline

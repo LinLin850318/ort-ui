@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- local VNC socket and the WebView TCP<->WebSocket bridge on 127.0.0.1 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <uses-feature
@@ -25,18 +24,13 @@
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden">
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <activity
-            android:name=".ui.ConsoleActivity"
-            android:exported="false"
-            android:parentActivityName=".ui.MainActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
 
         <activity
             android:name=".qemu.QemuVncActivity"

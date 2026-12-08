@@ -1,18 +1,20 @@
 package com.ortui.engine
 
+import com.ortui.model.DeviceProfile
 import com.ortui.model.SystemImage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * 演示引擎：不执行任何系统镜像，只按真实的启动顺序回放一份内核 / init 日志，
- * 用来验证控制台、状态机与停止流程。日志里明确标注这是模拟输出。
+ * 演示引擎：不执行任何系统镜像，只按真实启动顺序回放一份日志。
+ * 按所选机型配置输出对应厂商的启动阶段；所有日志明确标注「模拟输出」。
  */
-class SimulatedEngine : VmEngine {
+class SimulatedEngine(private val profile: DeviceProfile? = null) : VmEngine {
 
     override val name: String = "演示引擎（模拟输出）"
 
@@ -32,11 +34,11 @@ class SimulatedEngine : VmEngine {
     ): VmSession {
         val lines = bootLog(image)
         val job: Job = scope.launch {
-            onLine("[ort] 模拟运行：本次不执行真实镜像，仅回放启动日志。")
+            onLine("[ort] 模拟输出：${profile?.title ?: image.name}，本次不执行真实镜像，仅回放启动日志。")
             for (line in lines) {
-                if (!isActiveJob()) break
+                if (!isActive) break
                 onLine(line)
-                delay(140)
+                delay(120)
             }
             onExit(0)
         }
@@ -49,16 +51,95 @@ class SimulatedEngine : VmEngine {
         }
     }
 
-    private fun isActiveJob(): Boolean = true
+    private fun bootLog(image: SystemImage): List<String> {
+        val family = profile?.family.orEmpty()
+        val os = profile?.os.orEmpty()
+        return when {
+            family.contains("openharmony") || os.contains("openharmony", true) ->
+                openHarmonyLog()
+            family.contains("oppo") || family.contains("oneplus") || family.contains("realme") ||
+                os.contains("coloros", true) || os.contains("realme", true) -> colorOsLog()
+            family.contains("xiaomi") || family.contains("redmi") || os.contains("hyperos", true) ||
+                os.contains("miui", true) -> hyperOsLog()
+            else -> genericLog(image)
+        }
+    }
 
-    private fun bootLog(image: SystemImage): List<String> = listOf(
-        "QEMU emulator version 9.1.0 (demo replay)",
-        "machine: virt, cpu: max, smp: 4, memory: 2048 MiB",
-        "disk: ${image.bootDisk} (${image.arch})",
-        "[    0.000000] Booting Linux on physical CPU 0x0000000000 [0x410fd034]",
-        "[    0.000000] Linux version 6.6.30-android15-8 (demo@ort-ui)",
+    private fun deviceLine(): String {
+        val p = profile ?: return "通用演示设备"
+        return "${p.title}（${p.os}${if (p.osVersion.isNotBlank() && p.osVersion != "*") " " + p.osVersion else ""}${if (p.soc.isNotBlank() && p.soc != "*") " · " + p.soc else ""}）"
+    }
+
+    private fun hyperOsLog(): List<String> = listOf(
+        "[    0.000000] Linux version 6.6.30-android17-8 (demo@ort-ui) #1 SMP PREEMPT",
+        "[    0.000000] Machine model: qcom,sm8950 (模拟)",
+        "[    0.212100] virtio_blk virtio1: [vda] 4194304 512-byte logical blocks",
+        "[    0.431000] EXT4-fs (vda): mounted filesystem with ordered data mode",
+        "[    0.604719] Run /init as init process",
+        "[    0.910000] init: init first stage started!",
+        "[    0.980000] init: Loading SELinux policy",
+        "[    1.102000] bootloader: 解锁状态 unlocked=yes（模拟，非真实读取）",
+        "[    1.230000] HyperOS: init first stage · 澎湃 OS 启动",
+        "[    1.510000] HyperOS: mount system / vendor / product",
+        "[    1.820000] HyperOS: start miui-daemon / powerkeeper",
+        "[    2.010000] servicemanager: Xiaomi service manager started",
+        "[    2.240000] xiaomi: MiPush / 小米账号服务（模拟）",
+        "[    2.510000] xiaomi: 小爱同学 / 相册 AI 服务（模拟）",
+        "[    2.880000] mount: Magisk overlay 挂载 /system（模拟，非真实 root）",
+        "[    3.050000] zygote: LSPosed hook 已加载（模拟）",
+        "[    3.420000] ActivityManager: System ready",
+        "[    3.900000] ort-ui: console link established",
+        "",
+        "== 模拟演示结束 ==",
+        "真实运行需要设备上存在 libqemu-system-*.so；本页面仅验证控制台与状态机。"
+    )
+
+    private fun colorOsLog(): List<String> = listOf(
+        "[    0.000000] Linux version 6.6.30-android17-8 (demo@ort-ui) #1 SMP PREEMPT",
+        "[    0.000000] Machine model: qcom,sm8950 (模拟)",
+        "[    0.198000] virtio_blk virtio1: [vda] 4194304 512-byte logical blocks",
+        "[    0.402000] EXT4-fs (vda): mounted filesystem with ordered data mode",
+        "[    0.604719] Run /init as init process",
+        "[    0.880000] init: init first stage started!",
+        "[    0.950000] init: Loading SELinux policy",
+        "[    1.020000] bootloader: unlock state verified（模拟）",
+        "[    1.180000] ColorOS: boot stage 1 · OPPO/OnePlus/realme 启动",
+        "[    1.450000] ColorOS: mount /my_product /my_heytap /my_stock",
+        "[    1.760000] heytap: HeyTap 云服务 / 应用市场（模拟）",
+        "[    2.020000] oplus: OPPO 系统服务 / 电池健康（模拟）",
+        "[    2.300000] oplus: Breeno 语音助手（模拟）",
+        "[    2.610000] mount: Magisk overlay 挂载 /system（模拟，非真实 root）",
+        "[    2.840000] zygote: LSPosed hook 已加载（模拟）",
+        "[    3.200000] ActivityManager: System ready",
+        "[    3.750000] ort-ui: console link established",
+        "",
+        "== 模拟演示结束 ==",
+        "真实运行需要设备上存在 libqemu-system-*.so；本页面仅验证控制台与状态机。"
+    )
+
+    private fun openHarmonyLog(): List<String> = listOf(
+        "[    0.000000] OpenHarmony kernel 6.6 (demo@ort-ui)",
+        "[    0.000000] Machine model: rockchip,rk3568 (模拟)",
+        "[    0.180000] virtio_blk virtio1: [vda] 4194304 512-byte logical blocks",
+        "[    0.400000] mmc: OpenHarmony system image mounted",
+        "[    0.520000] init: OpenHarmony init started",
+        "[    0.760000] init: parse /system/etc/init.cfg",
+        "[    1.020000] foundation: sa_profile 加载",
+        "[    1.280000] hdf: device host started",
+        "[    1.540000] graphic: display composer ready",
+        "[    1.820000] hdc: USB 调试服务 started",
+        "[    2.100000] arkui: window manager started",
+        "[    2.460000] ability: ability manager ready",
+        "[    2.900000] System ready",
+        "[    3.400000] ort-ui: console link established",
+        "",
+        "== 模拟演示结束 ==",
+        "OpenHarmony 标准系统镜像（.img/.bin）需要匹配的内核与设备树；本页面仅回放启动日志。"
+    )
+
+    private fun genericLog(image: SystemImage): List<String> = listOf(
+        "[    0.000000] Linux version 6.6.30-android17-8 (demo@ort-ui)",
         "[    0.000000] Machine model: linux,dummy-virt",
-        "[    0.000000] Memory: 2048MB available",
         "[    0.412110] virtio_blk virtio1: [vda] 2097152 512-byte logical blocks",
         "[    0.518332] EXT4-fs (vda): mounted filesystem with ordered data mode",
         "[    0.604719] Run /init as init process",
@@ -72,7 +153,7 @@ class SimulatedEngine : VmEngine {
         "[    4.108911] ActivityManager: System ready",
         "[    4.660402] ort-ui: console link established",
         "",
-        "== 演示结束 ==",
+        "== 模拟演示结束 ==",
         "把真实的 QEMU 二进制放到 nativeLibraryDir 后，同一套流程会启动真实镜像。"
     )
 }

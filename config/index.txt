@@ -1,0 +1,5 @@
+# 配置文件索引：一行一个文件名，# 开头为注释。
+# 新增厂商配置时，在这里加一行即可，App 会按 GitHub raw → Gitee raw 的顺序拉取。
+xiaomi.txt
+oppo-family.txt
+openharmony.txt

@@ -1,0 +1,395 @@
+package com.ortui.data
+
+import android.content.Context
+import com.ortui.model.DeviceProfile
+import com.ortui.model.PackageType
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
+import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.InputStream
+import java.util.Locale
+import java.util.zip.ZipFile
+
+/**
+ * 安装包体检：包类型、厂商、内含镜像、build.prop / metadata / updater-script / flash-all 信息，
+ * 并用 [ProfileMatcher] 与机型配置比对。
+ */
+class PackageInspector(private val context: Context) {
+
+    data class EntryInfo(val name: String, val size: Long)
+
+    data class InspectedPackage(
+        val displayName: String,
+        val sizeBytes: Long,
+        val type: PackageType,
+        val vendorGuess: String,
+        val entries: List<EntryInfo>,
+        val images: List<EntryInfo>,
+        val bootableCandidates: List<String>,
+        val estimatedUnpacked: Long,
+        val properties: Map<String, String>,
+        val fingerprints: List<String>,
+        val asserts: List<String>,
+        val flashInfo: String,
+        val notes: List<String>
+    ) {
+        val fileNames: List<String>
+            get() = (entries.map { it.name } + displayName).distinct()
+
+        fun facts(): Map<String, String> {
+            val manufacturer = listOfNotNull(
+                properties["ro.product.vendor.manufacturer"],
+                properties["ro.product.manufacturer"],
+                properties["ro.product.brand"]
+            ).firstOrNull { it.isNotBlank() }.orEmpty()
+            val brand = listOfNotNull(
+                properties["ro.product.vendor.brand"],
+                properties["ro.product.brand"],
+                properties["ro.product.vendor.manufacturer"]
+            ).firstOrNull { it.isNotBlank() }.orEmpty()
+            val model = listOfNotNull(
+                properties["ro.product.vendor.model"],
+                properties["ro.product.model"],
+                properties["ro.product.vendor.device"]
+            ).firstOrNull { it.isNotBlank() }.orEmpty()
+            val codename = listOfNotNull(
+                properties["ro.product.vendor.device"],
+                properties["ro.product.device"],
+                properties["ro.build.product"]
+            ).firstOrNull { it.isNotBlank() }.orEmpty()
+            val api = listOfNotNull(
+                properties["ro.build.version.sdk"],
+                properties["ro.system.build.version.sdk"],
+                properties["ro.vendor.build.version.sdk"]
+            ).firstOrNull { it.isNotBlank() }.orEmpty()
+            val soc = listOfNotNull(
+                properties["ro.soc.model"],
+                properties["ro.board.platform"],
+                properties["ro.hardware"],
+                properties["ro.product.board"]
+            ).firstOrNull { it.isNotBlank() }.orEmpty()
+            val os = detectOs()
+            val osVersion = detectOsVersion()
+            return mapOf(
+                "vendor" to aliases(manufacturer),
+                "brand" to aliases(brand),
+                "model" to model,
+                "codename" to codename,
+                "os" to os,
+                "os_version" to osVersion,
+                "android_api" to api,
+                "soc" to soc,
+                "fingerprint" to fingerprints.joinToString("\n")
+            ).filterValues { it.isNotBlank() }
+        }
+
+        fun detectOs(): String {
+            val hay = (fileNames.joinToString(" ") + " " + properties.values.joinToString(" ")).lowercase(Locale.US)
+            return when {
+                hay.contains("openharmony") || hay.contains("ohos") -> "OpenHarmony"
+                hay.contains("hyperos") || hay.contains("miui") -> "HyperOS"
+                hay.contains("coloros") || hay.contains("oppo") || hay.contains("heytap") -> "ColorOS"
+                hay.contains("realme") -> "realme UI"
+                hay.contains("harmony") -> "OpenHarmony"
+                else -> properties["ro.build.display.id"].orEmpty()
+            }
+        }
+
+        fun detectOsVersion(): String {
+            val keys = listOf(
+                "ro.mi.os.version.name", "ro.mi.os.version.incremental", "ro.build.version.opporom",
+                "ro.oppo.version", "ro.build.version.realmeui", "ro.build.version.ohos",
+                "ro.ohos.version", "ro.openharmony.version", "ro.build.version.harmony"
+            )
+            return keys.firstNotNullOfOrNull { properties[it]?.takeIf { v -> v.isNotBlank() } }.orEmpty()
+        }
+
+        private fun aliases(value: String): String {
+            if (value.isBlank()) return value
+            val extra = when {
+                value.contains("xiaomi", true) -> listOf("小米")
+                value.contains("redmi", true) -> listOf("红米")
+                value.contains("oppo", true) -> listOf("欧珀")
+                value.contains("oneplus", true) -> listOf("一加")
+                value.contains("realme", true) -> listOf("真我")
+                value.contains("openharmony", true) -> listOf("开源鸿蒙")
+                else -> emptyList()
+            }
+            return (listOf(value) + extra).distinct().joinToString("\n")
+        }
+    }
+
+    fun inspect(file: File, displayName: String, sizeBytes: Long = file.length()): InspectedPackage {
+        val lower = displayName.lowercase(Locale.US)
+        return when {
+            lower.endsWith(".ozip") -> simple(file, displayName, sizeBytes, PackageType.OZIP,
+                listOf("OPPO 的 .ozip 是加密安装包，本应用只识别、不解密。请使用 OPPO 官方工具或已解包的 fastboot/卡刷包。"))
+            lower.endsWith(".ipsw") -> simple(file, displayName, sizeBytes, PackageType.IPSW,
+                listOf("iOS 固件 .ipsw：本应用不做 iOS 虚拟化。可用爱思助手（i4Tools）获取/导出固件，但无法在本应用中启动。"))
+            isZip(file) -> inspectZip(file, displayName, sizeBytes)
+            isTarLike(file) -> inspectTar(file, displayName, sizeBytes)
+            else -> inspectRaw(file, displayName, sizeBytes)
+        }
+    }
+
+    fun match(pkg: InspectedPackage, profiles: List<DeviceProfile>) =
+        ProfileMatcher.match(profiles, pkg.facts(), pkg.fileNames)
+
+    private fun simple(file: File, name: String, size: Long, type: PackageType, notes: List<String>) =
+        InspectedPackage(name, size, type, "", emptyList(), emptyList(), emptyList(), 0L,
+            emptyMap(), emptyList(), emptyList(), "", notes)
+
+    private fun inspectRaw(file: File, displayName: String, size: Long): InspectedPackage {
+        val format = UnpackFormats.detect(file)
+        val images = listOf(EntryInfo(displayName, size))
+        val bootable = if (format.mountable || format.bootable) listOf(displayName) else emptyList()
+        return InspectedPackage(
+            displayName, size, PackageType.RAW_IMAGE, "",
+            entries = images, images = images, bootableCandidates = bootable,
+            estimatedUnpacked = size, properties = emptyMap(), fingerprints = emptyList(),
+            asserts = emptyList(), flashInfo = "",
+            notes = listOf("单文件镜像：${format.label}")
+        )
+    }
+
+    private fun inspectZip(file: File, displayName: String, size: Long): InspectedPackage {
+        ZipFile(file).use { zip ->
+            val entries = zip.entries().toList().filterNot { it.isDirectory }
+                .map { EntryInfo(it.name, it.size.coerceAtLeast(0)) }
+            val names = entries.map { it.name }
+            val lowerNames = names.map { it.lowercase(Locale.US) }
+            val properties = linkedMapOf<String, String>()
+            val fingerprints = linkedSetOf<String>()
+            val asserts = linkedSetOf<String>()
+            var flashInfo = ""
+            val notes = mutableListOf<String>()
+
+            entries.forEach { entry ->
+                val name = entry.name.lowercase(Locale.US)
+                if (!isInteresting(name)) return@forEach
+                val text = readText(zip, entry.name) ?: return@forEach
+                when {
+                    name.endsWith("build.prop") -> parseProperties(text).forEach { (k, v) -> properties[k] = v }
+                    name.endsWith("meta-inf/com/android/metadata") || name == "meta-inf/com/android/metadata" -> {
+                        text.lineSequence().forEach { line ->
+                            val key = line.substringBefore('=', "").trim()
+                            val value = line.substringAfter('=', "").trim()
+                            if (key == "pre-build" || key == "post-build") {
+                                if (value.isNotBlank()) fingerprints += value
+                            } else if (key.isNotBlank() && value.isNotBlank()) properties[key] = value
+                        }
+                    }
+                    name.endsWith("updater-script") -> {
+                        asserts += parseAsserts(text)
+                        if (text.contains("abort(")) {
+                            text.lineSequence().filter { it.contains("abort(") }.take(3).forEach { notes += it.trim().take(160) }
+                        }
+                    }
+                    name.endsWith("payload_properties.txt") -> {
+                        parseProperties(text).forEach { (k, v) -> if (k.startsWith("post-build") || k == "FILE_SIZE") properties["payload.$k"] = v }
+                    }
+                    name.endsWith("flash-all.sh") || name.endsWith("flash-all.bat") -> flashInfo = text.take(2000)
+                }
+            }
+
+            val images = entries.filter { isImageEntry(it.name) }
+            val estimated = images.sumOf { it.size }.takeIf { it > 0 } ?: entries.sumOf { it.size }
+            val bootable = images.map { it.name }.filter { name ->
+                val base = name.substringAfterLast('/').lowercase(Locale.US)
+                base in BOOTABLE_NAMES || base.startsWith("system") || base.startsWith("boot")
+            }
+            val type = classifyZip(displayName, lowerNames)
+            when (type) {
+                PackageType.RECOVERY_ZIP -> notes += recoveryNote(lowerNames)
+                PackageType.FASTBOOT_PACKAGE -> notes += "线刷包：包含分区镜像，可解包后选取可启动镜像。"
+                else -> Unit
+            }
+            if (lowerNames.any { it.endsWith("super.img") }) {
+                notes += "包含 super.img（动态分区超级镜像）：需要 lpunpack 才能拆分，本应用不内置 lpunpack，会保留该文件并说明。"
+            }
+            val vendor = guessVendor(properties, names, displayName)
+            return InspectedPackage(
+                displayName, size, type, vendor, entries, images, bootable.distinct(), estimated,
+                properties, fingerprints.toList(), asserts.toList(), flashInfo, notes
+            )
+        }
+    }
+
+    private fun inspectTar(file: File, displayName: String, size: Long): InspectedPackage {
+        val entries = mutableListOf<EntryInfo>()
+        val properties = linkedMapOf<String, String>()
+        var flashInfo = ""
+        openTar(file).use { tar ->
+            var entry = tar.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    entries += EntryInfo(entry.name, entry.size.coerceAtLeast(0))
+                    val name = entry.name.lowercase(Locale.US)
+                    if (name.endsWith("flash-all.sh") || name.endsWith("flash-all.bat") || name.endsWith("build.prop")) {
+                        val text = readLimited(tar, 512 * 1024)
+                        if (name.endsWith("build.prop")) parseProperties(text).forEach { (k, v) -> properties[k] = v }
+                        else flashInfo = text.take(2000)
+                    }
+                }
+                entry = tar.nextEntry
+            }
+        }
+        val names = entries.map { it.name }
+        val images = entries.filter { isImageEntry(it.name) }
+        val estimated = images.sumOf { it.size }.takeIf { it > 0 } ?: entries.sumOf { it.size }
+        val bootable = images.map { it.name }.filter { it.substringAfterLast('/').lowercase() in BOOTABLE_NAMES }
+        return InspectedPackage(
+            displayName, size, PackageType.FASTBOOT_PACKAGE, guessVendor(properties, names, displayName),
+            entries, images, bootable, estimated, properties, emptyList(), emptyList(), flashInfo,
+            listOf("线刷包（${displayName.substringAfterLast('.').lowercase()}）：解出 images/*.img 等分区镜像。")
+        )
+    }
+
+    private fun classifyZip(displayName: String, lowerNames: List<String>): PackageType {
+        val has = { needle: String -> lowerNames.any { it.contains(needle) } }
+        return when {
+            has("meta-inf/com/google/android/updater-script") || has("update-binary") ||
+                has("payload.bin") || has("system.new.dat") || has("system.transfer.list") ||
+                (has("system.img") && has("boot.img")) -> PackageType.RECOVERY_ZIP
+            has("flash-all.sh") || has("flash-all.bat") || lowerNames.any { it.startsWith("images/") && it.endsWith(".img") } ->
+                PackageType.FASTBOOT_PACKAGE
+            displayName.lowercase().endsWith(".apk") -> PackageType.APK
+            has("miui") || has("hyperos") || has("coloros") || has("originos") || has("flyme") || has("oxygenos") ->
+                PackageType.VENDOR_ROM
+            else -> PackageType.VENDOR_ROM
+        }
+    }
+
+    private fun recoveryNote(lowerNames: List<String>): String = when {
+        lowerNames.any { it.endsWith("payload.bin") } ->
+            "卡刷包（A/B OTA）：含 payload.bin，将解析 manifest 并解出分区镜像。"
+        lowerNames.any { it.contains("system.new.dat") } ->
+            "卡刷包：含 system.new.dat + transfer.list，将重建 raw system.img。"
+        else -> "卡刷包：含 updater-script / system.img 等，解出可启动镜像。"
+    }
+
+    private fun guessVendor(properties: Map<String, String>, names: List<String>, displayName: String): String {
+        val hay = (properties.values.joinToString(" ") + " " + names.joinToString(" ") + " " + displayName).lowercase(Locale.US)
+        return when {
+            hay.contains("openharmony") || hay.contains("ohos") -> "OpenHarmony"
+            hay.contains("xiaomi") || hay.contains("redmi") || hay.contains("hyperos") || hay.contains("miui") -> "Xiaomi"
+            hay.contains("oneplus") || hay.contains("oxygenos") -> "OnePlus"
+            hay.contains("realme") -> "realme"
+            hay.contains("oppo") || hay.contains("coloros") || hay.contains("heytap") -> "OPPO"
+            hay.contains("vivo") || hay.contains("originos") -> "vivo"
+            hay.contains("meizu") || hay.contains("flyme") -> "Meizu"
+            hay.contains("samsung") || hay.contains("oneui") -> "Samsung"
+            else -> ""
+        }
+    }
+
+    private fun parseAsserts(text: String): List<String> {
+        val result = linkedSetOf<String>()
+        text.lineSequence().forEach { line ->
+            if (line.contains("getprop") || line.contains("assert(") || line.contains("abort(")) {
+                Regex("\"([^\"]{2,80})\"").findAll(line).forEach { m ->
+                    val value = m.groupValues[1]
+                    if (value.isNotBlank()) result += value
+                }
+            }
+        }
+        return result.toList()
+    }
+
+    private fun parseProperties(text: String): Map<String, String> {
+        val map = linkedMapOf<String, String>()
+        text.lineSequence().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEach
+            val eq = trimmed.indexOf('=')
+            if (eq <= 0) return@forEach
+            map[trimmed.substring(0, eq).trim()] = trimmed.substring(eq + 1).trim()
+        }
+        return map
+    }
+
+    private fun readText(zip: ZipFile, entryName: String, limit: Int = 1024 * 1024): String? =
+        runCatching {
+            zip.getInputStream(zip.getEntry(entryName)).use { input -> readLimited(input, limit) }
+        }.getOrNull()
+
+    private fun readLimited(input: InputStream, limit: Int): String {
+        val buffer = ByteArray(64 * 1024)
+        val out = java.io.ByteArrayOutputStream()
+        var total = 0
+        while (total < limit) {
+            val n = input.read(buffer, 0, minOf(buffer.size, limit - total))
+            if (n <= 0) break
+            out.write(buffer, 0, n)
+            total += n
+        }
+        return out.toString("UTF-8")
+    }
+
+    private fun openTar(file: File): TarArchiveInputStream {
+        val buffered = BufferedInputStream(file.inputStream())
+        val decompressed: InputStream = when {
+            isGzip(file) -> GzipCompressorInputStream(buffered)
+            isBzip2(file) -> BZip2CompressorInputStream(buffered)
+            isXz(file) -> XZCompressorInputStream(buffered)
+            else -> buffered
+        }
+        return TarArchiveInputStream(decompressed)
+    }
+
+    companion object {
+        private val IMAGE_EXTENSIONS = listOf(
+            ".img", ".bin", ".dat", ".dat.br", ".new.dat", ".new.dat.br", ".payload", ".mbn"
+        )
+        private val BOOTABLE_NAMES = setOf(
+            "boot.img", "init_boot.img", "vendor_boot.img", "recovery.img", "system.img",
+            "super.img", "vendor.img", "product.img", "odm.img", "system_ext.img"
+        )
+
+        fun isImageEntry(name: String): Boolean {
+            val lower = name.lowercase(Locale.US)
+            if (lower.endsWith("payload.bin")) return true
+            if (lower.endsWith("payload_properties.txt")) return false
+            return IMAGE_EXTENSIONS.any { lower.endsWith(it) }
+        }
+
+        private fun isInteresting(lowerName: String): Boolean =
+            lowerName.endsWith("build.prop") ||
+                lowerName.endsWith("com/android/metadata") ||
+                lowerName.endsWith("updater-script") ||
+                lowerName.endsWith("payload_properties.txt") ||
+                lowerName.endsWith("flash-all.sh") ||
+                lowerName.endsWith("flash-all.bat")
+
+        fun isZip(file: File): Boolean {
+            if (!file.isFile) return false
+            file.inputStream().use { input ->
+                val head = ByteArray(4)
+                if (input.read(head) < 4) return false
+                return head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() &&
+                    (head[2].toInt() == 3 || head[2].toInt() == 5)
+            }
+        }
+
+        fun isGzip(file: File): Boolean = magic(file, byteArrayOf(0x1F, 0x8B.toByte()))
+        fun isBzip2(file: File): Boolean = magic(file, "BZh".toByteArray())
+        fun isXz(file: File): Boolean = magic(file, byteArrayOf(0xFD.toByte(), 0x37, 0x7A, 0x58, 0x5A, 0x00))
+
+        fun isTarLike(file: File): Boolean =
+            isGzip(file) || isBzip2(file) || isXz(file) || file.name.lowercase().let {
+                it.endsWith(".tar") || it.endsWith(".tgz") || it.endsWith(".tar.md5")
+            }
+
+        private fun magic(file: File, expected: ByteArray): Boolean {
+            if (!file.isFile) return false
+            file.inputStream().use { input ->
+                val head = ByteArray(expected.size)
+                if (input.read(head) != expected.size) return false
+                return head.contentEquals(expected)
+            }
+        }
+    }
+}

@@ -19,6 +19,9 @@ object QemuLocator {
         Binary(name, file, runCatching { QemuRuntime.version(context, name) }.getOrNull())
     }
 
+    fun hasAny(context: Context): Boolean =
+        QemuRuntime.executableNames().any { QemuRuntime.binary(context, it) != null }
+
     fun binary(context: Context, name: String): File? =
         QemuRuntime.binary(context, name)?.also { it.setExecutable(true, false) }
 
