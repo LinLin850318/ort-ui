@@ -26,6 +26,9 @@ data class QemuConfig(
     val dataDir: File?,
     val serialLog: File?,
     val bootFromCd: Boolean,
+    val kernel: File? = null,
+    val initrd: File? = null,
+    val kernelAppend: String? = null,
     val extraArgs: List<String> = emptyList()
 ) {
     val isX86: Boolean get() = systemBinary.endsWith("x86_64")
@@ -61,6 +64,11 @@ data class QemuConfig(
             add("-vga"); add("std")
         } else {
             add("-device"); add("virtio-gpu-pci")
+        }
+        kernel?.let {
+            add("-kernel"); add(it.absolutePath)
+            initrd?.let { ramdisk -> add("-initrd"); add(ramdisk.absolutePath) }
+            kernelAppend?.let { append -> add("-append"); add(append) }
         }
         serialLog?.let {
             add("-serial"); add("file:${it.absolutePath}")
