@@ -29,7 +29,7 @@ fun SupportPage(config: ConfigRepository.State) {
             Item(
                 summary = {
                     Text(
-                        text = "导入完整可引导镜像（.img/.qcow2，或含 boot+system 的包）后通过 QEMU 虚拟机运行；有 Magisk/LSPosed 的自制镜像体验更完整。",
+                        text = "导入完整可引导磁盘（带分区表的 .img/.qcow2）或 ISO 后通过 QEMU 运行；system.img/boot.img 这类分区镜像只能解包查看，不能直接引导。",
                         kind = CouiTextKind.ItemSummary
                     )
                 }

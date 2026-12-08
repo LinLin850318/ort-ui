@@ -2,6 +2,8 @@ package com.ortui.qemu
 
 import android.app.ActivityManager
 import android.content.Context
+import com.ortui.data.ImageFormat
+import com.ortui.data.UnpackFormats
 import com.ortui.model.SystemImage
 import java.io.File
 import java.net.InetAddress
@@ -39,7 +41,17 @@ data class QemuConfig(
         add("-smp"); add(cpus.toString())
         add("-m"); add(memoryMb.toString())
         add("-accel"); add("tcg")
+        // Android 上没有可用的 GUI 后端；显式关掉本地显示，只保留 VNC。
+        add("-display"); add("none")
         add("-vnc"); add("127.0.0.1:${vncDisplayForPort(vncPort)}")
+        if (!isX86) {
+            // ARM virt 没有默认 BIOS，必须显式加载包内的 edk2 aarch64 固件，
+            // 否则 CPU 从 0 地址执行空内存，VNC 会一直显示
+            // "Display output is not active."。
+            dataDir?.resolve("edk2-aarch64-code.fd")?.takeIf { it.isFile }?.let {
+                add("-bios"); add(it.absolutePath)
+            }
+        }
         dataDir?.let { add("-L"); add(it.absolutePath) }
         disk?.let {
             // IDE/SATA on x86 so Windows installers see the disk without
@@ -49,7 +61,15 @@ data class QemuConfig(
             add("file=${it.absolutePath},if=$iface,format=$diskFormat,cache=writeback")
         }
         iso?.let {
-            add("-cdrom"); add(it.absolutePath)
+            if (isX86) {
+                add("-cdrom"); add(it.absolutePath)
+            } else {
+                // ARM virt 没有 IDE，-cdrom 会找不到总线。用 virtio-scsi 的光驱
+                // 让固件和 Linux/Windows 安装器都能从 ISO 启动。
+                add("-device"); add("virtio-scsi-pci")
+                add("-drive"); add("if=none,id=cd0,media=cdrom,readonly=on,format=raw,file=${it.absolutePath}")
+                add("-device"); add("scsi-cd,drive=cd0")
+            }
         }
         if (bootFromCd) {
             add("-boot"); add("d")
@@ -63,7 +83,9 @@ data class QemuConfig(
         if (isX86) {
             add("-vga"); add("std")
         } else {
-            add("-device"); add("virtio-gpu-pci")
+            // ramfb 让 UEFI 在加载 virtio-gpu 驱动前就能出画面，避免刚连上
+            // VNC 时只看到 "Display output is not active."。
+            add("-device"); add("virtio-gpu-pci,ramfb=on")
         }
         kernel?.let {
             add("-kernel"); add(it.absolutePath)
@@ -81,6 +103,7 @@ data class QemuConfig(
 
     companion object {
         private val DISK_EXTENSIONS = setOf("qcow2", "img", "raw", "vmdk", "vhd", "vdi", "qcow")
+        private val CONVERT_EXTENSIONS = setOf("vmdk", "vhd", "vdi", "qcow")
 
         const val VNC_BASE_PORT = 5900
         const val VNC_MAX_DISPLAY = 99
@@ -125,22 +148,41 @@ data class QemuConfig(
          */
         fun fromImage(context: Context, image: SystemImage): QemuConfig {
             val dir = File(image.dir)
-            val files = dir.listFiles().orEmpty().sortedBy { it.name }
-            val iso = files.firstOrNull { it.extension.lowercase(Locale.US) == "iso" }
-            val rawDisk = files.firstOrNull {
-                it.extension.lowercase(Locale.US) in DISK_EXTENSIONS
-            } ?: File(dir, image.bootDisk).takeIf {
-                it.isFile && it.extension.lowercase(Locale.US) in DISK_EXTENSIONS
+            // unpacked/ 是实际文件所在目录；只看顶层会漏掉 ISO/磁盘。
+            val files = dir.walkTopDown().filter { it.isFile }.sortedBy { it.path }.toList()
+            val iso = files.filter { UnpackFormats.isIso(it) }.maxByOrNull { it.length() }
+            val diskCandidates = files.filter {
+                it != iso && it.extension.lowercase(Locale.US) in DISK_EXTENSIONS
+            }
+            val rawDisk = diskCandidates.firstOrNull { candidate ->
+                when (UnpackFormats.detect(candidate)) {
+                    // qcow2 自身描述完整虚拟磁盘，直接交给 QEMU。
+                    ImageFormat.QCOW2 -> true
+                    // raw/img 只有在带 MBR/GPT 签名时才是完整磁盘；
+                    // system.img/boot.img 这类分区镜像不能直接引导。
+                    ImageFormat.RAW -> {
+                        val ext = candidate.extension.lowercase(Locale.US)
+                        ext !in setOf("img", "raw") || UnpackFormats.isWholeDisk(candidate)
+                    }
+                    // vmdk/vhd/vdi 等在下面转换成 qcow2 后再启动。
+                    else -> candidate.extension.lowercase(Locale.US) in CONVERT_EXTENSIONS
+                }
+            } ?: File(dir, image.bootDisk).takeIf { candidate ->
+                candidate.isFile &&
+                    candidate != iso &&
+                    candidate.extension.lowercase(Locale.US) in DISK_EXTENSIONS &&
+                    (UnpackFormats.detect(candidate) == ImageFormat.QCOW2 ||
+                        UnpackFormats.isWholeDisk(candidate))
             }
 
             val work = File(context.filesDir, "qemu-vm/${image.id}").apply { mkdirs() }
             var disk = rawDisk
             var format = "raw"
             if (rawDisk != null) {
-                when (rawDisk.extension.lowercase(Locale.US)) {
-                    "qcow2", "qcow" -> format = "qcow2"
-                    "raw", "img" -> format = "raw"
-                    else -> {
+                val detected = UnpackFormats.detect(rawDisk)
+                when {
+                    detected == ImageFormat.QCOW2 -> format = "qcow2"
+                    rawDisk.extension.lowercase(Locale.US) in CONVERT_EXTENSIONS -> {
                         val converted = File(work, "converted.qcow2")
                         if (!converted.isFile) {
                             QemuRuntime.run(
@@ -155,6 +197,7 @@ data class QemuConfig(
                         disk = converted
                         format = "qcow2"
                     }
+                    else -> format = "raw"
                 }
             }
             if (disk == null && iso != null) {
@@ -167,6 +210,12 @@ data class QemuConfig(
                 }
                 disk = fresh
                 format = "qcow2"
+            }
+            if (disk == null && iso == null) {
+                throw QemuRuntimeException(
+                    "没有可启动的完整磁盘或 ISO：检测到的文件可能是 system/boot 等分区镜像。" +
+                        "请导入带分区表的 .img/.qcow2、ISO，或包含完整 bootloader 的磁盘镜像。"
+                )
             }
 
             val arm = image.arch.contains("arm", true) || image.arch.contains("aarch64", true)

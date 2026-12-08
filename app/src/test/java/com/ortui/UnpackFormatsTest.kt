@@ -86,6 +86,26 @@ class UnpackFormatsTest {
 
         val sparse = tempFile(byteArrayOf(0x3A, 0xFF.toByte(), 0x26, 0xED.toByte()) + ByteArray(64))
         assertEquals(ImageFormat.SPARSE, UnpackFormats.detect(sparse))
+
+        val iso = tempFile(ByteArray(33000).also {
+            "CD001".toByteArray().copyInto(it, 32769)
+        })
+        assertEquals(ImageFormat.ISO, UnpackFormats.detect(iso))
+    }
+
+    @Test
+    fun `only partitioned raw images count as whole disks`() {
+        val mbr = tempFile(ByteArray(1024).also {
+            it[510] = 0x55
+            it[511] = 0xAA.toByte()
+        })
+        assertTrue(UnpackFormats.isWholeDisk(mbr))
+
+        val partition = tempFile(ByteArray(2048).also {
+            it[1080] = 0x53
+            it[1081] = 0xEF.toByte()
+        })
+        assertFalse(UnpackFormats.isWholeDisk(partition))
     }
 
     @Test
@@ -130,6 +150,7 @@ class UnpackFormatsTest {
         assertTrue(PackageInspector.isImageEntry("images/system.img"))
         assertTrue(PackageInspector.isImageEntry("payload.bin"))
         assertTrue(PackageInspector.isImageEntry("system.new.dat.br"))
+        assertTrue(PackageInspector.isImageEntry("linux.iso"))
         assertFalse(PackageInspector.isImageEntry("META-INF/com/android/metadata"))
         assertFalse(PackageInspector.isImageEntry("payload_properties.txt"))
     }

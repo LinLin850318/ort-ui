@@ -26,6 +26,11 @@ class QemuProcess(private val context: Context) {
             ?: throw QemuRuntimeException(
                 "APK 缺少 ${config.systemBinary}（ABI ${QemuRuntime.primaryAbi}）"
             )
+        if (!config.isX86 && config.dataDir?.resolve("edk2-aarch64-code.fd")?.isFile != true) {
+            throw QemuRuntimeException(
+                "ARM64 虚拟机缺少 UEFI 固件 edk2-aarch64-code.fd，可能是 APK 打包不完整"
+            )
+        }
         val libs = QemuLocator.libraries(context)
         val command = listOf(exe.absolutePath) + config.args()
         val builder = ProcessBuilder(command).redirectErrorStream(true)

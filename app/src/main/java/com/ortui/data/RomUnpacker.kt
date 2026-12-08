@@ -79,11 +79,12 @@ class RomUnpacker(private val context: Context) {
                 path = "unpacked/${file.name}",
                 size = file.length(),
                 format = format.label,
-                bootable = format.mountable || format.bootable,
+                bootable = format.bootable,
                 note = when (format) {
-                    ImageFormat.EXT4, ImageFormat.F2FS -> "文件系统镜像，可在 QEMU 中作为磁盘挂载"
-                    ImageFormat.BOOT -> "Android boot 镜像（内核 + ramdisk）"
-                    ImageFormat.QCOW2 -> "qcow2 磁盘镜像"
+                    ImageFormat.EXT4, ImageFormat.F2FS -> "文件系统分区镜像，可挂载为数据盘，不能单独作为启动盘"
+                    ImageFormat.BOOT -> "Android boot 镜像（内核 + ramdisk），不能直接当作磁盘启动"
+                    ImageFormat.QCOW2 -> "qcow2 完整磁盘镜像"
+                    ImageFormat.ISO -> "ISO 光盘镜像"
                     ImageFormat.SPARSE -> "仍是 sparse 格式（转换失败）"
                     ImageFormat.RAW -> "raw 镜像"
                     ImageFormat.UNKNOWN -> "未知格式"
@@ -257,11 +258,15 @@ class RomUnpacker(private val context: Context) {
     }
 
     private fun pickBootDisk(files: List<File>): File? {
-        val byName = files.associateBy { it.name.lowercase(Locale.US) }
-        byName["system.img"]?.let { if (UnpackFormats.detect(it).mountable) return it }
-        byName["boot.img"]?.let { if (UnpackFormats.detect(it) == ImageFormat.BOOT) return it }
-        files.firstOrNull { val f = UnpackFormats.detect(it); f.mountable || f.bootable }?.let { return it }
-        return files.maxByOrNull { it.length() }
+        // ISO 优先作为光驱启动；其次才是完整磁盘。
+        files.firstOrNull { UnpackFormats.detect(it) == ImageFormat.ISO }?.let { return it }
+        files.firstOrNull { UnpackFormats.detect(it) == ImageFormat.QCOW2 }?.let { return it }
+        files.firstOrNull {
+            UnpackFormats.detect(it) == ImageFormat.RAW && UnpackFormats.isWholeDisk(it)
+        }?.let { return it }
+        // 分区镜像（system/boot/ext4/f2fs）不是启动盘，宁可明确失败，
+        // 也不要把它们直接挂给 QEMU 后只得到一块黑屏。
+        return null
     }
 
     private fun openTar(file: File): TarArchiveInputStream {

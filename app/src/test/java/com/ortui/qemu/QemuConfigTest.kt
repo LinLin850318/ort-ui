@@ -60,8 +60,31 @@ class QemuConfigTest {
         val args = config(x86 = false).args()
         assertTrue(args.containsAll(listOf("-machine", "virt")))
         assertEquals("virtio", args[args.indexOf("-drive") + 1].substringAfter("if=").substringBefore(","))
-        assertTrue(args.contains("virtio-gpu-pci"))
+        assertTrue(args.contains("virtio-gpu-pci,ramfb=on"))
         assertTrue(args.contains("virtio-net-pci,netdev=net0"))
+    }
+
+    @Test
+    fun armVirtUsesBundledUefiFirmware() {
+        val dir = File.createTempFile("ort-uefi", ".dir").apply {
+            delete()
+            mkdirs()
+            resolve("edk2-aarch64-code.fd").writeText("firmware")
+        }
+        try {
+            val args = config(x86 = false).copy(dataDir = dir).args()
+            assertEquals(dir.resolve("edk2-aarch64-code.fd").absolutePath, args[args.indexOf("-bios") + 1])
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun isoUsesScsiCdromOnArm() {
+        val args = config(x86 = false).args()
+        assertTrue(args.contains("virtio-scsi-pci"))
+        assertTrue(args.contains("scsi-cd,drive=cd0"))
+        assertTrue(args.any { it.startsWith("if=none,id=cd0,media=cdrom") })
     }
 
     @Test

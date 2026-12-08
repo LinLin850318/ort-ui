@@ -342,7 +342,7 @@ class PackageInspector(private val context: Context) {
 
     companion object {
         private val IMAGE_EXTENSIONS = listOf(
-            ".img", ".bin", ".dat", ".dat.br", ".new.dat", ".new.dat.br", ".payload", ".mbn"
+            ".img", ".bin", ".dat", ".dat.br", ".new.dat", ".new.dat.br", ".payload", ".mbn", ".iso"
         )
         private val BOOTABLE_NAMES = setOf(
             "boot.img", "init_boot.img", "vendor_boot.img", "recovery.img", "system.img",
