@@ -103,7 +103,7 @@ object QemuRuntime {
             ?: throw QemuRuntimeException(
                 "APK 中没有 $name（当前 ABI ${primaryAbi}）"
             )
-        val libs = ensureLibraries(context)
+        val libs = prepareLibraries(context)
         val command = listOf(exe.absolutePath) + args
         Log.i(TAG, "exec: ${command.joinToString(" ")}")
 
@@ -151,7 +151,7 @@ object QemuRuntime {
         return line.trim()
     }
 
-    private fun ensureLibraries(context: Context): File {
+    fun prepareLibraries(context: Context): File {
         val dir = libDir(context)
         val assetDir = "$ASSET_ROOT/lib/${primaryAbi}"
         val names = context.assets.list(assetDir).orEmpty()

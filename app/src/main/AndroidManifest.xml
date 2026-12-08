@@ -33,6 +33,12 @@
             android:exported="false"
             android:parentActivityName=".ui.MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <activity
+            android:name=".qemu.QemuVncActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:theme="@style/Theme.OrtUI" />
     </application>
 
 </manifest>

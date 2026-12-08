@@ -74,7 +74,10 @@ class ConsoleActivity : AppCompatActivity() {
 
         when {
             img.kind == ImageKind.DEMO -> launch(sim, img)
-            qemu.isAvailable() && img.bootable -> launch(qemu, img)
+            qemu.isAvailable() && img.kind.runnable -> {
+                com.ortui.qemu.QemuVncActivity.open(this, img.id)
+                finish()
+            }
             else -> MaterialAlertDialogBuilder(this)
                 .setTitle("QEMU 引擎未安装")
                 .setMessage(

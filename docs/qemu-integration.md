@@ -180,3 +180,15 @@ qcow2 用随包 `qemu-img` 创建/转换。x86_64 访客在 arm64 主机上走
 
 （每轮 CI 后由提交者补充：run id、APK 体积、二进制清单、版本输出、
 arm64 ELF 检查结论。）
+
+### 2026-12-08 冲刺状态
+
+- 已验证（CI run 48093745424，arm64 release job）：APK 66,015,597 字节，
+  `verify-apk.py` PASS（3 个可执行文件 / 69 个库 / 79 个固件，AArch64
+  ELF64 DYN，`/system/bin/linker64`）。该 run 的 x86_64 emulator job 因
+  `assembleEmulatorAndroidTest` 任务不存在而失败（已修复：`testBuildType`）。
+- 已实现但**尚未在模拟器验证**：`QemuConfig`/`QemuProcess`/`QemuVncActivity`、
+  RFB 3.8 客户端（raw + CopyRect、DesktopSize、重连）、Compose 触控画面。
+- 未做（下一步）：自研 WebView JS RFB 客户端、noVNC vendor、iOS IPSW 解析、
+  `.vhd` 导入。
+

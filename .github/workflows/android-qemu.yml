@@ -75,7 +75,8 @@ jobs:
           APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
           python3 scripts/qemu/verify-apk.py "$APK" --abi arm64-v8a
           echo "--- unzip -l: QEMU entries ---"
-          unzip -l "$APK" | grep -E 'lib/arm64-v8a/|assets/qemu/(LICENSE|manifest|share/qemu/(bios|edk2|vgabios|keymaps/en-us))' | head -n 40
+          unzip -l "$APK" | grep -E 'lib/arm64-v8a/|assets/qemu/(LICENSE|manifest|share/qemu/(bios|edk2|vgabios|keymaps/en-us))' > /tmp/qemu-entries.txt || true
+          head -n 40 /tmp/qemu-entries.txt
           echo "--- APK size ---"
           stat -c '%n %s bytes' "$APK"
 
