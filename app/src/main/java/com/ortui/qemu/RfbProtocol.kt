@@ -51,7 +51,7 @@ object RfbProtocol {
     /** The pixel format the client asks for: 32 bpp, 0x00RRGGBB. */
     fun pixelFormat(): ByteArray = byteArrayOf(
         32, 24, 0, 1, // bpp, depth, big endian, true colour
-        0, 255, 0, 255, 0, 255, // max red, green, blue
+        0, 255.toByte(), 0, 255.toByte(), 0, 255.toByte(), // max red, green, blue
         16, 8, 0, // shifts
         0, 0, 0
     )

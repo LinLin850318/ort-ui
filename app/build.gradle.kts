@@ -64,7 +64,7 @@ android {
     sourceSets {
         getByName("main") {
             // vendored noVNC (MPL-2.0), copied from third_party/novnc by syncNovncAssets
-            assets.srcDir(layout.buildDirectory.dir("novnc-assets"))
+            assets.srcDir(layout.buildDirectory.get().asFile.resolve("novnc-assets"))
         }
         getByName("release") {
             jniLibs.srcDir(qemuDist("arm64-v8a").resolve("jniLibs"))

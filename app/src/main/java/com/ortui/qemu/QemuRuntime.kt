@@ -166,7 +166,9 @@ object QemuRuntime {
         dir.deleteRecursively()
         dir.mkdirs()
         for (name in names) {
-            copyAsset(context.assets, "$assetDir/$name", File(dir, name))
+            val file = File(dir, name)
+            copyAsset(context.assets, "$assetDir/$name", file)
+            file.setExecutable(true, false)
         }
         marker.writeText(version)
         return dir

@@ -51,12 +51,16 @@ fun VncWebView(
 
 /** The object exposed to the JS clients as `window.AndroidVnc`. */
 class VncJsInterface(
-    private val onReady: () -> Unit,
-    private val onError: (String) -> Unit
+    private val readyCallback: () -> Unit,
+    private val errorCallback: (String) -> Unit
 ) {
     @JavascriptInterface
-    fun onReady() = onReady()
+    fun onReady() {
+        readyCallback()
+    }
 
     @JavascriptInterface
-    fun onError(message: String) = onError(message)
+    fun onError(message: String) {
+        errorCallback(message)
+    }
 }

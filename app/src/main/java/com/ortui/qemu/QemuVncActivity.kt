@@ -68,14 +68,16 @@ class QemuVncActivity : ComponentActivity() {
 
     private val webJs by lazy {
         VncJsInterface(
-            onReady = {
+            readyCallback = {
                 runOnUiThread {
                     handler.removeCallbacksAndMessages(null)
                     modeReason.value = "自研 WebView RFB 已连接"
                 }
+                Unit
             },
-            onError = { message ->
+            errorCallback = { message ->
                 runOnUiThread { fallbackToNoVnc("自研 WebView RFB 失败：$message") }
+                Unit
             }
         )
     }

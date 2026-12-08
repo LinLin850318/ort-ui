@@ -41,13 +41,9 @@ import kotlin.math.roundToInt
  */
 class FrameBuffer {
     var width by mutableIntStateOf(0)
-        private set
     var height by mutableIntStateOf(0)
-        private set
     var version by mutableIntStateOf(0)
-        private set
     var bitmap by mutableStateOf<Bitmap?>(null)
-        private set
 
     private var pixels = IntArray(0)
 

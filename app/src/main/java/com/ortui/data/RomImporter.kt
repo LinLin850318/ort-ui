@@ -63,7 +63,7 @@ class RomImporter(
             try {
                 when (ext) {
                     "zip" -> importZip(temp, display, name, id, targetDir, onProgress)
-                    "img", "qcow2", "iso", "raw", "vmdk" -> importRaw(
+                    "img", "qcow2", "iso", "raw", "vmdk", "vhd" -> importRaw(
                         temp, display, name, ext, id, targetDir, onProgress
                     )
                     else -> {
@@ -199,7 +199,7 @@ class RomImporter(
             dir = targetDir.absolutePath,
             bootDisk = out.name,
             files = listOf(out.name),
-            bootable = ext == "qcow2" || ext == "raw" || ext == "vmdk" || ext == "img",
+            bootable = ext == "qcow2" || ext == "raw" || ext == "vmdk" || ext == "img" || ext == "vhd",
             note = "单文件磁盘镜像，直接挂载为 QEMU 磁盘。"
         )
         onProgress(100, "完成 · ${human(size)}")

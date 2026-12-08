@@ -39,8 +39,11 @@ data class QemuConfig(
         add("-vnc"); add("127.0.0.1:$vncPort")
         dataDir?.let { add("-L"); add(it.absolutePath) }
         disk?.let {
+            // IDE/SATA on x86 so Windows installers see the disk without
+            // virtio drivers; virtio-blk on the aarch64 virt machine.
+            val iface = if (isX86) "ide" else "virtio"
             add("-drive")
-            add("file=${it.absolutePath},if=virtio,format=$diskFormat,cache=writeback")
+            add("file=${it.absolutePath},if=$iface,format=$diskFormat,cache=writeback")
         }
         iso?.let {
             add("-cdrom"); add(it.absolutePath)
@@ -134,7 +137,7 @@ data class QemuConfig(
             return QemuConfig(
                 name = image.name,
                 systemBinary = if (arm) "qemu-system-aarch64" else "qemu-system-x86_64",
-                machine = if (arm) "virt" else "q35",
+                machine = if (arm) "virt" else "pc",
                 cpu = "max",
                 memoryMb = memoryMb,
                 cpus = cpus,
