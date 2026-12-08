@@ -83,6 +83,7 @@ object UnpackFormats {
                         output.write(buffer, 0, n)
                         left -= n
                         written += n
+                        payload -= n
                     }
                 }
                 0xCAC2 -> { // fill
