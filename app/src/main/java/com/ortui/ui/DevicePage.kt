@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.itos.coui.button.Button
@@ -21,6 +23,7 @@ import com.ortui.data.ConfigRepository
 import com.ortui.data.DeviceCapabilities
 import com.ortui.model.DeviceProfile
 import com.ortui.model.human
+import com.ortui.qemu.QemuSelfCheck
 
 @Composable
 fun DevicePage(
@@ -30,6 +33,7 @@ fun DevicePage(
     onSelect: (DeviceProfile) -> Unit,
     onStart: (DeviceProfile) -> Unit
 ) {
+    val qemuReport by QemuSelfCheck.report.collectAsState()
     val colors = CouiTheme.colorScheme
     Column(
         Modifier
@@ -64,9 +68,12 @@ fun DevicePage(
         Group(title = "引擎", footer = "找不到 libqemu-system-*.so 时自动降级为演示引擎，不会崩溃。") {
             Item(trailing = {
                 Text(
-                    text = if (caps.engineReady) "QEMU 就绪" else "未安装",
+                    text = qemuReport?.summary
+                        ?: if (caps.engineReady) "QEMU 就绪" else "未安装",
                     kind = CouiTextKind.ItemValue,
-                    color = if (caps.engineReady) colors.accent else colors.onSurfaceVariant
+                    color = if (qemuReport?.ok == true ||
+                        (qemuReport == null && caps.engineReady)
+                    ) colors.accent else colors.onSurfaceVariant
                 )
             }) {
                 Text(text = "QEMU 引擎", kind = CouiTextKind.ItemTitle)

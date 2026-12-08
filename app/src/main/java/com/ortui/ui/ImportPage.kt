@@ -33,6 +33,8 @@ import com.itos.coui.text.Text
 import com.itos.coui.textfield.TextField
 import com.itos.coui.theme.CouiTheme
 import com.ortui.OrtApp
+import com.ortui.qemu.QemuLocator
+import com.ortui.qemu.QemuVncActivity
 import com.ortui.data.PackageInspector
 import com.ortui.data.ProfileMatch
 import com.ortui.data.ProfileMatcher
@@ -228,8 +230,12 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                         modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp).fillMaxWidth(),
                         text = "启动并查看控制台",
                         onClick = {
-                            app.console.start(image, match?.profile)
-                            onOpenConsole()
+                            if (QemuLocator.hasAny(context)) {
+                                QemuVncActivity.open(context, image.id)
+                            } else {
+                                app.console.start(image, match?.profile)
+                                onOpenConsole()
+                            }
                         },
                         style = CouiButtonStyle.Primary
                     )

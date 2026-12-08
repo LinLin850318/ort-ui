@@ -1,0 +1,77 @@
+package com.ortui.qemu
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/** Pure argument building; no QEMU is started here. */
+class QemuConfigTest {
+
+    private fun config(
+        x86: Boolean = true,
+        disk: File? = File("/tmp/disk.qcow2"),
+        iso: File? = File("/tmp/install.iso"),
+        kernel: File? = null,
+        initrd: File? = null
+    ) = QemuConfig(
+        name = "test",
+        systemBinary = if (x86) "qemu-system-x86_64" else "qemu-system-aarch64",
+        machine = if (x86) "pc" else "virt",
+        cpu = "max",
+        memoryMb = 2048,
+        cpus = 2,
+        vncPort = 5901,
+        disk = disk,
+        diskFormat = "qcow2",
+        iso = iso,
+        dataDir = File("/tmp/share"),
+        serialLog = File("/tmp/serial.log"),
+        bootFromCd = true,
+        kernel = kernel,
+        initrd = initrd,
+        kernelAppend = if (kernel != null) "console=tty0" else null
+    )
+
+    @Test
+    fun x86PcArgs() {
+        val args = config().args()
+        assertTrue(args.containsAll(listOf("-machine", "pc", "-accel", "tcg")))
+        assertEquals("127.0.0.1:5901", args[args.indexOf("-vnc") + 1])
+        assertEquals("ide", args[args.indexOf("-drive") + 1].substringAfter("if=").substringBefore(","))
+        assertEquals("/tmp/install.iso", args[args.indexOf("-cdrom") + 1])
+        assertEquals("d", args[args.indexOf("-boot") + 1])
+        assertEquals("/tmp/share", args[args.indexOf("-L") + 1])
+        assertTrue(args.contains("qemu-xhci"))
+        assertTrue(args.contains("usb-tablet"))
+        assertEquals("std", args[args.indexOf("-vga") + 1])
+    }
+
+    @Test
+    fun armVirtArgsUseVirtioAndGpu() {
+        val args = config(x86 = false).args()
+        assertTrue(args.containsAll(listOf("-machine", "virt")))
+        assertEquals("virtio", args[args.indexOf("-drive") + 1].substringAfter("if=").substringBefore(","))
+        assertTrue(args.contains("virtio-gpu-pci"))
+        assertTrue(args.contains("virtio-net-pci,netdev=net0"))
+    }
+
+    @Test
+    fun kernelBootArgs() {
+        val args = config(
+            disk = null, iso = null,
+            kernel = File("/tmp/vmlinuz"), initrd = File("/tmp/initrd.img")
+        ).args()
+        assertEquals("/tmp/vmlinuz", args[args.indexOf("-kernel") + 1])
+        assertEquals("/tmp/initrd.img", args[args.indexOf("-initrd") + 1])
+        assertEquals("console=tty0", args[args.indexOf("-append") + 1])
+    }
+
+    @Test
+    fun noDiskNoIsoStillStartsBios() {
+        val args = config(disk = null, iso = null).args()
+        assertTrue(args.contains("-vnc"))
+        assertTrue(!args.contains("-drive"))
+        assertTrue(!args.contains("-cdrom"))
+    }
+}

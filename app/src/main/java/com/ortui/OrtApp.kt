@@ -5,6 +5,7 @@ import com.ortui.data.ConfigRepository
 import com.ortui.data.DeviceCapabilities
 import com.ortui.data.RomRepository
 import com.ortui.engine.ConsoleManager
+import com.ortui.qemu.QemuSelfCheck
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,5 +33,6 @@ class OrtApp : Application() {
         console = ConsoleManager(caps)
         config = ConfigRepository(this, appScope)
         config.init()
+        QemuSelfCheck.start(this)
     }
 }
