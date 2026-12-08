@@ -36,6 +36,9 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Instrumentation APK is only built for the variant that runs on the CI emulator.
+    testBuildType = "emulator"
+
     buildTypes {
         release {
             signingConfig = signingConfigs.getByName("release")
