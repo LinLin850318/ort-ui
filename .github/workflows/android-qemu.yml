@@ -80,6 +80,8 @@ jobs:
           echo "--- unzip -l: QEMU entries ---"
           unzip -l "$APK" | grep -E 'lib/arm64-v8a/|assets/qemu/(LICENSE|manifest|share/qemu/(bios|edk2|vgabios|keymaps/en-us))' > /tmp/qemu-entries.txt || true
           head -n 40 /tmp/qemu-entries.txt
+          echo "--- extractNativeLibs (must be true so lib*.so is executable) ---"
+          "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -i extractNativeLibs
           echo "--- APK size ---"
           stat -c '%n %s bytes' "$APK"
 
