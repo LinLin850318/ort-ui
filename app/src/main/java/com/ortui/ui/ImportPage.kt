@@ -314,8 +314,7 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
             }
         }
 
-        Group(title = "手动验证", footer = "同一套匹配规则：大小写不敏感、支持 * 通配符、缺失字段不影响其它字段。")
-        Group(title = null) {
+        Group(title = "手动验证", footer = "同一套匹配规则：大小写不敏感、支持 * 通配符、缺失字段不影响其它字段。") {
             ManualField("厂商 vendor", mVendor) { mVendor = it }
             Divider()
             ManualField("型号 model", mModel) { mModel = it }

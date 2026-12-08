@@ -62,7 +62,7 @@ fun SupportPage(config: ConfigRepository.State) {
             Item(
                 summary = {
                     Text(
-                        text = "支持 OpenHarmony 标准系统镜像（.img/.bin），如 RK3568 / DAYU200 等开发板镜像。不是 HarmonyOS NEXT，也不是华为鸿蒙手机系统。",
+                        text = "支持 OpenHarmony 标准系统镜像（.img/.bin），如 RK3568 / DAYU200 等开发板镜像；这是开源鸿蒙 OpenHarmony，不是华为手机上的鸿蒙系统。",
                         kind = CouiTextKind.ItemSummary
                     )
                 }

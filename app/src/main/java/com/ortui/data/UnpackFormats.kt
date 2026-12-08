@@ -20,7 +20,7 @@ enum class ImageFormat(val label: String, val mountable: Boolean, val bootable: 
  */
 object UnpackFormats {
 
-    const val SPARSE_MAGIC = 0xED26FF3A
+    val SPARSE_MAGIC: Int = 0xED26FF3A.toInt()
     const val BLOCK = 4096
 
     fun isSparse(bytes: ByteArray): Boolean =
@@ -62,7 +62,7 @@ object UnpackFormats {
         readLeInt(input) // total blocks
         val totalChunks = readLeInt(input)
         readLeInt(input) // checksum
-        skipFully(input, (fileHeaderSize - 28).coerceAtLeast(0))
+        skipFully(input, (fileHeaderSize - 28).coerceAtLeast(0).toLong())
 
         var written = 0L
         val buffer = ByteArray(256 * 1024)
@@ -72,7 +72,7 @@ object UnpackFormats {
             val chunkBlocks = readLeInt(input).toLong() and 0xFFFFFFFFL
             val totalSize = readLeInt(input).toLong() and 0xFFFFFFFFL
             var payload = totalSize - chunkHeaderSize
-            skipFully(input, (chunkHeaderSize - 12).coerceAtLeast(0))
+            skipFully(input, (chunkHeaderSize - 12).coerceAtLeast(0).toLong())
             val outBytes = chunkBlocks * blockSize
             when (type) {
                 0xCAC1 -> { // raw
@@ -162,7 +162,7 @@ object UnpackFormats {
                 }
                 2 -> { // 从已写出的块复制
                     val srcBlock = parts[2].toLongOrNull() ?: 0L
-                    val destPos = output.filePointer
+                    var destPos = output.filePointer
                     var left = count * blockSize
                     var src = srcBlock * blockSize
                     while (left > 0) {

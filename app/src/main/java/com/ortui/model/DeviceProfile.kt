@@ -1,7 +1,7 @@
 package com.ortui.model
 
 /**
- * 一条机型配置（来自 config/*.txt 的 [device] 分段）。
+ * 一条机型配置（来自 config 目录 txt 的 [device] 分段）。
  *
  * 字段值支持 `*` 通配符；未公开的参数用 `*` 表示，匹配时跳过而不是判失败。
  */

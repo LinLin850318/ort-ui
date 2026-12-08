@@ -104,11 +104,11 @@ fun LibraryPage(app: OrtApp, onStart: (SystemImage) -> Unit) {
     pendingDelete?.let { image ->
         Dialog(
             onDismissRequest = { pendingDelete = null },
-            confirmAction = CouiDialogAction("删除") {
+            confirmAction = CouiDialogAction(text = "删除", onClick = {
                 app.repo.remove(image)
                 pendingDelete = null
-            },
-            dismissAction = CouiDialogAction("取消") { pendingDelete = null },
+            }),
+            dismissAction = CouiDialogAction(text = "取消", onClick = { pendingDelete = null }),
             title = "删除 ${image.name}？",
             message = "会同时删除已解包的文件，无法恢复。"
         )

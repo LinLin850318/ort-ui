@@ -4,6 +4,7 @@ import android.content.Context
 import com.ortui.model.PackageType
 import com.ortui.model.RomImportException
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
