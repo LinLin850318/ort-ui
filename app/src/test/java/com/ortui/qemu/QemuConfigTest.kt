@@ -37,7 +37,7 @@ class QemuConfigTest {
     fun x86PcArgs() {
         val args = config().args()
         assertTrue(args.containsAll(listOf("-machine", "pc", "-accel", "tcg")))
-        assertEquals("127.0.0.1:5901", args[args.indexOf("-vnc") + 1])
+        assertEquals("127.0.0.1:1", args[args.indexOf("-vnc") + 1])
         assertEquals("ide", args[args.indexOf("-drive") + 1].substringAfter("if=").substringBefore(","))
         assertEquals("/tmp/install.iso", args[args.indexOf("-cdrom") + 1])
         assertEquals("d", args[args.indexOf("-boot") + 1])
@@ -45,6 +45,14 @@ class QemuConfigTest {
         assertTrue(args.contains("qemu-xhci"))
         assertTrue(args.contains("usb-tablet"))
         assertEquals("std", args[args.indexOf("-vga") + 1])
+    }
+
+    @Test
+    fun vncDisplayAndPortAreInverse() {
+        assertEquals(0, QemuConfig.vncDisplayForPort(5900))
+        assertEquals(23, QemuConfig.vncDisplayForPort(5923))
+        assertEquals(5923, QemuConfig.vncPortForDisplay(23))
+        assertTrue(QemuConfig.freePort() in 5900..5999)
     }
 
     @Test

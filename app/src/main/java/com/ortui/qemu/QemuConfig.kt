@@ -39,7 +39,7 @@ data class QemuConfig(
         add("-smp"); add(cpus.toString())
         add("-m"); add(memoryMb.toString())
         add("-accel"); add("tcg")
-        add("-vnc"); add("127.0.0.1:$vncPort")
+        add("-vnc"); add("127.0.0.1:${vncDisplayForPort(vncPort)}")
         dataDir?.let { add("-L"); add(it.absolutePath) }
         disk?.let {
             // IDE/SATA on x86 so Windows installers see the disk without
@@ -82,10 +82,40 @@ data class QemuConfig(
     companion object {
         private val DISK_EXTENSIONS = setOf("qcow2", "img", "raw", "vmdk", "vhd", "vdi", "qcow")
 
-        fun freePort(): Int = try {
-            ServerSocket(0, 0, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        const val VNC_BASE_PORT = 5900
+        const val VNC_MAX_DISPLAY = 99
+
+        /** QEMU 的 -vnc host:display 里是 display 号，真实 TCP 端口是 5900 + display。 */
+        fun vncDisplayForPort(port: Int): Int {
+            val display = port - VNC_BASE_PORT
+            require(display in 0..VNC_MAX_DISPLAY) {
+                "VNC 端口必须在 $VNC_BASE_PORT..${VNC_BASE_PORT + VNC_MAX_DISPLAY} 之间：$port"
+            }
+            return display
+        }
+
+        fun vncPortForDisplay(display: Int): Int {
+            require(display in 0..VNC_MAX_DISPLAY) { "VNC display 必须在 0..$VNC_MAX_DISPLAY 之间：$display" }
+            return VNC_BASE_PORT + display
+        }
+
+        /** 在 5900..5999 中找一个真正空闲的端口，保证 QEMU 监听端口与客户端连接端口一致。 */
+        fun freePort(): Int {
+            for (display in 0..VNC_MAX_DISPLAY) {
+                val port = VNC_BASE_PORT + display
+                if (isPortFree(port)) return port
+            }
+            throw IllegalStateException("没有空闲的 VNC 端口（$VNC_BASE_PORT..${VNC_BASE_PORT + VNC_MAX_DISPLAY}）")
+        }
+
+        private fun isPortFree(port: Int): Boolean = try {
+            ServerSocket().use { socket ->
+                socket.reuseAddress = true
+                socket.bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port))
+            }
+            true
         } catch (_: Exception) {
-            5900 + (0..99).random()
+            false
         }
 
         /**
