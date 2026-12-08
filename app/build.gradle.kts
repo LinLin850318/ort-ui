@@ -53,6 +53,7 @@ android {
         // this ABI is prepared by scripts/qemu/prepare-qemu-dist.py.
         create("emulator") {
             initWith(getByName("debug"))
+            isDebuggable = true
             applicationIdSuffix = ".emulator"
             ndk {
                 abiFilters.clear()

@@ -180,8 +180,9 @@ jobs:
             mkdir -p /tmp/alpine
             curl -sL -o /tmp/alpine/vmlinuz-lts https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/netboot/vmlinuz-lts
             curl -sL -o /tmp/alpine/initramfs-lts https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/netboot/initramfs-lts
-            adb push /tmp/alpine/vmlinuz-lts /tmp/alpine/initramfs-lts /data/local/tmp/
-            adb shell run-as com.ortui.vm.emulator sh -c 'mkdir -p files/alpine && cp /data/local/tmp/vmlinuz-lts /data/local/tmp/initramfs-lts files/alpine/'
+            adb push /tmp/alpine/vmlinuz-lts /tmp/alpine/initramfs-lts /data/local/tmp/ || true
+            adb shell run-as com.ortui.vm.emulator sh -c 'mkdir -p files/alpine && cp /data/local/tmp/vmlinuz-lts /data/local/tmp/initramfs-lts files/alpine/' || true
+            adb shell run-as com.ortui.vm.emulator ls -la files/alpine || true
             adb shell am instrument -w -r -e class com.ortui.qemu.QemuVersionTest com.ortui.vm.emulator.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.txt
             if grep -qE 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' instrumentation.txt; then echo "instrumentation failed"; exit 1; fi
             adb logcat -d -s QemuVersionTest QemuRuntime | tee qemu-logcat.txt
