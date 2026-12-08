@@ -157,6 +157,10 @@ jobs:
           df -h /
 
       - name: Run QEMU on an x86_64 Android emulator
+        env:
+          # The runner has no KVM; recent emulators refuse -accel off unless
+          # software emulation is explicitly allowed.
+          ANDROID_I_WANT_MY_TCG: "yes"
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
