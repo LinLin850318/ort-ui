@@ -186,7 +186,7 @@ fun VncScreen(
                         onLongPress = { position ->
                             lastPosition = position
                             val (x, y) = map(position)
-                            onPointer(x, y, 2)
+                            onPointer(x, y, 4) // right button
                             onPointer(x, y, 0)
                         }
                     )

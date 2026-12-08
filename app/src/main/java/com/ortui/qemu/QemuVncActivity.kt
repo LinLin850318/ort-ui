@@ -43,7 +43,7 @@ class QemuVncActivity : ComponentActivity() {
     companion object {
         private const val TAG = "QemuVnc"
         private const val EXTRA_IMAGE = "image"
-        private const val NATIVE_TIMEOUT_MS = 15_000L
+        private const val NATIVE_TIMEOUT_MS = 30_000L
         private const val WEB_TIMEOUT_MS = 20_000L
 
         fun open(context: Context, imageId: String) {

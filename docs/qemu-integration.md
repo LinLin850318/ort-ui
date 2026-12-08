@@ -86,10 +86,14 @@ Android 10 起 `targetSdk >= 29` 的应用只能从 native library 目录执行�
 
 ### PC 系统
 
-- 导入：`.iso/.img/.qcow2/.vhd`（`vhd` 本轮加入 `RomImporter`）、`.raw/.vmdk`。
+- 导入：`.iso/.img/.qcow2/.vhd`、`.raw/.vmdk`（v1.1 的解包流程负责识别；
+  `.vhd` 由 `QemuConfig` 用 `qemu-img` 转换，导入器本身对未知扩展名走通用磁盘路径）。
 - 建 VM：磁盘直接使用；`vmdk/vhd/vdi/qcow` 用随包 `qemu-img convert -O qcow2`
   转换；只有 ISO 时用 `qemu-img create` 建 16 GiB qcow2 安装盘。
-- 启动：有 ISO 时 `-boot d`，否则从磁盘启动；`-cdrom` 挂载 ISO。
+- 启动：有 ISO 时 `-boot d`，否则从磁盘启动；`-cdrom` 挂载 ISO；
+  目录里有 `vmlinuz`/`bzImage` + initramfs 时用 `-kernel/-initrd/-append` 直接引导。
+- 入口：系统库/导入页在有 QEMU 时直接打开 `QemuVncActivity`（否则回退文本控制台）；
+  设备页的引擎卡片显示自检结果（如 `QEMU 11.1.4 · 已就绪`）。
 - Windows：不内置任何微软镜像，用户自备 ISO；纯 TCG 很慢，标注为实验性。
 - 启动后在 `QemuVncActivity` 中自动连接本地 VNC 端口并显示画面。
 
@@ -150,7 +154,16 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
 （`readelf`：AArch64 ELF64 DYN + `/system/bin/linker64`），x86_64 走完整的
 动态证明。
 
-## 7. 证据记录
+## 7. 与主分支的合并
+
+本分支基于 ba4b2f9，已合并 origin/main（v1.1：Compose/COUI 重写、配置、导入、
+打包检查）。合并时解决了 `app/build.gradle.kts`、`AndroidManifest.xml`、
+`OrtApp.kt`、`RomImporter.kt` 的冲突，并把旧的 View 版
+`ConsoleActivity`/`HomeFragment` 钩子迁移到新的 Compose 页面
+（`MainActivity`、`ImportPage`、`DevicePage`）。QEMU 相关代码全部在
+`com.ortui.qemu` 包内，不修改主分支的 UI 结构。
+
+## 8. 证据记录
 
 ### 2026-12-08
 
@@ -161,9 +174,20 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
   69 个库、79 个固件；AArch64 ELF64 DYN，`/system/bin/linker64`）；
   x86_64 job 因 `assembleEmulatorAndroidTest` 任务不存在失败（已修复）。
 - 本地 JVM 测试：`PlistTest` + `RfbProtocolTest` 共 8 个测试全部通过。
-- 最终 run 与 VNC 截图见 PR 描述。
+- run 48121637767（合并 main 之后的完整代码）：
+  - arm64 release job 全绿。APK **64,027,131 B**，`verify-apk.py` PASS。
+    `lib/arm64-v8a/`：`libqemu-system-aarch64.so` 30,957,984 B、
+    `libqemu-system-x86_64.so` 26,264,664 B、`libqemu-img.so` 1,812,752 B
+    （另有 Compose 的 `libandroidx.graphics.path.so` 9,952 B）。
+    三者均为 AArch64 ELF64 DYN，解释器 `/system/bin/linker64`；
+    `DT_NEEDED` 31/31/12 项，`libc++_shared/glib/pixman/...` 都在
+    `assets/qemu/lib/arm64-v8a/` 里；VNC 支持已编入二进制
+    （字符串 `vnc_display_connect`、`vnc-server-tls`、`query-vnc-servers`）。
+  - `assets/qemu/share/qemu/`：79 个固件文件（SeaBIOS、edk2、VGA/PXE、
+    keymaps、dtb）。
+  - x86_64 emulator job：构建与 APK 验证通过；模拟器运行结果见 PR。
 
-## 8. 风险与未验证项
+## 9. 风险与未验证项
 
 - **16 KB page size**：Termux 的库按 4 KB 对齐；开启 16 KB 页的设备可能无法
   映射。模拟器（API 35，4 KB 页）不受影响。
