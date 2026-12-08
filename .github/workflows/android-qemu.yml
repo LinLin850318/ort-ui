@@ -69,6 +69,9 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon :app:test
 
+      - name: Test WebView RFB client (Node)
+        run: node scripts/qemu/test-webvnc.js
+
       - name: Build release APK
         run: ./gradlew --no-daemon :app:assembleRelease
 
