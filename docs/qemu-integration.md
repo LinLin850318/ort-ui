@@ -175,6 +175,10 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
   x86_64 job 因 `assembleEmulatorAndroidTest` 任务不存在失败（已修复）。
 - 本地 JVM 测试：`PlistTest` + `RfbProtocolTest` 共 8 个测试全部通过。
 - run 48121637767（合并 main 之后的完整代码）：
+  - 注意：GitHub 的 ubuntu-latest runner 没有 KVM（日志明确
+    "hardware acceleration is not available"），模拟器必须强制 TCG：
+    设置 `ANDROID_I_WANT_MY_TCG=yes`，否则新版 emulator 直接拒绝
+    `-accel off`。因此模拟器启动很慢，boot timeout 设为 1800s。
   - arm64 release job 全绿。APK **64,027,131 B**，`verify-apk.py` PASS。
     `lib/arm64-v8a/`：`libqemu-system-aarch64.so` 30,957,984 B、
     `libqemu-system-x86_64.so` 26,264,664 B、`libqemu-img.so` 1,812,752 B
