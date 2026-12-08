@@ -9,15 +9,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 
 class UnpackFormatsTest {
 
     @Test
     fun `sparse converts to raw with raw fill and dont care chunks`() {
-        val input = requireNotNull(javaClass.getResourceAsStream("/sparse_sample.bin"))
+        val input = ByteArrayInputStream(sparseSample())
         val out = ByteArrayOutputStream()
         val written = UnpackFormats.sparseToRaw(input, out)
         assertEquals(3L * 4096, written)
@@ -33,12 +35,23 @@ class UnpackFormatsTest {
     }
 
     @Test
+    fun `truncated sparse reports which chunk failed`() {
+        val full = sparseSample()
+        val truncated = full.copyOfRange(0, full.size - 100)
+        val error = runCatching {
+            UnpackFormats.sparseToRaw(ByteArrayInputStream(truncated), ByteArrayOutputStream())
+        }.exceptionOrNull()
+        assertTrue(error is IOException)
+        assertTrue(error!!.message.orEmpty().contains("chunk"))
+    }
+
+    @Test
     fun `transfer list rebuilds system image`() {
         val target = File.createTempFile("ort-system", ".img")
         try {
             RandomAccessFile(target, "rw").use { out ->
-                val list = requireNotNull(javaClass.getResourceAsStream("/system.transfer.list"))
-                val dat = requireNotNull(javaClass.getResourceAsStream("/system.new.dat"))
+                val list = ByteArrayInputStream("4\n1 1\n0 1\n2 1 0\n".toByteArray())
+                val dat = ByteArrayInputStream(ByteArray(4096) { 0x5A })
                 UnpackFormats.rebuildSystem(list, dat, out)
             }
             val bytes = target.readBytes()
@@ -119,6 +132,52 @@ class UnpackFormatsTest {
         assertTrue(PackageInspector.isImageEntry("system.new.dat.br"))
         assertFalse(PackageInspector.isImageEntry("META-INF/com/android/metadata"))
         assertFalse(PackageInspector.isImageEntry("payload_properties.txt"))
+    }
+
+    // ---- 合成样本：不依赖提交进仓库的二进制资源 ----
+
+    private fun sparseSample(): ByteArray {
+        val out = ByteArrayOutputStream()
+        // 头部：magic, major, minor, fileHdr, chunkHdr, blockSize, totalBlocks, totalChunks, checksum
+        writeLeInt(out, 0xED26FF3A)
+        writeLeShort(out, 1)
+        writeLeShort(out, 0)
+        writeLeShort(out, 28)
+        writeLeShort(out, 12)
+        writeLeInt(out, 4096)
+        writeLeInt(out, 3)
+        writeLeInt(out, 3)
+        writeLeInt(out, 0)
+        // chunk 1: RAW，1 块 0xAB
+        writeLeShort(out, 0xCAC1)
+        writeLeShort(out, 0)
+        writeLeInt(out, 1)
+        writeLeInt(out, 12 + 4096)
+        out.write(ByteArray(4096) { 0xAB.toByte() })
+        // chunk 2: FILL，1 块 0x11223344
+        writeLeShort(out, 0xCAC2)
+        writeLeShort(out, 0)
+        writeLeInt(out, 1)
+        writeLeInt(out, 12 + 4)
+        writeLeInt(out, 0x11223344)
+        // chunk 3: DONT_CARE，1 块
+        writeLeShort(out, 0xCAC3)
+        writeLeShort(out, 0)
+        writeLeInt(out, 1)
+        writeLeInt(out, 12)
+        return out.toByteArray()
+    }
+
+    private fun writeLeInt(out: ByteArrayOutputStream, value: Int) {
+        out.write(value and 0xFF)
+        out.write((value ushr 8) and 0xFF)
+        out.write((value ushr 16) and 0xFF)
+        out.write((value ushr 24) and 0xFF)
+    }
+
+    private fun writeLeShort(out: ByteArrayOutputStream, value: Int) {
+        out.write(value and 0xFF)
+        out.write((value ushr 8) and 0xFF)
     }
 
     private fun tempFile(bytes: ByteArray): File =

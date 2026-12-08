@@ -66,8 +66,14 @@ object UnpackFormats {
 
         var written = 0L
         val buffer = ByteArray(256 * 1024)
-        repeat(totalChunks) {
-            val type = readLeShort(input)
+        for (chunkIndex in 0 until totalChunks) {
+            val type = try {
+                readLeShort(input)
+            } catch (e: java.io.EOFException) {
+                throw java.io.IOException(
+                    "sparse 第 ${chunkIndex + 1}/$totalChunks 个 chunk 头读取失败（已写出 $written 字节）", e
+                )
+            }
             readLeShort(input) // reserved
             val chunkBlocks = readLeInt(input).toLong() and 0xFFFFFFFFL
             val totalSize = readLeInt(input).toLong() and 0xFFFFFFFFL
@@ -218,7 +224,7 @@ object UnpackFormats {
         val buffer = ByteArray(64 * 1024)
         while (left > 0) {
             val n = input.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
-            if (n <= 0) return
+            if (n <= 0) throw java.io.EOFException("流已结束：还需跳过 $left 字节（计划跳过 $count）")
             left -= n
         }
     }
