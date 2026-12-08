@@ -189,12 +189,17 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
     （字符串 `vnc_display_connect`、`vnc-server-tls`、`query-vnc-servers`）。
   - `assets/qemu/share/qemu/`：79 个固件文件（SeaBIOS、edk2、VGA/PXE、
     keymaps、dtb）。
-  - x86_64 emulator job：构建与 APK 验证通过；模拟器运行结果见 PR。
+  - x86_64 emulator job：构建与 APK 验证通过，模拟器在纯 TCG 下启动
+    （API 31 default 镜像约 5 分钟），`QemuVersionTest` 4/4 通过，
+    启动自检输出 `QEMU emulator version 11.1.4`（三个二进制）。
+  - 已知问题：`-vnc` 的参数是 display 号（TCP 端口 = 5900 + N），早期代码
+    直接把随机端口当 display 号，VNC 连不上；已修复（`QemuConfigTest` 覆盖）。
+    Linux smoke test 的内核/initramfs 传输也已改为本地优先 + 测试内下载兜底。
 
 ## 9. 风险与未验证项
 
 - **16 KB page size**：Termux 的库按 4 KB 对齐；开启 16 KB 页的设备可能无法
-  映射。模拟器（API 35，4 KB 页）不受影响。
+  映射。模拟器（API 31，4 KB 页）不受影响。
 - **从应用私有目录加载库**：W^X 限制针对 `execve`，普通 `dlopen` 仍被允许
   （模拟器实测为准）。若未来收紧，备选是把库放进 `jniLibs` 并原地改写
   `DT_NEEDED`（脚本公开，QEMU 源码不修改）。
