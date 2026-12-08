@@ -129,7 +129,7 @@ data class QemuConfig(
             }
 
             val arm = image.arch.contains("arm", true) || image.arch.contains("aarch64", true)
-            val memoryMb = deviceMemoryMb(context).let { (it / 3).coerceIn(1024, 4096) }
+            val memoryMb = deviceMemoryMb(context).let { (it / 3).coerceIn(1024L, 4096L).toInt() }
             val cpus = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
             return QemuConfig(
                 name = image.name,
