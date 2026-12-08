@@ -162,11 +162,12 @@ object RfbProtocol {
                 x, y, width, height,
                 input.readUnsignedShort(), input.readUnsignedShort()
             )
-            223 -> Rect.DesktopSize(width, height)
-            -223 -> {
+            // DesktopSize（-223）没有附加数据；ExtendedDesktopSize（-308）才有。
+            -223 -> Rect.DesktopSize(width, height)
+            -308 -> {
                 val screens = input.readUnsignedByte()
-                input.readUnsignedByte()
-                input.skipBytes(screens * 16)
+                input.readFully(ByteArray(3)) // padding
+                input.readFully(ByteArray(screens * 16)) // 每屏 16 字节几何信息
                 Rect.DesktopSize(width, height)
             }
             else -> throw IOException("unsupported RFB encoding $encoding")

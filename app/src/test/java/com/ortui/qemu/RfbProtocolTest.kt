@@ -76,7 +76,7 @@ class RfbProtocolTest {
             writeShort(0)
             writeShort(800)
             writeShort(600)
-            writeInt(223)
+            writeInt(-223)
         }
         val update = RfbProtocol.readServerMessage(input) as RfbProtocol.ServerMessage.Update
         val rect = update.rects.single() as RfbProtocol.Rect.DesktopSize
@@ -94,15 +94,35 @@ class RfbProtocolTest {
             writeShort(0) // result
             writeShort(1024)
             writeShort(768)
-            writeInt(-223)
+            writeInt(-308)
             writeByte(1) // one screen
-            writeByte(0)
+            repeat(3) { writeByte(0) } // padding
             repeat(16) { writeByte(0) } // screen geometry
         }
         val update = RfbProtocol.readServerMessage(input) as RfbProtocol.ServerMessage.Update
         val rect = update.rects.single() as RfbProtocol.Rect.DesktopSize
         assertEquals(1024, rect.width)
         assertEquals(768, rect.height)
+    }
+
+    @Test
+    fun desktopSizeDoesNotDesyncTheFollowingRect() {
+        val input = stream {
+            writeByte(0)
+            writeByte(0)
+            writeShort(2)
+            // DesktopSize(-223)：没有 payload
+            writeShort(0); writeShort(0); writeShort(640); writeShort(480)
+            writeInt(-223)
+            // 紧随其后的 raw rect 必须仍然对齐
+            writeShort(1); writeShort(1); writeShort(1); writeShort(1)
+            writeInt(0)
+            write(byteArrayOf(0x10, 0x20, 0x30, 0x00))
+        }
+        val update = RfbProtocol.readServerMessage(input) as RfbProtocol.ServerMessage.Update
+        assertEquals(2, update.rects.size)
+        val raw = update.rects[1] as RfbProtocol.Rect.Pixels
+        assertEquals(0xFF302010.toInt(), raw.argb[0])
     }
 
     @Test

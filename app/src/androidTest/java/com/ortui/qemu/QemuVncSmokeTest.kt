@@ -80,7 +80,7 @@ class QemuVncSmokeTest {
 
             val deadline = System.currentTimeMillis() + 300_000
             while (
-                (!received.get() || frame.version < 3) &&
+                (!received.get() || frame.version < 3 || frame.brightPixels() == 0) &&
                 System.currentTimeMillis() < deadline
             ) {
                 Thread.sleep(500)
@@ -88,6 +88,11 @@ class QemuVncSmokeTest {
             val bitmap = frame.bitmap
             assertTrue("no framebuffer received", bitmap != null)
             assertTrue("VNC did not deliver pixels", received.get())
+            assertTrue(
+                "VNC delivered only black pixels (updates=${frame.version}, " +
+                    "${frame.width}x${frame.height}, bright=${frame.brightPixels()})",
+                frame.brightPixels() > 0
+            )
 
             val screenshot = File(context.getExternalFilesDir(null), "vnc-smoke.png")
             screenshot.parentFile?.mkdirs()

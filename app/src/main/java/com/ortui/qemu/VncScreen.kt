@@ -76,6 +76,13 @@ class FrameBuffer {
         version++
     }
 
+    /** 亮度超过 [threshold] 的像素数，用于验证 VNC 画面不是全黑。 */
+    fun brightPixels(threshold: Int = 16): Int = pixels.count { pixel ->
+        ((pixel shr 16) and 0xFF) > threshold ||
+            ((pixel shr 8) and 0xFF) > threshold ||
+            (pixel and 0xFF) > threshold
+    }
+
     fun copyRect(x: Int, y: Int, w: Int, h: Int, srcX: Int, srcY: Int) {
         val bmp = bitmap ?: return
         val fbWidth = width
