@@ -9,7 +9,8 @@ echo "APK=$APK"
 test -f "$APK"
 
 adb install -r "$APK"
+adb shell input keyevent KEYCODE_WAKEUP || true
 adb shell am start -W -n com.ortui.vm/com.ortui.ui.MainActivity
-sleep 15
+sleep 20
 adb exec-out screencap -p > "$ROOT/screenshot.png"
 ls -l "$ROOT/screenshot.png"

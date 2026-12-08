@@ -139,7 +139,7 @@ class UnpackFormatsTest {
     private fun sparseSample(): ByteArray {
         val out = ByteArrayOutputStream()
         // 头部：magic, major, minor, fileHdr, chunkHdr, blockSize, totalBlocks, totalChunks, checksum
-        writeLeInt(out, 0xED26FF3A)
+        writeLeInt(out, 0xED26FF3A.toInt())
         writeLeShort(out, 1)
         writeLeShort(out, 0)
         writeLeShort(out, 28)
