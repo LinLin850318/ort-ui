@@ -40,10 +40,10 @@ jobs:
             "build-tools;36.0.0" \
             "build-tools;37.0.0"
 
-      - name: Build release APK
+      - name: Build emulator APK (x86_64)
         run: |
           chmod +x gradlew 2>/dev/null || true
-          ./gradlew --no-daemon :app:assembleRelease
+          ./gradlew --no-daemon :app:assembleEmulator
 
       - name: Enable KVM
         run: |

@@ -9,3 +9,7 @@ captures/
 .cxx/
 *.apk
 *.aab
+
+# Python bytecode
+__pycache__/
+*.pyc

@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="${GITHUB_WORKSPACE:-$(pwd)}"
-APK=$(ls "$ROOT"/app/build/outputs/apk/release/*.apk | head -n 1)
+APK=$(ls "$ROOT"/app/build/outputs/apk/emulator/*.apk | head -n 1)
 echo "APK=$APK"
 test -f "$APK"
 
@@ -13,7 +13,7 @@ adb shell input keyevent KEYCODE_WAKEUP || true
 # 默认 AVD 只有 320x640，先放大到常见手机分辨率，截图才能看清文字。
 adb shell wm size 1080x1920
 adb shell wm density 420
-adb shell am start -W -n com.ortui.vm/com.ortui.ui.MainActivity
+adb shell am start -W -n com.ortui.vm.emulator/com.ortui.ui.MainActivity
 sleep 20
 
 OUT="$ROOT/docs/screenshots"

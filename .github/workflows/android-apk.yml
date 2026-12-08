@@ -117,11 +117,11 @@ jobs:
       - name: Unit tests (JVM)
         run: |
           chmod +x gradlew 2>/dev/null || true
-          ./gradlew --no-daemon :app:testDebugUnitTest
+          ./gradlew --no-daemon :app:test
 
       - name: Upload test report
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: unit-test-report
-          path: app/build/reports/tests/testDebugUnitTest/
+          path: app/build/reports/tests/
