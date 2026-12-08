@@ -62,6 +62,10 @@ android {
     }
 
     sourceSets {
+        getByName("main") {
+            // vendored noVNC (MPL-2.0), copied from third_party/novnc by syncNovncAssets
+            assets.srcDir(layout.buildDirectory.dir("novnc-assets"))
+        }
         getByName("release") {
             jniLibs.srcDir(qemuDist("arm64-v8a").resolve("jniLibs"))
             assets.srcDir(qemuDist("arm64-v8a").resolve("assets"))
@@ -97,6 +101,13 @@ android {
     }
 }
 
+val syncNovncAssets by tasks.registering(Sync::class) {
+    from("$rootDir/third_party/novnc")
+    into(layout.buildDirectory.dir("novnc-assets/novnc"))
+}
+
+tasks.named("preBuild").configure { dependsOn(syncNovncAssets) }
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -110,6 +121,7 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test:runner:1.5.2")
     androidTestImplementation("junit:junit:4.13.2")
+    testImplementation("junit:junit:4.13.2")
 
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
