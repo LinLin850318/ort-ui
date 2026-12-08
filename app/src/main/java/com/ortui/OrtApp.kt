@@ -3,6 +3,7 @@ package com.ortui
 import android.app.Application
 import com.ortui.data.DeviceCapabilities
 import com.ortui.data.RomRepository
+import com.ortui.qemu.QemuSelfCheck
 
 class OrtApp : Application() {
 
@@ -16,5 +17,6 @@ class OrtApp : Application() {
         super.onCreate()
         repo = RomRepository(this)
         caps = DeviceCapabilities(this)
+        QemuSelfCheck.start(this)
     }
 }

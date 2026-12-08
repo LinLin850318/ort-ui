@@ -1,0 +1,186 @@
+name: Android QEMU APK
+
+# Builds the APK that embeds the QEMU runtime and proves it on an x86_64
+# Android emulator. QEMU binaries are never committed: they are assembled by
+# scripts/qemu/prepare-qemu-dist.py from the Termux QEMU packages (or from
+# third_party/qemu when that tree exists).
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'app/**'
+      - 'scripts/qemu/**'
+      - '.github/workflows/android-qemu.yml'
+  pull_request:
+    branches: [ main ]
+
+concurrency:
+  group: qemu-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-arm64:
+    name: Release APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Android SDK (API 37.1)
+        run: |
+          set -e
+          export ANDROID_HOME=$HOME/android-sdk
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
+          mkdir -p "$ANDROID_HOME/cmdline-tools" "$ANDROID_HOME/licenses"
+          printf '%s\n' '24333f8a63b6825ea9c5514f83c2829b004d1fee' > "$ANDROID_HOME/licenses/android-sdk-license"
+          printf '%s\n' '84831b9409646a918e30573bab4c9c91346d8abd' > "$ANDROID_HOME/licenses/android-sdk-preview-license"
+          printf '%s\n' 'd975f751698a77b662f1254ddbeed3901e976f5a' > "$ANDROID_HOME/licenses/intel-android-extra-license"
+          printf '%s\n' '859f317696f67ef3d7f30a50a5560e7834b43903' > "$ANDROID_HOME/licenses/android-sdk-arm-dbt-license"
+          printf '%s\n' 'ceff83576aac4f7f37cb98fe189e9fb3c49d3b81' > "$ANDROID_HOME/licenses/android-googlexr-license"
+          printf '%s\n' '601085b94cd77f0b54ff86406957099ebe79c4d6' > "$ANDROID_HOME/licenses/android-googletv-license"
+          printf '%s\n' '33b6a2b64607f11b759f320ef9dff4ae5c47d97a' > "$ANDROID_HOME/licenses/google-gdk-license"
+          curl -sL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" \
+            "platforms;android-37.1" \
+            "build-tools;36.0.0" \
+            "build-tools;37.0.0"
+
+      - name: Prepare QEMU runtime (arm64-v8a)
+        run: python3 scripts/qemu/prepare-qemu-dist.py --abi arm64-v8a
+
+      - name: Build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Verify QEMU inside the release APK
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          python3 scripts/qemu/verify-apk.py "$APK" --abi arm64-v8a
+          echo "--- unzip -l: QEMU entries ---"
+          unzip -l "$APK" | grep -E 'lib/arm64-v8a/|assets/qemu/(LICENSE|manifest|share/qemu/(bios|edk2|vgabios|keymaps/en-us))' | head -n 40
+          echo "--- APK size ---"
+          stat -c '%n %s bytes' "$APK"
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ort-ui-qemu-release-arm64
+          path: app/build/outputs/apk/release/*.apk
+
+  emulator-x86_64:
+    name: x86_64 emulator test
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Android SDK (API 37.1)
+        run: |
+          set -e
+          export ANDROID_HOME=$HOME/android-sdk
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
+          mkdir -p "$ANDROID_HOME/cmdline-tools" "$ANDROID_HOME/licenses"
+          printf '%s\n' '24333f8a63b6825ea9c5514f83c2829b004d1fee' > "$ANDROID_HOME/licenses/android-sdk-license"
+          printf '%s\n' '84831b9409646a918e30573bab4c9c91346d8abd' > "$ANDROID_HOME/licenses/android-sdk-preview-license"
+          printf '%s\n' 'd975f751698a77b662f1254ddbeed3901e976f5a' > "$ANDROID_HOME/licenses/intel-android-extra-license"
+          printf '%s\n' '859f317696f67ef3d7f30a50a5560e7834b43903' > "$ANDROID_HOME/licenses/android-sdk-arm-dbt-license"
+          printf '%s\n' 'ceff83576aac4f7f37cb98fe189e9fb3c49d3b81' > "$ANDROID_HOME/licenses/android-googlexr-license"
+          printf '%s\n' '601085b94cd77f0b54ff86406957099ebe79c4d6' > "$ANDROID_HOME/licenses/android-googletv-license"
+          printf '%s\n' '33b6a2b64607f11b759f320ef9dff4ae5c47d97a' > "$ANDROID_HOME/licenses/google-gdk-license"
+          curl -sL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" \
+            "platforms;android-37.1" \
+            "build-tools;36.0.0" \
+            "build-tools;37.0.0"
+
+      - name: Prepare QEMU runtime (x86_64)
+        run: python3 scripts/qemu/prepare-qemu-dist.py --abi x86_64
+
+      - name: Build emulator APK and instrumentation APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleEmulator :app:assembleEmulatorAndroidTest
+
+      - name: Verify QEMU inside the emulator APK
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/emulator/app-emulator.apk
+          python3 scripts/qemu/verify-apk.py "$APK" --abi x86_64
+          stat -c '%n %s bytes' "$APK"
+
+      - name: Run QEMU on an x86_64 Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
+          script: |
+            set -e
+            adb install -r app/build/outputs/apk/emulator/app-emulator.apk
+            adb install -r app/build/outputs/apk/androidTest/emulator/app-emulator-androidTest.apk
+            adb shell am instrument -w -r \
+              -e class com.ortui.qemu.QemuVersionTest \
+              com.ortui.vm.emulator.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.txt
+            if grep -qE 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' instrumentation.txt; then
+              echo "instrumentation failed"; exit 1
+            fi
+            adb logcat -d -s QemuVersionTest QemuRuntime | tee qemu-logcat.txt
+            grep -q 'QEMU emulator version' qemu-logcat.txt
+            echo "--- app startup self check ---"
+            adb shell am start -W -n com.ortui.vm.emulator/com.ortui.ui.MainActivity
+            for i in $(seq 1 12); do
+              if adb logcat -d -s QemuSelfCheck | grep -q 'QEMU self check'; then break; fi
+              sleep 5
+            done
+            adb logcat -d -s QemuSelfCheck | tee qemu-selfcheck-logcat.txt
+            grep -q 'QEMU self check' qemu-selfcheck-logcat.txt
+            adb exec-out screencap -p > qemu-selfcheck-home.png
+            ls -l qemu-selfcheck-home.png
+
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-x86_64-emulator-evidence
+          path: |
+            instrumentation.txt
+            qemu-logcat.txt
+            qemu-selfcheck-logcat.txt
+            qemu-selfcheck-home.png
+          if-no-files-found: warn

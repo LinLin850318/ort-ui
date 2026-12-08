@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Prefer the aggregated QEMU runtime in third_party/qemu; CI falls back to the
+// downloaded/cropped dist in build/qemu-dist (see scripts/qemu/prepare-qemu-dist.py).
+fun qemuDist(abi: String): File =
+    file("$rootDir/third_party/qemu/$abi").takeIf { it.isDirectory }
+        ?: file("$rootDir/build/qemu-dist/$abi")
+
 android {
     namespace = "com.ortui"
     compileSdk {
@@ -27,6 +33,7 @@ android {
         versionCode = 1
         versionName = "1.0.0"
         vectorDrawables.useSupportLibrary = true
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -34,6 +41,35 @@ android {
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            ndk { abiFilters += "arm64-v8a" }
+        }
+        debug {
+            ndk { abiFilters += "arm64-v8a" }
+        }
+        // x86_64 test variant for the CI Android emulator; the QEMU runtime for
+        // this ABI is prepared by scripts/qemu/prepare-qemu-dist.py.
+        create("emulator") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".emulator"
+            ndk {
+                abiFilters.clear()
+                abiFilters += "x86_64"
+            }
+        }
+    }
+
+    sourceSets {
+        getByName("release") {
+            jniLibs.srcDir(qemuDist("arm64-v8a").resolve("jniLibs"))
+            assets.srcDir(qemuDist("arm64-v8a").resolve("assets"))
+        }
+        getByName("debug") {
+            jniLibs.srcDir(qemuDist("arm64-v8a").resolve("jniLibs"))
+            assets.srcDir(qemuDist("arm64-v8a").resolve("assets"))
+        }
+        getByName("emulator") {
+            jniLibs.srcDir(qemuDist("x86_64").resolve("jniLibs"))
+            assets.srcDir(qemuDist("x86_64").resolve("assets"))
         }
     }
 
@@ -50,8 +86,11 @@ android {
     packaging {
         resources {
             excludes += setOf("META-INF/*.kotlin_module")
-            jniLibs.useLegacyPackaging = true
         }
+        jniLibs.useLegacyPackaging = true
+        // QEMU executables are prebuilt and already stripped; never let AGP
+        // rewrite them (they are only renamed, never modified).
+        jniLibs.keepDebugSymbols += "**/libqemu-*.so"
     }
 }
 
@@ -64,6 +103,10 @@ kotlin {
 dependencies {
     implementation("io.github.itoseo:coui:17.0.0")
     implementation("io.github.itoseo:coui-icons:17.0.0")
+
+    androidTestImplementation("androidx.test.ext:junit:1.1.5")
+    androidTestImplementation("androidx.test:runner:1.5.2")
+    androidTestImplementation("junit:junit:4.13.2")
 
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")

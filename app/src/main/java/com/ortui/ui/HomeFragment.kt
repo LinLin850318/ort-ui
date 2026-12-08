@@ -13,6 +13,7 @@ import com.ortui.R
 import com.ortui.data.DemoFactory
 import com.ortui.data.human
 import com.ortui.databinding.FragmentHomeBinding
+import com.ortui.qemu.QemuSelfCheck
 import kotlinx.coroutines.launch
 
 class HomeFragment : Fragment() {
@@ -41,7 +42,7 @@ class HomeFragment : Fragment() {
         binding.tvRam.text = human(caps.totalRamBytes)
         binding.tvStorage.text = human(caps.availableStorageBytes)
         binding.tvKvm.text = if (caps.kvmAvailable) "KVM" else "TCG"
-        binding.tvEngine.text = if (caps.engineReady) "已安装" else "未安装"
+        binding.tvEngine.text = "自检中…"
 
         binding.btnDemo.setOnClickListener {
             val image = DemoFactory.ensureDemo(app.repo, caps.primaryAbi)
@@ -59,6 +60,14 @@ class HomeFragment : Fragment() {
                 app.repo.events.collect { events ->
                     binding.tvRecent.text =
                         if (events.isEmpty()) "暂无记录" else events.take(7).joinToString("\n")
+                }
+            }
+        }
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                QemuSelfCheck.report.collect { report ->
+                    binding.tvEngine.text = report?.summary ?: "自检中…"
                 }
             }
         }
