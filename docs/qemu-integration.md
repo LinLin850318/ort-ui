@@ -167,6 +167,37 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
 
 ### 2026-12-08
 
+**最终全绿 run：48156502184**（提交 b24cbfc，arm64 release + x86_64 模拟器两个 job 都通过）
+
+x86_64 模拟器（API 31 default 镜像，纯 TCG）上的真实输出：
+
+```
+QemuVersionTest: qemu-system-x86_64 --version:
+QemuVersionTest: QEMU emulator version 11.1.4
+QemuVersionTest: qemu-img --version:
+QemuVersionTest: qemu-img version 11.1.4
+QemuVersionTest: qemu-system-aarch64 --version:
+QemuVersionTest: QEMU emulator version 11.1.4
+QemuSelfCheck: QEMU self check (ABI=x86_64)
+QemuSelfCheck:   qemu-system-aarch64: QEMU emulator version 11.1.4
+QemuSelfCheck:   qemu-system-x86_64: QEMU emulator version 11.1.4
+QemuSelfCheck:   qemu-img: qemu-img version 11.1.4
+QemuSelfCheck:   firmware: 79 files, 152960187 bytes (assets/qemu/share)
+QemuSelfCheck:   shared libraries: 69
+```
+
+VNC 画面（真实 QEMU 输出，非占位图）：
+
+- `docs/screenshots/qemu-vnc-boot.png`：SeaBIOS + 手写引导扇区，
+  720x400（`QemuVncSmokeTest` 通过）。
+- `docs/screenshots/qemu-vnc-linux.png`：Alpine Linux 内核 + initramfs
+  启动到控制台，720x400，25 次画面更新（`QemuLinuxSmokeTest` 通过）。
+- `docs/screenshots/qemu-selfcheck-home.png`：应用首页自检卡片。
+- 两个 smoke test 共 128 s，`OK (2 tests)`。
+
+已知小问题：原生 RFB 客户端偶尔在捕获画面后解析失步
+（`unsupported RFB encoding 43176`），随后自动重连，不影响画面与测试；已记录。
+
 - run 48101372387：arm64 release job 通过。APK **66,067,297 B**，
   artifact `ort-ui-qemu-release-arm64`；x86_64 构建与 APK 验证通过，
   模拟器启动因 runner 磁盘不足失败（已修复：清理磁盘 + 3 GiB AVD 分区）。
