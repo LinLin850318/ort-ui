@@ -1,0 +1,23 @@
+QEMU in this APK
+================
+
+QEMU version : 11.1.4
+Upstream     : https://www.qemu.org/
+Source code  : https://download.qemu.org/qemu-11.1.4.tar.xz
+Git          : https://gitlab.com/qemu-project/qemu
+License      : GNU General Public License version 2 (see COPYING)
+
+The QEMU executables and shared libraries in this APK are the Termux builds
+of QEMU, redistributed for the arm64-v8a Android ABI. They are not modified:
+only the executable file names were changed to lib*.so, which Android
+requires for files that are executed from the native library directory.
+The libraries are loaded by QEMU's own dynamic linker inside the QEMU
+process; the ORT-UI application never links against or loads QEMU code.
+
+The ORT-UI application source code is an independent work that talks to
+QEMU only through its command line and a VNC socket. It is not derived
+from QEMU and is not covered by the GPL.
+
+Written offer: for at least three years from distribution, the distributor
+of this APK will provide the complete corresponding source of QEMU on
+request, and it is also available at the upstream address above.
