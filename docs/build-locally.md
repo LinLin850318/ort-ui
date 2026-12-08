@@ -13,7 +13,13 @@
 git clone <repo> ort-ui && cd ort-ui
 ./gradlew :app:assembleRelease        # arm64-v8a，已签名 release APK
 ./gradlew :app:assembleEmulator       # x86_64 测试变体（模拟器）
+./gradlew :app:assembleEmulatorAndroidTest
+./gradlew :app:test                  # JVM 单元测试（RFB / plist / QEMU 参数）
+node scripts/qemu/test-webvnc.js      # WebView JS RFB 客户端的无浏览器测试
 ```
+
+`testBuildType = "emulator"`，所以 instrumentation test APK 只随 `emulator`
+变体构建；`emulator` 变体的包名带 `.emulator` 后缀，避免与正式包冲突。
 
 QEMU 二进制在 `third_party/qemu/` 里，构建时由 `app/build.gradle.kts`
 直接引入；不需要联网，也不需要 NDK。
