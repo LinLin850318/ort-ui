@@ -19,6 +19,7 @@ import com.itos.coui.text.Text
 import com.itos.coui.topappbar.TopAppBar
 import com.ortui.OrtApp
 import com.ortui.data.DemoFactory
+import com.ortui.model.ImageKind
 import com.ortui.qemu.QemuLocator
 import com.ortui.qemu.QemuVncActivity
 
@@ -65,7 +66,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
                             AppTab.LIBRARY -> LibraryPage(app) { image ->
-                                if (QemuLocator.hasAny(this@MainActivity)) {
+                                if (image.kind != ImageKind.DEMO && QemuLocator.hasAny(this@MainActivity)) {
                                     QemuVncActivity.open(this@MainActivity, image.id)
                                 } else {
                                     app.console.start(image, selectedProfile)

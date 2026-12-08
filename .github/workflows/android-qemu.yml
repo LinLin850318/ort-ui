@@ -182,18 +182,14 @@ jobs:
             curl -sL -o /tmp/alpine/initramfs-lts https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/netboot/initramfs-lts
             adb shell mkdir -p /sdcard/Android/data/com.ortui.vm.emulator/files/alpine
             adb push /tmp/alpine/vmlinuz-lts /tmp/alpine/initramfs-lts /sdcard/Android/data/com.ortui.vm.emulator/files/alpine/
-            adb shell am instrument -w -r \
-              -e class com.ortui.qemu.QemuVersionTest \
-              com.ortui.vm.emulator.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.txt
+            adb shell am instrument -w -r -e class com.ortui.qemu.QemuVersionTest com.ortui.vm.emulator.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.txt
             if grep -qE 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' instrumentation.txt; then
               echo "instrumentation failed"; exit 1
             fi
             adb logcat -d -s QemuVersionTest QemuRuntime | tee qemu-logcat.txt
             grep -q 'QEMU emulator version' qemu-logcat.txt
             echo "--- VNC smoke tests (best effort) ---"
-            adb shell am instrument -w -r \
-              -e class com.ortui.qemu.QemuVncSmokeTest,com.ortui.qemu.QemuLinuxSmokeTest \
-              com.ortui.vm.emulator.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation-vnc.txt || true
+            adb shell am instrument -w -r -e class com.ortui.qemu.QemuVncSmokeTest,com.ortui.qemu.QemuLinuxSmokeTest com.ortui.vm.emulator.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation-vnc.txt || true
             adb logcat -d -s QemuVncSmokeTest QemuLinuxSmokeTest | tee vnc-logcat.txt || true
             adb pull /sdcard/Android/data/com.ortui.vm.emulator/files/vnc-smoke.png vnc-smoke.png || true
             adb pull /sdcard/Android/data/com.ortui.vm.emulator/files/linux-vnc.png linux-vnc.png || true
