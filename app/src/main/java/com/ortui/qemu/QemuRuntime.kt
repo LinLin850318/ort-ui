@@ -81,7 +81,7 @@ object QemuRuntime {
         File(context.filesDir, "$ASSET_ROOT/share")
 
     /** Unpacks the firmware assets on first use and returns [shareDir]. */
-    fun ensureShareDir(context: Context): File {
+    fun ensureShareDir(context: Context): File = synchronized(extractLock) {
         val root = shareRoot(context)
         val version = manifestQemuVersion(context)
         val marker = File(root, ".ready")
@@ -89,7 +89,7 @@ object QemuRuntime {
         root.deleteRecursively()
         copyAssetTree(context.assets, "$ASSET_ROOT/share", root)
         marker.writeText(version)
-        return shareDir(context)
+        shareDir(context)
     }
 
     /** Runs a QEMU executable and returns its merged stdout/stderr. */
@@ -151,7 +151,7 @@ object QemuRuntime {
         return line.trim()
     }
 
-    fun prepareLibraries(context: Context): File {
+    fun prepareLibraries(context: Context): File = synchronized(extractLock) {
         val dir = libDir(context)
         val assetDir = "$ASSET_ROOT/lib/${primaryAbi}"
         val names = context.assets.list(assetDir).orEmpty()
@@ -171,8 +171,10 @@ object QemuRuntime {
             file.setExecutable(true, false)
         }
         marker.writeText(version)
-        return dir
+        dir
     }
+
+    private val extractLock = Any()
 
     private fun manifestQemuVersion(context: Context): String = try {
         context.assets.open("$ASSET_ROOT/manifest.json")
@@ -184,7 +186,7 @@ object QemuRuntime {
 
     private fun copyAsset(assets: AssetManager, path: String, dest: File) {
         dest.parentFile?.mkdirs()
-        val tmp = File(dest.parentFile, "${dest.name}.tmp")
+        val tmp = File(dest.parentFile, "${dest.name}.${Thread.currentThread().id}.tmp")
         assets.open(path).use { input ->
             tmp.outputStream().use { output -> input.copyTo(output) }
         }
