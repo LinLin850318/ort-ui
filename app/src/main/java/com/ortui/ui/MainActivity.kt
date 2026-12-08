@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
                 Scaffold(
                     topBar = {
                         TopAppBar(title = {
-                            Text("OR-T UI", kind = CouiTextKind.TopBar)
+                            Text(text = "OR-T UI", kind = CouiTextKind.TopBar)
                         })
                     },
                 ) { padding ->
@@ -52,11 +52,11 @@ class MainActivity : ComponentActivity() {
                         Group(title = "设备") {
                             Item(summary = {
                                 Text(
-                                    "API ${app.caps.sdkInt} · ${app.caps.primaryAbi}",
+                                    text = "API ${app.caps.sdkInt} · ${app.caps.primaryAbi}",
                                     kind = CouiTextKind.ItemSummary
                                 )
                             }) {
-                                Text("当前设备", kind = CouiTextKind.ItemTitle)
+                                Text(text = "当前设备", kind = CouiTextKind.ItemTitle)
                             }
                         }
                         Group(
@@ -65,22 +65,21 @@ class MainActivity : ComponentActivity() {
                         ) {
                             Item(trailing = {
                                 Text(
-                                    if (app.caps.engineReady) "就绪" else "未安装",
+                                    text = if (app.caps.engineReady) "就绪" else "未安装",
                                     kind = CouiTextKind.ItemValue
                                 )
                             }) {
-                                Text("QEMU 引擎", kind = CouiTextKind.ItemTitle)
+                                Text(text = "QEMU 引擎", kind = CouiTextKind.ItemTitle)
                             }
                         }
                         Button(
                             modifier = Modifier
                                 .padding(horizontal = 32.dp, vertical = 16.dp)
                                 .fillMaxWidth(),
+                            text = "开始演示",
                             onClick = {},
                             style = CouiButtonStyle.Primary,
-                        ) {
-                            Text("开始演示", kind = CouiTextKind.Button)
-                        }
+                        )
                     }
                 }
             }
