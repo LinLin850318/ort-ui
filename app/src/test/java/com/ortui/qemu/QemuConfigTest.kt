@@ -37,7 +37,7 @@ class QemuConfigTest {
     fun x86PcArgs() {
         val args = config().args()
         assertTrue(args.containsAll(listOf("-machine", "pc", "-accel", "tcg")))
-        assertEquals("127.0.0.1:5901", args[args.indexOf("-vnc") + 1])
+        assertEquals("127.0.0.1:1", args[args.indexOf("-vnc") + 1])
         assertEquals("ide", args[args.indexOf("-drive") + 1].substringAfter("if=").substringBefore(","))
         assertEquals("/tmp/install.iso", args[args.indexOf("-cdrom") + 1])
         assertEquals("d", args[args.indexOf("-boot") + 1])

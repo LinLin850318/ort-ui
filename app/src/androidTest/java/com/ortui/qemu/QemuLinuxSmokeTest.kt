@@ -22,7 +22,8 @@ class QemuLinuxSmokeTest {
 
     @Test
     fun alpineNetbootShowsLinuxConsole() {
-        val alpine = File(context.getExternalFilesDir(null), "alpine")
+        val alpine = File(context.filesDir, "alpine").takeIf { it.isDirectory }
+            ?: File(context.getExternalFilesDir(null), "alpine")
         val kernel = File(alpine, "vmlinuz-lts")
         val initrd = File(alpine, "initramfs-lts")
         assumeTrue("Alpine netboot files were not pushed", kernel.isFile && initrd.isFile)

@@ -39,7 +39,8 @@ data class QemuConfig(
         add("-smp"); add(cpus.toString())
         add("-m"); add(memoryMb.toString())
         add("-accel"); add("tcg")
-        add("-vnc"); add("127.0.0.1:$vncPort")
+        // QEMU -vnc takes a display number: TCP port = 5900 + display.
+        add("-vnc"); add("127.0.0.1:${vncPort - 5900}")
         dataDir?.let { add("-L"); add(it.absolutePath) }
         disk?.let {
             // IDE/SATA on x86 so Windows installers see the disk without
@@ -82,10 +83,19 @@ data class QemuConfig(
     companion object {
         private val DISK_EXTENSIONS = setOf("qcow2", "img", "raw", "vmdk", "vhd", "vdi", "qcow")
 
-        fun freePort(): Int = try {
-            ServerSocket(0, 0, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-        } catch (_: Exception) {
-            5900 + (0..99).random()
+        /** A free TCP port in QEMU's VNC range (display number = port - 5900). */
+        fun freePort(): Int {
+            for (display in 0 until 100) {
+                val port = 5900 + display
+                try {
+                    ServerSocket(port, 0, InetAddress.getByName("127.0.0.1")).use {
+                        return port
+                    }
+                } catch (_: Exception) {
+                    // busy, try the next display
+                }
+            }
+            return 5900
         }
 
         /**
