@@ -7,6 +7,7 @@ import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
 /** A problem starting or unpacking QEMU, with a message meant for the UI. */
@@ -151,6 +152,7 @@ object QemuRuntime {
         return line.trim()
     }
 
+    @Synchronized
     fun prepareLibraries(context: Context): File {
         val dir = libDir(context)
         val assetDir = "$ASSET_ROOT/lib/${primaryAbi}"
@@ -183,15 +185,7 @@ object QemuRuntime {
     }
 
     private fun copyAsset(assets: AssetManager, path: String, dest: File) {
-        dest.parentFile?.mkdirs()
-        val tmp = File(dest.parentFile, "${dest.name}.tmp")
-        assets.open(path).use { input ->
-            tmp.outputStream().use { output -> input.copyTo(output) }
-        }
-        if (!tmp.renameTo(dest)) {
-            tmp.copyTo(dest, overwrite = true)
-            tmp.delete()
-        }
+        assets.open(path).use { input -> copyToFile(input, dest) }
     }
 
     private fun copyAssetTree(assets: AssetManager, assetPath: String, dest: File) {
@@ -289,5 +283,26 @@ object QemuRuntime {
             "QEMU 自检失败：$message",
             "QEMU self check crashed: ${Log.getStackTraceString(error)}"
         )
+    }
+}
+
+/**
+ * 把资产流写成目标文件。
+ *
+ * 使用唯一临时名（同一目录下并发解包不会互相覆盖），rename 失败时回退为直接复制，
+ * 最后无论如何都清理临时文件。之前固定用 `<name>.tmp` 且 rename 失败后仍依赖它，
+ * 并发/异常时会抛 NoSuchFileException。
+ */
+internal fun copyToFile(input: InputStream, dest: File) {
+    dest.parentFile?.mkdirs()
+    val tmp = File.createTempFile("${dest.name}.", ".tmp", dest.parentFile)
+    try {
+        tmp.outputStream().use { output -> input.copyTo(output) }
+        if (dest.exists()) dest.delete()
+        if (!tmp.renameTo(dest)) {
+            tmp.copyTo(dest, overwrite = true)
+        }
+    } finally {
+        tmp.delete()
     }
 }
