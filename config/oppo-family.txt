@@ -1,0 +1,99 @@
+# ============================================================
+# ORT-UI 机型配置 · OPPO / 一加 / 真我
+# 数据来源：OPPO Find X10 系列 2026-10-21 全球发布新闻稿、OPPO Find X9 Ultra 2026-04 发布报道、
+#           一加 15T 2026-03-24 发布会、一加16 2026-Q4 爆料汇总、真我 GT9 Pro 2026-09/10 发布信息。
+# 检索日期：2026-12-08
+# 说明：真我海外使用 realme UI（底层与 ColorOS 同源），这里统一按 ColorOS 家族记录。
+#       未公开的代号 / 指纹用 * 表示。
+# ============================================================
+
+[device]
+vendor = OPPO
+brand = OPPO
+series = Find X10
+model = OPPO Find X10
+codename = *
+os = ColorOS
+os_version = 17.*
+android_api = 37
+soc = 天玑 9600M
+fingerprint = OPPO/*/*:17/*
+image_keywords = oppo,coloros,ozip,findx10
+
+[device]
+vendor = OPPO
+brand = OPPO
+series = Find X10
+model = OPPO Find X10 Pro Max
+codename = *
+os = ColorOS
+os_version = 17.*
+android_api = 37
+soc = 天玑 9600 Pro
+fingerprint = OPPO/*/*:17/*
+image_keywords = oppo,coloros,ozip,findx10
+
+[device]
+vendor = OPPO
+brand = OPPO
+series = Find X9
+model = OPPO Find X9 Ultra
+codename = *
+os = ColorOS
+os_version = 16.*
+android_api = 36
+soc = 骁龙8 Elite Gen 5*
+fingerprint = OPPO/*/*:16/*
+image_keywords = oppo,coloros,ozip,findx9
+
+[device]
+vendor = OnePlus
+brand = 一加
+series = 一加16
+model = 一加 16
+codename = *
+os = ColorOS
+os_version = 17.*
+android_api = 37
+soc = 骁龙8 Elite Gen 6 Pro*
+fingerprint = OnePlus/*/*:17/*
+image_keywords = oneplus,oxygenos,coloros,ozip
+
+[device]
+vendor = OnePlus
+brand = 一加
+series = 一加15T
+model = 一加 15T
+codename = *
+os = ColorOS
+os_version = 16.*
+android_api = 36
+soc = 骁龙8 Elite Gen 5*
+fingerprint = OnePlus/*/*:16/*
+image_keywords = oneplus,oxygenos,coloros,ozip
+
+[device]
+vendor = realme
+brand = 真我
+series = GT9
+model = 真我 GT9 Pro
+codename = *
+os = ColorOS
+os_version = 17.*
+android_api = 37
+soc = 骁龙8 Elite Gen 6*
+fingerprint = realme/*/*:17/*
+image_keywords = realme,coloros,ozip,gt9
+
+[device]
+vendor = realme
+brand = 真我
+series = GT9
+model = 真我 GT9
+codename = *
+os = ColorOS
+os_version = 17.*
+android_api = 37
+soc = 骁龙8 Elite Gen 6*
+fingerprint = realme/*/*:17/*
+image_keywords = realme,coloros,ozip,gt9

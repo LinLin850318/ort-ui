@@ -47,6 +47,11 @@ jobs:
             "build-tools;36.0.0" \
             "build-tools;37.0.0"
 
+      - name: Unit tests
+        run: |
+          chmod +x gradlew 2>/dev/null || true
+          ./gradlew --no-daemon :app:testDebugUnitTest
+
       - name: Build release APK (signed)
         run: |
           chmod +x gradlew 2>/dev/null || true

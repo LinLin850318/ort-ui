@@ -24,9 +24,15 @@ android {
         applicationId = "com.ortui.vm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         vectorDrawables.useSupportLibrary = true
+    }
+
+    sourceSets {
+        getByName("main") {
+            assets.srcDir(rootProject.file("config"))
+        }
     }
 
     buildTypes {
@@ -44,14 +50,24 @@ android {
 
     buildFeatures {
         compose = true
-        viewBinding = true
+        buildConfig = true
     }
 
     packaging {
         resources {
-            excludes += setOf("META-INF/*.kotlin_module")
+            excludes += setOf(
+                "META-INF/*.kotlin_module",
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+            )
             jniLibs.useLegacyPackaging = true
         }
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }
 
@@ -65,13 +81,13 @@ dependencies {
     implementation("io.github.itoseo:coui:17.0.0")
     implementation("io.github.itoseo:coui-icons:17.0.0")
 
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.fragment:fragment-ktx:1.8.5")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.recyclerview:recyclerview:1.3.2")
-    implementation("androidx.documentfile:documentfile:1.0.1")
-    implementation("com.google.android.material:material:1.12.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+
+    implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("org.brotli:dec:0.1.2")
+    implementation("org.tukaani:xz:1.9")
+
+    testImplementation("junit:junit:4.13.2")
 }

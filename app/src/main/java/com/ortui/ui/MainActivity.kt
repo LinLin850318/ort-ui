@@ -3,104 +3,78 @@ package com.ortui.ui
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import com.itos.coui.button.Button
-import com.itos.coui.button.CouiButtonStyle
-import com.itos.coui.layout.Group
-import com.itos.coui.layout.Item
 import com.itos.coui.layout.Scaffold
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
-import com.itos.coui.theme.CouiColorScheme
-import com.itos.coui.theme.CouiTheme
 import com.itos.coui.topappbar.TopAppBar
 import com.ortui.OrtApp
+import com.ortui.data.DemoFactory
 
-/**
- * 阶段 A 的最小 Compose 页面：验证 AGP 9 + 内置 Kotlin + COUI 工具链。
- * 后续阶段会把设备、系统库、导入、兼容性、控制台全部迁移到 Compose。
- */
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val app = application as OrtApp
         setContent {
-            CouiTheme(darkTheme = true, colorScheme = OrtDarkScheme) {
+            OrtTheme {
+                val app = application as OrtApp
+                var tabIndex by rememberSaveable { mutableIntStateOf(0) }
+                var selectedProfileId by rememberSaveable { mutableStateOf<String?>(null) }
+                val config by app.config.state.collectAsState()
+                val tab = AppTab.entries[tabIndex.coerceIn(0, AppTab.entries.lastIndex)]
+                val selectedProfile = config.profiles.firstOrNull { it.id == selectedProfileId }
+
                 Scaffold(
                     topBar = {
                         TopAppBar(title = {
-                            Text(text = "OR-T UI", kind = CouiTextKind.TopBar)
+                            Text(text = tab.label, kind = CouiTextKind.TopBar)
                         })
                     },
+                    bottomBar = {
+                        TabBar(tab) { chosen -> tabIndex = chosen.ordinal }
+                    }
                 ) { padding ->
-                    Column(
+                    Box(
                         Modifier
                             .fillMaxSize()
                             .padding(padding)
-                            .verticalScroll(rememberScrollState())
-                            .padding(bottom = 24.dp)
                     ) {
-                        Group(title = "设备") {
-                            Item(summary = {
-                                Text(
-                                    text = "API ${app.caps.sdkInt} · ${app.caps.primaryAbi}",
-                                    kind = CouiTextKind.ItemSummary
-                                )
-                            }) {
-                                Text(text = "当前设备", kind = CouiTextKind.ItemTitle)
+                        when (tab) {
+                            AppTab.DEVICE -> DevicePage(
+                                caps = app.caps,
+                                config = config,
+                                selected = selectedProfile,
+                                onSelect = { selectedProfileId = it.id },
+                                onStart = { profile ->
+                                    app.console.start(
+                                        DemoFactory.ensureDemo(app.repo, app.caps.primaryAbi),
+                                        profile
+                                    )
+                                    tabIndex = AppTab.CONSOLE.ordinal
+                                }
+                            )
+                            AppTab.LIBRARY -> LibraryPage(app) { image ->
+                                app.console.start(image, selectedProfile)
+                                tabIndex = AppTab.CONSOLE.ordinal
                             }
-                        }
-                        Group(
-                            title = "引擎",
-                            footer = "阶段 A：工具链已升级到 AGP 9.1 / compileSdk 37.1 / targetSdk 37，界面迁移正在进行。"
-                        ) {
-                            Item(trailing = {
-                                Text(
-                                    text = if (app.caps.engineReady) "就绪" else "未安装",
-                                    kind = CouiTextKind.ItemValue
-                                )
-                            }) {
-                                Text(text = "QEMU 引擎", kind = CouiTextKind.ItemTitle)
+                            AppTab.IMPORT -> ImportPage(app) {
+                                tabIndex = AppTab.CONSOLE.ordinal
                             }
+                            AppTab.SUPPORT -> SupportPage(config)
+                            AppTab.CONSOLE -> ConsolePage(app)
                         }
-                        Button(
-                            modifier = Modifier
-                                .padding(horizontal = 32.dp, vertical = 16.dp)
-                                .fillMaxWidth(),
-                            text = "开始演示",
-                            onClick = {},
-                            style = CouiButtonStyle.Primary,
-                        )
                     }
                 }
             }
         }
     }
-
-    /** 迁移期间保留给旧 XML 页面的入口，阶段 B 会随页面一起重写。 */
-    fun openImport(pick: Boolean) = Unit
-
-    fun openLibrary() = Unit
 }
-
-private val OrtDarkScheme = CouiColorScheme(
-    accent = Color(0xFF3DE8B0),
-    onAccent = Color(0xFF04140E),
-    surface = Color(0xFF0E1721),
-    container = Color(0xFF16232F),
-    onSurface = Color(0xFFEAF2F8),
-    onSurfaceVariant = Color(0xFF8A9AAB),
-    outlineVariant = Color(0xFF1E2E3C),
-    accentOnSurface = Color(0xFF3DE8B0),
-    background = Color(0xFF060A0F),
-    card = Color(0xFF0E1721),
-)

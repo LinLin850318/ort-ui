@@ -1,0 +1,98 @@
+# ============================================================
+# ORT-UI 机型配置 · 小米 / 红米
+# 数据来源：小米 2026-09-23 小米18 Pro 系列发布会报道（GeekPark、YOHO、Techritual）、
+#           REDMI K100 系列 2026-08-11 发布会与百度百科、2026-10 HyperOS 4 升级信息。
+# 检索日期：2026-12-08
+# 说明：未公开的代号 / 指纹用 * 表示；android_api 37 对应 Android 17。
+# ============================================================
+
+[device]
+vendor = Xiaomi
+brand = 小米
+series = 小米18
+model = 小米18 Pro
+codename = *
+os = HyperOS
+os_version = 4.*
+android_api = 37
+soc = 骁龙8 Elite Gen 6*
+fingerprint = Xiaomi/*/*:17/*
+image_keywords = xiaomi,hyperos,miui
+
+[device]
+vendor = Xiaomi
+brand = 小米
+series = 小米18
+model = 小米18 Pro Max
+codename = *
+os = HyperOS
+os_version = 4.*
+android_api = 37
+soc = 骁龙8 Elite Gen 6*
+fingerprint = Xiaomi/*/*:17/*
+image_keywords = xiaomi,hyperos,miui
+
+[device]
+vendor = Xiaomi
+brand = 小米
+series = 小米17
+model = 小米17
+codename = *
+os = HyperOS
+os_version = 3.*
+android_api = 36
+soc = 骁龙8 Elite Gen 5*
+fingerprint = Xiaomi/*/*:16/*
+image_keywords = xiaomi,hyperos,miui
+
+[device]
+vendor = Xiaomi
+brand = 小米
+series = 小米17
+model = 小米17 Ultra
+codename = *
+os = HyperOS
+os_version = 3.*
+android_api = 36
+soc = 骁龙8 Elite Gen 5*
+fingerprint = Xiaomi/*/*:16/*
+image_keywords = xiaomi,hyperos,miui,ultra
+
+[device]
+vendor = Xiaomi
+brand = 红米
+series = Redmi K100
+model = REDMI K100 Pro Max
+codename = songyuan
+os = HyperOS
+os_version = 4.*
+android_api = 37
+soc = 骁龙8 Elite Gen 5*
+fingerprint = Redmi/*/*:17/*
+image_keywords = redmi,hyperos,miui,k100
+
+[device]
+vendor = Xiaomi
+brand = 红米
+series = Redmi K100
+model = REDMI K100 Pro
+codename = *
+os = HyperOS
+os_version = 4.*
+android_api = 37
+soc = 骁龙8 Elite Gen 5*
+fingerprint = Redmi/*/*:17/*
+image_keywords = redmi,hyperos,miui,k100
+
+[device]
+vendor = Xiaomi
+brand = 红米
+series = Redmi K100
+model = REDMI K100
+codename = athens
+os = HyperOS
+os_version = 4.*
+android_api = 37
+soc = 骁龙8 Elite Gen 5*
+fingerprint = Redmi/*/*:17/*
+image_keywords = redmi,hyperos,miui,k100
