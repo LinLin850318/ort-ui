@@ -19,7 +19,7 @@ jobs:
           java-version: "17"
           cache: gradle
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK (API 37.1)
         run: |
           set -e
           export ANDROID_HOME=$HOME/android-sdk
@@ -41,16 +41,34 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" \
+            "platforms;android-37.1" \
+            "build-tools;36.0.0" \
+            "build-tools;37.0.0"
 
       - name: Build release APK (signed)
         run: |
           chmod +x gradlew 2>/dev/null || true
           ./gradlew --no-daemon :app:assembleRelease
 
+      - name: Verify APK (signature, targetSdk, versionName)
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          BT="$ANDROID_HOME/build-tools/37.0.0"
+          echo "APK: $APK"
+          echo "--- apksigner verify --print-certs ---"
+          "$BT/apksigner" verify --print-certs "$APK"
+          echo "--- aapt2 dump badging ---"
+          "$BT/aapt2" dump badging "$APK" > /tmp/badging.txt
+          grep -E "^package:|^sdkVersion|^targetSdkVersion|^application-label" /tmp/badging.txt
+          echo "--- summary ---"
+          grep -E "^package:" /tmp/badging.txt
+          grep -E "^targetSdkVersion" /tmp/badging.txt
+
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
           name: ort-ui-apk
           path: app/build/outputs/apk/release/*.apk
-
