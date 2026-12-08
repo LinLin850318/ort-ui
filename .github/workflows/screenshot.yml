@@ -61,13 +61,8 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: |
-            set -e
-            APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
-            adb install -r "$APK"
-            adb shell am start -W -n com.ortui.vm/com.ortui.ui.MainActivity
-            sleep 15
-            adb exec-out screencap -p > screenshot.png
-            ls -l screenshot.png
+            chmod +x scripts/screenshot.sh
+            bash scripts/screenshot.sh
 
       - name: Upload screenshot
         uses: actions/upload-artifact@v4
