@@ -30,7 +30,7 @@ Android 上的系统镜像虚拟机前端：导入、识别、解包、管理各
 | A/B OTA | `payload.bin` + `payload_properties.txt`，解析 manifest 并解出分区 |
 | 单文件镜像 | `.img` / `.bin` / `.qcow2` / `.iso` / `.raw` / `.vmdk` / `.vhd` |
 | iOS | `.ipsw`：解析固件与设备档案，给出爱思助手（i4Tools）获取/导出步骤，**不做启动/虚拟化** |
-| OPPO 加密包 | `.ozip`：只识别，提示需要 OPPO 官方工具或已解包版本，不会假装解密 |
+| OPPO 加密包 | `.ozip`：识别 `OPPOENCRYPT!` 头，用内置公开密钥做 AES-128-ECB 解密后继续解包；外层 zip 的逐文件加密打包会明确说明不支持 |
 
 自动验证会读取包内 `build.prop`、`META-INF/com/android/metadata` 的 pre-build/post-build 指纹、`updater-script` 里的机型断言、线刷包 `flash-all` 内容以及文件名/大小，再与机型配置规则比对，给出「匹配到哪台机型 / 未匹配」、命中字段与缺失字段。
 
@@ -38,6 +38,8 @@ Android 上的系统镜像虚拟机前端：导入、识别、解包、管理各
 
 - `payload.bin`：解析 update_engine manifest，提取 `system.img` / `vendor.img` / `boot.img` 等分区（只支持可离线还原的操作，依赖旧分区的操作会明确说明）。
 - `system.new.dat(.br)` + `system.transfer.list`：重建 raw `system.img`（支持 brotli）。
+- `super.img`（动态分区超级镜像，raw 或 sparse）：在应用内解析 LP metadata（geometry、分区表、extent 表、slot），把每个逻辑分区按 linear extent 导出为 raw `.img`（zero extent 填零），不需要 `lpunpack`；损坏或不支持的 metadata 会给出明确原因。
+- OPPO `.ozip`：识别 `OPPOENCRYPT!` 头，尝试公开的 AES-128-ECB 密钥，解密出 zip / boot / vbmeta 等镜像后继续常规解包；密钥不匹配或版本不支持时会明确报错，不会伪造成功。
 - Android sparse 镜像自动转 raw；识别 ext4（`0xEF53`）、f2fs、Android boot（`ANDROID!`）。
 - 解包结果写入应用私有目录 `library/<id>/unpacked/`，库条目记录可启动镜像。
 - `qcow2` 只在设备存在 `qemu-img` 时转换；没有则保留原文件（QEMU 原生支持 qcow2）。不会伪造 qcow2。
@@ -63,7 +65,7 @@ Android 上的系统镜像虚拟机前端：导入、识别、解包、管理各
 - **Windows：纯 TCG 软件模拟，速度很慢**，仅作体验。
 - **iOS：只做 IPSW 解析与设备档案，不启动、不做虚拟化**。`.ipsw` 的获取/导出用爱思助手（i4Tools）。
 - **OpenHarmony**：支持开源鸿蒙标准系统镜像（`.img` / `.bin`），如 RK3568 / DAYU200 开发板镜像；这是 OpenHarmony，不是华为手机上的鸿蒙系统。
-- OPPO `.ozip` 是加密包，只识别不解密；`super.img` 需要 `lpunpack`（未内置），会给出说明而不是假装成功。
+- OPPO `.ozip`：支持 `OPPOENCRYPT!` 单文件格式（用公开密钥解密）；外层 zip、逐文件加密的打包方式不支持。`super.img` 会在应用内解析并拆分，不需要 `lpunpack`。
 - 虚拟机内是完整系统镜像，不是直接安装手机 APK。
 
 ## 构建

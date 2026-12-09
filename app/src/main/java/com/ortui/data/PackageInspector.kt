@@ -125,8 +125,7 @@ class PackageInspector(private val context: Context) {
     fun inspect(file: File, displayName: String, sizeBytes: Long = file.length()): InspectedPackage {
         val lower = displayName.lowercase(Locale.US)
         return when {
-            lower.endsWith(".ozip") -> simple(file, displayName, sizeBytes, PackageType.OZIP,
-                listOf("OPPO 的 .ozip 是加密安装包，本应用只识别、不解密。请使用 OPPO 官方工具或已解包的 fastboot/卡刷包。"))
+            lower.endsWith(".ozip") -> inspectOzip(file, displayName, sizeBytes)
             lower.endsWith(".ipsw") -> simple(file, displayName, sizeBytes, PackageType.IPSW,
                 listOf("iOS 固件 .ipsw：本应用不做 iOS 虚拟化。可用爱思助手（i4Tools）获取/导出固件，但无法在本应用中启动。"))
             isZip(file) -> inspectZip(file, displayName, sizeBytes)
@@ -141,6 +140,27 @@ class PackageInspector(private val context: Context) {
     private fun simple(file: File, name: String, size: Long, type: PackageType, notes: List<String>) =
         InspectedPackage(name, size, type, "", emptyList(), emptyList(), emptyList(), 0L,
             emptyMap(), emptyList(), emptyList(), "", notes)
+
+    private fun inspectOzip(file: File, displayName: String, size: Long): InspectedPackage {
+        val notes = mutableListOf<String>()
+        when {
+            OzipDecryptor.isOzip(file) -> {
+                runCatching { OzipDecryptor.readHeader(file) }.fold(
+                    onSuccess = { header ->
+                        notes += "OPPO .ozip 加密包：导入时将用内置密钥解密" +
+                            "（声明明文 ${com.ortui.model.human(header.decryptedSize)}" +
+                            (if (header.sha1 != null) "，含 SHA-1 校验" else "") +
+                            "），再按 zip / 镜像继续解包。"
+                    },
+                    onFailure = { error -> notes += "OPPO .ozip 加密包：${error.message}" }
+                )
+            }
+            isZip(file) -> notes += "外层为 zip 的 OPPO .ozip（逐文件加密的打包方式）：" +
+                "当前只支持 OPPOENCRYPT! 单文件格式，导入会明确报错而不是假装成功。"
+            else -> notes += "无法识别的 .ozip 头：期望 OPPOENCRYPT!。"
+        }
+        return simple(file, displayName, size, PackageType.OZIP, notes)
+    }
 
     private fun inspectRaw(file: File, displayName: String, size: Long): InspectedPackage {
         val format = UnpackFormats.detect(file)
@@ -208,7 +228,7 @@ class PackageInspector(private val context: Context) {
                 else -> Unit
             }
             if (lowerNames.any { it.endsWith("super.img") }) {
-                notes += "包含 super.img（动态分区超级镜像）：需要 lpunpack 才能拆分，本应用不内置 lpunpack，会保留该文件并说明。"
+                notes += "包含 super.img（动态分区超级镜像）：导入时会解析 LP metadata 并拆分为逻辑分区。"
             }
             val vendor = guessVendor(properties, names, displayName)
             return InspectedPackage(
