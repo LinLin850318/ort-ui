@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
                                     tabIndex = AppTab.CONSOLE.ordinal
                                 }
                             )
+                            AppTab.IOS -> IosPage()
                             AppTab.LIBRARY -> LibraryPage(app) { image ->
                                 if (image.kind != ImageKind.DEMO && QemuLocator.hasAny(this@MainActivity)) {
                                     QemuVncActivity.open(this@MainActivity, image.id)

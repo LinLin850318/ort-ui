@@ -93,11 +93,11 @@ fun SupportPage(config: ConfigRepository.State) {
             }
         }
 
-        Group(title = "iOS：不做虚拟化") {
+        Group(title = "iOS：内置 iDroid") {
             Item(
                 summary = {
                     Text(
-                        text = "本应用不做 iOS 虚拟化，.ipsw 只会被识别并提示，无法启动。",
+                        text = "iOS 由内置 iDroid 直接运行 iOS 用户空间（非 QEMU）。.ipsw 仍只做识别；请到 iOS 页进入 iDroid 向导下载 Apple 固件。",
                         kind = CouiTextKind.ItemSummary
                     )
                 }
@@ -108,7 +108,7 @@ fun SupportPage(config: ConfigRepository.State) {
             Item(
                 summary = {
                     Text(
-                        text = "1. 在电脑上安装爱思助手（i4Tools）；\n2. 连接 iPhone，进入「刷机越狱」查看可下载的 .ipsw 固件；\n3. 需要保留固件时用「下载」或从 iTunes/Finder 的固件缓存导出；\n4. 把 .ipsw 传到手机后可在本应用导入页识别版本，但不能启动。",
+                        text = "1. 在电脑上安装爱思助手（i4Tools）；\n2. 连接 iPhone，进入「刷机越狱」查看可下载的 .ipsw 固件；\n3. 需要保留固件时用「下载」或从 iTunes/Finder 的固件缓存导出；\n4. 把 .ipsw 传到手机后可在导入页识别版本；真正运行请到 iOS 页打开 iDroid，由它下载所需固件。",
                         kind = CouiTextKind.ItemSummary
                     )
                 }

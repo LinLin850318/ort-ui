@@ -103,3 +103,19 @@ QEMU 运行时说明见 [docs/qemu-integration.md](docs/qemu-integration.md)、[
 - noVNC：MPL-2.0，见 `third_party/novnc/LICENSE.txt`。
 - COUI-Kit：MPL-2.0。
 - Apache Commons Compress：Apache-2.0；Brotli dec：MIT；XZ for Java：公有领域。
+
+## iDroid / iOS（1.4.0）
+
+`iOS` 底栏页不是外跳 APK：iDroid 的 Activity、Service、Java 类、native 库和 assets 已合并进同一个
+`com.ortui.vm` APK，入口通过显式 Intent 启动 `dev.idroid.panel.MainActivity`。
+
+- 预编译 native：`libikernel.so`、`libfwprep.so`、`libgpuhost.so`、`libreims_vgpu.so`、
+  `libreims_vgpu_compile.so`、`libidroidpanel.so`、`libidroidrelay.so`。
+- assets：`assets/gpu/reims-graphics.bundle`、`assets/audio/iDroidAudio.driver`、`assets/installer/idroid-installd`。
+- 主题与资源：`themes_idroid.xml`、`strings_idroid.xml`；iDroid `MainActivity` 使用 `@style/Panel`，且移除了
+  LAUNCHER，应用只有一个桌面图标。
+- 首次进入会走 iDroid 自己的设备检查与固件向导；固件约 11 GB，需要 arm64 Armv8.3、Linux 5.13+、
+  建议 8 GB 内存和约 50 GB 空间。
+
+限制：iDroid 上游仓库当前没有 license；预编译 native 按 4 KB 页构建，16 KB 页设备可能无法加载
+`libidroidpanel.so`。本应用不会附带 Apple 固件。

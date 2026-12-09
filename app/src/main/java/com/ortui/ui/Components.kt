@@ -29,6 +29,7 @@ import com.itos.coui.theme.CouiTheme
 
 enum class AppTab(val label: String, val glyph: String) {
     DEVICE("设备", "◈"),
+    IOS("iOS", "◉"),
     LIBRARY("系统库", "▤"),
     IMPORT("导入", "⇩"),
     SUPPORT("兼容性", "◎"),
