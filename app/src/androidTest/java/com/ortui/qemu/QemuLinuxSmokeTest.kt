@@ -22,10 +22,17 @@ class QemuLinuxSmokeTest {
 
     @Test
     fun alpineNetbootShowsLinuxConsole() {
-        val alpine = File(context.getExternalFilesDir(null), "alpine")
+        val alpine = File(context.filesDir, "alpine").apply { mkdirs() }
         val kernel = File(alpine, "vmlinuz-lts")
         val initrd = File(alpine, "initramfs-lts")
-        assumeTrue("Alpine netboot files were not pushed", kernel.isFile && initrd.isFile)
+        val prepared = runCatching {
+            fetch(NETBOOT + "vmlinuz-lts", kernel)
+            fetch(NETBOOT + "initramfs-lts", initrd)
+        }.isSuccess
+        assumeTrue(
+            "Alpine netboot files unavailable (no local copy, download failed)",
+            prepared && kernel.isFile && initrd.isFile
+        )
 
         val work = File(context.filesDir, "linux-smoke").apply { mkdirs() }
         val config = QemuConfig(
@@ -103,7 +110,22 @@ class QemuLinuxSmokeTest {
         }
     }
 
+    /** Downloads a file unless it is already there. */
+    private fun fetch(url: String, dest: File) {
+        if (dest.isFile && dest.length() > 0) return
+        val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        connection.connectTimeout = 30_000
+        connection.readTimeout = 120_000
+        connection.instanceFollowRedirects = true
+        connection.inputStream.use { input ->
+            dest.outputStream().use { output -> input.copyTo(output) }
+        }
+        connection.disconnect()
+    }
+
     private companion object {
         const val TAG = "QemuLinuxSmokeTest"
+        const val NETBOOT =
+            "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/netboot/"
     }
 }

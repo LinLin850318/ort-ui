@@ -9,7 +9,7 @@ enum class ImageKind(val label: String, val badge: String, val runnable: Boolean
     ANDROID_OTA("Android OTA 包", "O", false),
     IOS("iOS 镜像", "i", false),
     OPENHARMONY("开源鸿蒙 OpenHarmony", "H", false),
-    VENDOR("厂商 ROM 包", "V", false),
+    VENDOR("厂商 ROM 包", "V", true),
     LINUX("Linux 镜像", "L", true),
     WINDOWS("Windows PC 系统", "W", true),
     PC("PC 系统镜像", "P", true),

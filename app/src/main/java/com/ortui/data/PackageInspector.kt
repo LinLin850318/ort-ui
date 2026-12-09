@@ -127,7 +127,7 @@ class PackageInspector(private val context: Context) {
         return when {
             lower.endsWith(".ozip") -> inspectOzip(file, displayName, sizeBytes)
             lower.endsWith(".ipsw") -> simple(file, displayName, sizeBytes, PackageType.IPSW,
-                listOf("iOS 固件 .ipsw：本应用不做 iOS 虚拟化。可用爱思助手（i4Tools）获取/导出固件，但无法在本应用中启动。"))
+                listOf("iOS 固件 .ipsw：本应用内置 iDroid，iOS 固件由 iDroid 向导从 Apple 服务器下载；导入的 .ipsw 只做识别。"))
             isZip(file) -> inspectZip(file, displayName, sizeBytes)
             isTarLike(file) -> inspectTar(file, displayName, sizeBytes)
             else -> inspectRaw(file, displayName, sizeBytes)

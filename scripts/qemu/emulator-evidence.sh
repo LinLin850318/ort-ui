@@ -25,12 +25,13 @@ grep -q 'QEMU emulator version' qemu-logcat.txt
 
 echo "--- VNC smoke tests (best effort) ---"
 adb shell am instrument -w -r \
-  -e class com.ortui.qemu.QemuVncSmokeTest,com.ortui.qemu.QemuLinuxSmokeTest \
+  -e class com.ortui.qemu.QemuVncSmokeTest,com.ortui.qemu.QemuLinuxSmokeTest,com.ortui.qemu.QemuIsoSmokeTest \
   com.ortui.vm.emulator.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation-vnc.txt || true
-adb logcat -d -s QemuVncSmokeTest QemuLinuxSmokeTest | tee vnc-logcat.txt || true
+adb logcat -d -s QemuVncSmokeTest QemuLinuxSmokeTest QemuIsoSmokeTest | tee vnc-logcat.txt || true
 adb pull /sdcard/Android/data/com.ortui.vm.emulator/files/vnc-smoke.png vnc-smoke.png || true
 adb pull /sdcard/Android/data/com.ortui.vm.emulator/files/linux-vnc.png linux-vnc.png || true
-ls -l vnc-smoke.png linux-vnc.png || true
+adb pull /sdcard/Android/data/com.ortui.vm.emulator/files/iso-smoke.png iso-smoke.png || true
+ls -l vnc-smoke.png linux-vnc.png iso-smoke.png || true
 
 echo "--- PC / Windows pipeline (ISO mount, disk create, VHD convert, VNC) ---"
 python3 scripts/qemu/make-pc-test-iso.py /tmp/pc.iso

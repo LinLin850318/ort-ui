@@ -1,13 +1,16 @@
 /*
  * Self-written minimal RFB 3.8 client for the ORT-UI WebView display path.
  * Talks WebSocket to the app's local TCP bridge; no code from noVNC.
- * Supports None auth, 32bpp RGBX pixels, raw + CopyRect, DesktopSize.
+ * Supports None auth, 32bpp RGBX pixels, raw + CopyRect, DesktopSize,
+ * RichCursor (-239) / XCursor (-240) shape parsing (cursor overlay).
  */
 (function () {
   'use strict';
 
   var canvas = document.getElementById('screen');
   var ctx = canvas.getContext('2d');
+  var cursorCanvas = document.getElementById('cursor');
+  var cursorCtx = (cursorCanvas && cursorCanvas.getContext) ? cursorCanvas.getContext('2d') : null;
   var statusEl = document.getElementById('status');
   var keys = document.getElementById('keys');
   var params = new URLSearchParams(location.search);
@@ -89,7 +92,13 @@
     send([0, 0, 0, 0, 32, 24, 0, 1,
       0, 255, 0, 255, 0, 255,
       16, 8, 0, 0, 0, 0]); // SetPixelFormat
-    send([2, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1]); // SetEncodings: raw, CopyRect
+    // SetEncodings: raw, CopyRect, DesktopSize, RichCursor, XCursor
+    send([2, 0, 0, 5,
+      0, 0, 0, 0,
+      0, 0, 0, 1,
+      255, 255, 255, 33,
+      255, 255, 255, 17,
+      255, 255, 255, 16]);
     requestUpdate(false);
     state = 'normal';
     setStatus('已连接 ' + width + '×' + height);
@@ -134,6 +143,73 @@
     for (var i = 3; i < image.data.length; i += 4) image.data[i] = 255;
   }
 
+  function drawCursor(w, h, pixels, hotspotX, hotspotY) {
+    if (!cursorCtx || w <= 0 || h <= 0) return;
+    cursorCanvas.width = w;
+    cursorCanvas.height = h;
+    cursorCtx.clearRect(0, 0, w, h);
+    var imageData = cursorCtx.createImageData(w, h);
+    for (var i = 0; i < w * h; i++) {
+      var src = i * 4;
+      var dst = i * 4;
+      imageData.data[dst] = pixels[src + 2];
+      imageData.data[dst + 1] = pixels[src + 1];
+      imageData.data[dst + 2] = pixels[src];
+      imageData.data[dst + 3] = pixels[src + 3];
+    }
+    cursorCtx.putImageData(imageData, 0, 0);
+    cursorCanvas.style.left = hotspotX + 'px';
+    cursorCanvas.style.top = hotspotY + 'px';
+  }
+
+  function skipRichCursor(w, h) {
+    var maskRow = Math.ceil(w / 8);
+    var payload = w * h * 4 + maskRow * h;
+    if (buffer.length < 12 + payload) return false;
+    take(12);
+    var pixels = take(w * h * 4);
+    var mask = take(maskRow * h);
+    var copy = new Uint8Array(pixels);
+    for (var row = 0; row < h; row++) {
+      for (var col = 0; col < w; col++) {
+        var bit = mask[row * maskRow + Math.floor(col / 8)] & (0x80 >> (col % 8));
+        copy[(row * w + col) * 4 + 3] = bit ? 255 : 0;
+      }
+    }
+    drawCursor(w, h, copy, 0, 0);
+    return true;
+  }
+
+  function skipXCursor(w, h) {
+    var rowBytes = Math.ceil(w / 8);
+    var payload = 12 + rowBytes * h * 2;
+    if (buffer.length < 12 + payload) return false;
+    take(12);
+    var colors = take(12);
+    var bitmap = take(rowBytes * h);
+    var mask = take(rowBytes * h);
+    var rgba = new Uint8Array(w * h * 4);
+    function color16(bytes, offset) {
+      var r = u16(bytes, offset), g = u16(bytes, offset + 2), b = u16(bytes, offset + 4);
+      function ch(v) { return v <= 0xFF ? v : Math.round(v * 255 / 65535); }
+      return [ch(r), ch(g), ch(b)];
+    }
+    var fg = color16(colors, 0);
+    var bg = color16(colors, 6);
+    for (var row = 0; row < h; row++) {
+      for (var col = 0; col < w; col++) {
+        var inked = bitmap[row * rowBytes + Math.floor(col / 8)] & (0x80 >> (col % 8));
+        var opaque = mask[row * rowBytes + Math.floor(col / 8)] & (0x80 >> (col % 8));
+        var dst = (row * w + col) * 4;
+        var c = inked ? fg : bg;
+        rgba[dst] = c[0]; rgba[dst + 1] = c[1]; rgba[dst + 2] = c[2];
+        rgba[dst + 3] = opaque ? 255 : 0;
+      }
+    }
+    drawCursor(w, h, rgba, 0, 0);
+    return true;
+  }
+
   function parseRect() {
     if (buffer.length < 12) return false;
     var x = u16(buffer, 0), y = u16(buffer, 2), w = u16(buffer, 4), h = u16(buffer, 6);
@@ -147,6 +223,10 @@
       take(12);
       var src = take(4);
       drawCopy(x, y, w, h, u16(src, 0), u16(src, 1));
+    } else if (encoding === -239) {
+      if (!skipRichCursor(w, h)) return false;
+    } else if (encoding === -240) {
+      if (!skipXCursor(w, h)) return false;
     } else if (encoding === 223) {
       take(12);
       resize(w, h);

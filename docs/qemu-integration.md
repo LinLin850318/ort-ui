@@ -215,6 +215,37 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
 
 ### 2026-12-08
 
+**最终全绿 run：48156502184**（提交 b24cbfc，arm64 release + x86_64 模拟器两个 job 都通过）
+
+x86_64 模拟器（API 31 default 镜像，纯 TCG）上的真实输出：
+
+```
+QemuVersionTest: qemu-system-x86_64 --version:
+QemuVersionTest: QEMU emulator version 11.1.4
+QemuVersionTest: qemu-img --version:
+QemuVersionTest: qemu-img version 11.1.4
+QemuVersionTest: qemu-system-aarch64 --version:
+QemuVersionTest: QEMU emulator version 11.1.4
+QemuSelfCheck: QEMU self check (ABI=x86_64)
+QemuSelfCheck:   qemu-system-aarch64: QEMU emulator version 11.1.4
+QemuSelfCheck:   qemu-system-x86_64: QEMU emulator version 11.1.4
+QemuSelfCheck:   qemu-img: qemu-img version 11.1.4
+QemuSelfCheck:   firmware: 79 files, 152960187 bytes (assets/qemu/share)
+QemuSelfCheck:   shared libraries: 69
+```
+
+VNC 画面（真实 QEMU 输出，非占位图）：
+
+- `docs/screenshots/qemu-vnc-boot.png`：SeaBIOS + 手写引导扇区，
+  720x400（`QemuVncSmokeTest` 通过）。
+- `docs/screenshots/qemu-vnc-linux.png`：Alpine Linux 内核 + initramfs
+  启动到控制台，720x400，25 次画面更新（`QemuLinuxSmokeTest` 通过）。
+- `docs/screenshots/qemu-selfcheck-home.png`：应用首页自检卡片。
+- 两个 smoke test 共 128 s，`OK (2 tests)`。
+
+已知小问题：原生 RFB 客户端偶尔在捕获画面后解析失步
+（`unsupported RFB encoding 43176`），随后自动重连，不影响画面与测试；已记录。
+
 - run 48101372387：arm64 release job 通过。APK **66,067,297 B**，
   artifact `ort-ui-qemu-release-arm64`；x86_64 构建与 APK 验证通过，
   模拟器启动因 runner 磁盘不足失败（已修复：清理磁盘 + 3 GiB AVD 分区）。
@@ -237,7 +268,12 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
     （字符串 `vnc_display_connect`、`vnc-server-tls`、`query-vnc-servers`）。
   - `assets/qemu/share/qemu/`：79 个固件文件（SeaBIOS、edk2、VGA/PXE、
     keymaps、dtb）。
-  - x86_64 emulator job：构建与 APK 验证通过；模拟器运行结果见 PR。
+  - x86_64 emulator job：构建与 APK 验证通过，模拟器在纯 TCG 下启动
+    （API 31 default 镜像约 5 分钟），`QemuVersionTest` 4/4 通过，
+    启动自检输出 `QEMU emulator version 11.1.4`（三个二进制）。
+  - 已知问题：`-vnc` 的参数是 display 号（TCP 端口 = 5900 + N），早期代码
+    直接把随机端口当 display 号，VNC 连不上；已修复（`QemuConfigTest` 覆盖）。
+    Linux smoke test 的内核/initramfs 传输也已改为本地优先 + 测试内下载兜底。
 
 ### 2026-12-09
 
@@ -257,17 +293,19 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
 
 ## 9. 风险与未验证项
 
-- **16 KB page size**：两个 ABI 的全部 72 个 ELF、219 个 `PT_LOAD` 都是 16 KB
-  对齐（`p_align=0x4000`）；APK 打包对齐由 CI 的 `check-16kb.py` 检查，真实
-  16 KB 页模拟器（`google_apis_ps16k`）的验证结果见第 8 节。运行时仍会检测
-  设备页大小，不兼容时给出明确错误而不是崩溃。详见 `docs/16kb-page-size.md`。
+- **16 KB page size**：本线 QEMU 两个 ABI 的全部 72 个 ELF、219 个 `PT_LOAD`
+  都是 16 KB 对齐（`p_align=0x4000`）；APK 打包对齐由 CI 的 `check-16kb.py`
+  检查，真实 16 KB 页模拟器（`google_apis_ps16k`）的验证结果见第 8 节。运行时
+  仍会检测设备页大小，不兼容时给出明确错误而不是崩溃。详见
+  `docs/16kb-page-size.md`。iDroid 附带的预编译库静态检查同样为
+  `p_align=0x4000`；4 KB 页模拟器不受影响。
 - **从应用私有目录加载库**：W^X 限制针对 `execve`，普通 `dlopen` 仍被允许
   （模拟器实测为准）。若未来收紧，备选是把库放进 `jniLibs` 并原地改写
   `DT_NEEDED`（脚本公开，QEMU 源码不修改）。
 - **Windows 实验性**：纯 TCG 很慢；ISO 挂载、建盘、启动参数与 VNC 画面已在
   CI 用可引导 ISO 验证，但真实 Windows 安装/桌面未验证（用户需自备 Windows ISO）。
   详见 `docs/windows-pc.md`。
-- **iOS**：无法启动，只做解析与档案（`docs/ios.md`）。
+- **iOS**：QEMU 不启动 iOS；iOS 26+ 由内置 iDroid 页面运行，`.ipsw` 只做解析与档案（`docs/ios.md`）。
 - **WebView 两条兜底路径**：CI 的 TCG x86_64 模拟器上 WebView 渲染进程必崩
   （`onRenderProcessGone`，`didCrash=true`；连 `data:` 控制页也崩，见第 8 节），
   因此 instrumentation 无法驱动 webvnc / noVNC 路径。CI 只保留 Node 测试
