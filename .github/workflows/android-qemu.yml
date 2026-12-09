@@ -185,15 +185,10 @@ jobs:
           path: |
             instrumentation.txt
             instrumentation-vnc.txt
-            instrumentation-webview.txt
             qemu-logcat.txt
             vnc-logcat.txt
-            webview-logcat.txt
-            webview-crash.txt
             qemu-selfcheck-logcat.txt
             qemu-selfcheck-home.png
             vnc-smoke.png
             linux-vnc.png
-            webvnc-canvas.png
-            novnc-canvas.png
           if-no-files-found: warn

@@ -120,8 +120,13 @@ DesktopSize、ExtendedDesktopSize、CursorShape、XCursor、Bell、CutText、
 客户端消息）与 `PlistTest`（XML 与二进制 plist）。降级顺序与界面原因由
 `VncDisplayFallbackTest` 覆盖（原生 → 自研 WebView → noVNC，noVNC 是终点）。
 `QemuVncSmokeTest` 在模拟器里真实启动 QEMU（SeaBIOS + 手写引导扇区），
-由原生 RFB 客户端接收画面并保存 PNG；`VncWebViewSmokeTest` 对两条 WebView
-路径各启动一台 QEMU，断言 canvas 上确实有非黑像素并保存 PNG。
+由原生 RFB 客户端接收画面并保存 PNG。
+
+两条 WebView 路径的验证边界：自研 JS 客户端由
+`scripts/qemu/test-webvnc.js`（Node，合成 RFB 帧）验证协议与像素解码；
+`VncWebViewSmokeTest` 可在真机上对真实 QEMU 强制加载两条 WebView 路径并断言
+非黑画面，但 CI 的 TCG x86_64 模拟器上 WebView 渲染进程对任意页面（包括
+`data:` 控制页）都会崩溃，所以这两条路径在 CI 里没有实机验证，见第 9 节。
 
 ## 5. iOS 访客
 
@@ -197,6 +202,22 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
     keymaps、dtb）。
   - x86_64 emulator job：构建与 APK 验证通过；模拟器运行结果见 PR。
 
+### 2026-12-09
+
+- 分支 `openchamber/rfb-display`（RFB 光标 + WebView 兜底路径验证）：
+  - run 48315626208 / 48325618246 / 48333044443 / 48340669472：release job
+    （JVM 单元测试、Node webvnc 测试、`assembleRelease`）全部通过。
+  - x86_64 emulator job：QEMU VNC 冒烟测试通过（`vnc-smoke.png` 非黑）；
+    WebView 在 TCG 模拟器上无法驱动：第一轮渲染进程崩溃把应用进程一起拖垮，
+    加 `onRenderProcessGone` 与软件层后两条 WebView 路径仍 `didCrash=true`，
+    最后连 `data:` 控制页也反复崩溃，确认是 WebView 在该模拟器上的限制，
+    不是页面代码问题。所以 WebView 路径不在 CI 运行，
+    `VncWebViewSmokeTest` 留给真机。
+  - 本地（无可用 aapt2 的 aarch64 沙箱）：`RfbProtocolTest` +
+    `VncDisplayFallbackTest` 共 19 个纯 JVM 测试通过；
+    `node scripts/qemu/test-webvnc.js` 通过；main + androidTest 全部源码用
+    Kotlin 2.4.20 编译器对缓存依赖做类型检查通过。
+
 ## 9. 风险与未验证项
 
 - **16 KB page size**：Termux 的库按 4 KB 对齐；开启 16 KB 页的设备可能无法
@@ -206,5 +227,9 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
   `DT_NEEDED`（脚本公开，QEMU 源码不修改）。
 - **Windows 实验性**：纯 TCG 很慢；能引导到哪一步以模拟器实测为准。
 - **iOS**：无法启动，只做解析与档案（`docs/ios.md`）。
-- **自研 WebView JS 客户端**：协议子集与原生一致，但没有 in-guest 验证；
-  noVNC 作为兜底。
+- **WebView 两条兜底路径**：CI 的 TCG x86_64 模拟器上 WebView 渲染进程必崩
+  （`onRenderProcessGone`，`didCrash=true`；连 `data:` 控制页也崩，见第 8 节），
+  因此 instrumentation 无法驱动 webvnc / noVNC 路径。CI 只保留 Node 测试
+  （`scripts/qemu/test-webvnc.js`，覆盖自研 JS 客户端的握手、ServerInit、
+  raw 像素与下一次请求）；noVNC 兜底没有自动化验证，真机上可用
+  `VncWebViewSmokeTest` 检查两条路径是否真的画出非黑画面。
