@@ -320,7 +320,7 @@ class SuperImageTest {
         geometry.copyInto(bytes, 8192)
 
         val metadata = buildMetadata(
-            partitions, blockDeviceCount, firstLogicalSector, fileSize.toLong(), minor, headerFlags
+            partitions, blockDeviceCount, firstLogicalSector, fileSize, minor, headerFlags
         )
         val primary = (12288L + metadataMaxSize.toLong() * slot).toInt()
         val backup = (12288L + metadataMaxSize.toLong() * slotCount + metadataMaxSize.toLong() * slot).toInt()
