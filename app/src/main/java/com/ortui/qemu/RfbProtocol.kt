@@ -12,6 +12,15 @@ object RfbProtocol {
 
     const val VERSION = "RFB 003.008\n"
 
+    /** Cursor pseudo-encoding (Rich Cursor): pixels in the client format plus a bitmask. */
+    const val ENCODING_CURSOR_SHAPE = -239
+
+    /** X Cursor pseudo-encoding: two RGB colours plus bitmap and transparency bitmask. */
+    const val ENCODING_XCURSOR = -240
+
+    /** Upper bound for one cursor image, so a corrupt header cannot allocate wildly. */
+    private const val MAX_CURSOR_PIXELS = 1 shl 20
+
     sealed class ServerMessage {
         data class Update(val rects: List<Rect>) : ServerMessage()
         data class ColourMap(val count: Int) : ServerMessage()
@@ -46,6 +55,27 @@ object RfbProtocol {
         ) : Rect()
 
         data class DesktopSize(val width: Int, val height: Int) : Rect()
+
+        /**
+         * Local cursor shape from the Cursor (-239) or XCursor (-240)
+         * pseudo-encoding. [hotX]/[hotY] are the hotspot, [argb] holds
+         * width*height pixels with 0 or 255 alpha; an empty array hides it.
+         */
+        data class Cursor(
+            val hotX: Int,
+            val hotY: Int,
+            val width: Int,
+            val height: Int,
+            val argb: IntArray
+        ) : Rect() {
+            override fun equals(other: Any?): Boolean =
+                other is Cursor && hotX == other.hotX && hotY == other.hotY &&
+                    width == other.width && height == other.height &&
+                    argb.contentEquals(other.argb)
+
+            override fun hashCode(): Int =
+                (((hotX * 31 + hotY) * 31 + width) * 31 + height) * 31 + argb.contentHashCode()
+        }
     }
 
     /** The pixel format the client asks for: 32 bpp, 0x00RRGGBB. */
@@ -162,6 +192,8 @@ object RfbProtocol {
                 x, y, width, height,
                 input.readUnsignedShort(), input.readUnsignedShort()
             )
+            ENCODING_CURSOR_SHAPE -> readCursorShape(input, x, y, width, height)
+            ENCODING_XCURSOR -> readXCursor(input, x, y, width, height)
             // DesktopSize（-223）没有附加数据；ExtendedDesktopSize（-308）才有。
             -223 -> Rect.DesktopSize(width, height)
             -308 -> {
@@ -172,5 +204,103 @@ object RfbProtocol {
             }
             else -> throw IOException("unsupported RFB encoding $encoding")
         }
+    }
+
+    /**
+     * Cursor (-239): width*height pixels in the client format, then a
+     * row-aligned bitmask. The mask decides which pixels are part of the
+     * cursor; the rest stay fully transparent.
+     */
+    private fun readCursorShape(
+        input: DataInputStream,
+        hotX: Int,
+        hotY: Int,
+        width: Int,
+        height: Int
+    ): Rect.Cursor {
+        if (width == 0 || height == 0) return Rect.Cursor(hotX, hotY, width, height, IntArray(0))
+        val count = cursorPixelCount(width, height)
+        val argb = IntArray(count)
+        val row = ByteArray(width * 4)
+        for (r in 0 until height) {
+            input.readFully(row)
+            for (c in 0 until width) {
+                argb[r * width + c] = pixelArgb(row, c * 4)
+            }
+        }
+        applyMask(input, argb, width, height)
+        return Rect.Cursor(hotX, hotY, width, height, argb)
+    }
+
+    /**
+     * XCursor (-240): foreground and background RGB colours, then a 1-bit
+     * image and a 1-bit transparency mask, each row padded to a whole byte.
+     */
+    private fun readXCursor(
+        input: DataInputStream,
+        hotX: Int,
+        hotY: Int,
+        width: Int,
+        height: Int
+    ): Rect.Cursor {
+        if (width == 0 || height == 0) return Rect.Cursor(hotX, hotY, width, height, IntArray(0))
+        val count = cursorPixelCount(width, height)
+        val foreground = 0xFF000000.toInt() or colour(input)
+        val background = 0xFF000000.toInt() or colour(input)
+        val stride = (width + 7) / 8
+        val bitmap = ByteArray(stride * height)
+        input.readFully(bitmap)
+        val mask = ByteArray(stride * height)
+        input.readFully(mask)
+        val argb = IntArray(count)
+        for (r in 0 until height) {
+            for (c in 0 until width) {
+                val index = r * stride + c / 8
+                val bit = 0x80 ushr (c % 8)
+                val visible = mask[index].toInt() and bit != 0
+                argb[r * width + c] = when {
+                    !visible -> 0
+                    bitmap[index].toInt() and bit != 0 -> foreground
+                    else -> background
+                }
+            }
+        }
+        return Rect.Cursor(hotX, hotY, width, height, argb)
+    }
+
+    /** One RGB triple as 0x00RRGGBB. */
+    private fun colour(input: DataInputStream): Int =
+        (input.readUnsignedByte() shl 16) or
+            (input.readUnsignedByte() shl 8) or
+            input.readUnsignedByte()
+
+    private fun applyMask(
+        input: DataInputStream,
+        argb: IntArray,
+        width: Int,
+        height: Int
+    ) {
+        val stride = (width + 7) / 8
+        val row = ByteArray(stride)
+        for (r in 0 until height) {
+            input.readFully(row)
+            for (c in 0 until width) {
+                val visible = row[c / 8].toInt() and (0x80 ushr (c % 8)) != 0
+                val index = r * width + c
+                argb[index] = if (visible) {
+                    argb[index] or 0xFF000000.toInt()
+                } else {
+                    argb[index] and 0x00FFFFFF
+                }
+            }
+        }
+    }
+
+    private fun cursorPixelCount(width: Int, height: Int): Int {
+        val count = width.toLong() * height
+        if (count > MAX_CURSOR_PIXELS) {
+            throw IOException("RFB cursor too large: ${width}x$height")
+        }
+        return count.toInt()
     }
 }
