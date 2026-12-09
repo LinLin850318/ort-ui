@@ -177,6 +177,26 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
 
 ## 8. 证据记录
 
+### 2026-12-09
+
+- PC / Windows 管线（run 48343532686，x86_64 模拟器，分支
+  `feat/windows-pc-16kb`）：`QemuPcPipelineTest` 3 项通过：
+  1. `qemu-img create -f vpc` 创建 VHD → `qemu-img convert -O qcow2` →
+     `qemu-img info` 确认 `file format: qcow2`；
+  2. Windows 目录布局的 ISO 被识别为 Windows，生成 32 GiB 稀疏安装盘，
+     参数含 `-cdrom`、`-boot d`、IDE 磁盘、`-rtc base=localtime` 与实验性提示；
+  3. El Torito ISO 经 `QemuConfig.fromImage` 启动，应用自己的 RFB 客户端
+     收到 **640×480 非全黑画面**（artifact `pc-vnc.png`）。
+  `PageSizeTest`：设备页 4096，检查 **73 个 ELF**（3 个 QEMU 可执行文件 +
+  69 个依赖库 + Compose 的 `libandroidx.graphics.path.so`），并额外断言
+  全部满足 16 KB。
+- 16 KB 静态审计：arm64-v8a 与 x86_64 各 **72 个 ELF、219 个 `PT_LOAD`**，
+  `p_align` 全部为 `0x4000`；release APK 的 `check-16kb.py` 审计 PASS
+  （run 48337182806 的 release job）。
+- 本地沙箱补充（aarch64，非 Android）：`qemu-img` 实测 vpc / vhdx / vmdk /
+  vdi → qcow2；`qemu-system-x86_64` 启动生成的 El Torito ISO，
+  monitor `screendump` 得到 720×400 非全黑 VGA 画面。
+
 ### 2026-12-08
 
 - run 48101372387：arm64 release job 通过。APK **66,067,297 B**，
