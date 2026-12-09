@@ -19,8 +19,8 @@ import java.util.zip.ZipFile
 import kotlin.coroutines.coroutineContext
 
 /**
- * 把卡刷 / 线刷 / OTA 包解成可启动镜像（unpacked/），并做 sparse→raw、格式识别。
- * 不支持的格式（super.img、加密包、依赖旧分区的 payload 操作）会明确记录原因。
+ * 把卡刷 / 线刷 / OTA 包解成可启动镜像（unpacked/），并做 sparse→raw、super.img 拆分、格式识别。
+ * 不支持的格式（依赖旧分区的 payload 操作、外层 zip 的 OPPO 打包）会明确记录原因。
  */
 class RomUnpacker(private val context: Context) {
 
@@ -50,13 +50,11 @@ class RomUnpacker(private val context: Context) {
         val lowerName = pkg.displayName.lowercase(Locale.US)
 
         when {
-            lowerName.endsWith(".ozip") -> throw RomImportException(
-                "OPPO .ozip 是加密包，无法直接解包。请使用 OPPO 官方工具，或导入已解包的 fastboot/卡刷包。"
-            )
+            lowerName.endsWith(".ozip") -> unpackOzip(packageFile, workDir, notes, onProgress)
             lowerName.endsWith(".ipsw") -> throw RomImportException(
                 "iOS 固件 .ipsw 不能在本应用运行：本应用不做 iOS 虚拟化。可用爱思助手（i4Tools）查看/导出固件，但无法启动。"
             )
-            PackageInspector.isZip(packageFile) -> unpackZip(pkg, packageFile, workDir, notes, onProgress)
+            PackageInspector.isZip(packageFile) -> unpackZip(packageFile, workDir, notes, onProgress)
             PackageInspector.isTarLike(packageFile) -> unpackTar(packageFile, workDir, notes, onProgress)
             else -> {
                 onProgress(30, "写入单文件镜像")
@@ -72,7 +70,8 @@ class RomUnpacker(private val context: Context) {
             if (file.isFile) converted += normalize(file, notes, onProgress)
         }
 
-        val images = converted.map { file ->
+        val split = splitSuperImages(converted, notes, onProgress)
+        val images = split.files.map { file ->
             val format = UnpackFormats.detect(file)
             UnpackedImage(
                 name = file.name,
@@ -91,7 +90,7 @@ class RomUnpacker(private val context: Context) {
             )
         }
 
-        val boot = pickBootDisk(converted)
+        val boot = pickBootDisk(split.files.filterNot { it in split.failed })
         if (boot == null) notes += "没有找到可启动镜像：可以尝试导入完整磁盘镜像，或先用官方工具解包。"
         else onProgress(96, "选择可启动镜像 ${boot.name}")
 
@@ -99,7 +98,6 @@ class RomUnpacker(private val context: Context) {
     }
 
     private suspend fun unpackZip(
-        pkg: PackageInspector.InspectedPackage,
         file: File,
         workDir: File,
         notes: MutableList<String>,
@@ -166,7 +164,7 @@ class RomUnpacker(private val context: Context) {
             }
 
             if (lower.any { it.first.endsWith("super.img") }) {
-                notes += "super.img 是动态分区超级镜像，需要 lpunpack 才能拆分；本应用不内置 lpunpack，已保留原文件。"
+                notes += "含 super.img（动态分区超级镜像）：转换后会解析 LP metadata 并拆分为逻辑分区。"
             }
         }
     }
@@ -196,8 +194,101 @@ class RomUnpacker(private val context: Context) {
             }
         }
         if (workDir.listFiles()?.any { it.name == "super.img" } == true) {
-            notes += "super.img 需要 lpunpack 拆分；本应用不内置 lpunpack，已保留原文件。"
+            notes += "含 super.img（动态分区超级镜像）：转换后会解析 LP metadata 并拆分为逻辑分区。"
         }
+    }
+
+    /** OPPO .ozip：先解密成 zip / 镜像，再走普通解包流程。 */
+    private suspend fun unpackOzip(
+        file: File,
+        workDir: File,
+        notes: MutableList<String>,
+        onProgress: (Int, String) -> Unit
+    ) {
+        onProgress(10, "解密 OPPO .ozip")
+        val decrypted = try {
+            OzipDecryptor.decrypt(file, File(workDir, "ozip-decrypted.bin"))
+        } catch (e: OzipDecryptor.OzipException) {
+            throw RomImportException("OPPO .ozip 解密失败：${e.message}")
+        }
+        notes += "OPPO .ozip 已解密（${com.ortui.model.human(decrypted.decryptedSize)}" +
+            (if (decrypted.sha1Verified) "，SHA-1 校验通过" else "，头部无 SHA-1，未做哈希校验") + "）"
+        if (decrypted.zip) {
+            onProgress(40, "解包解密后的 zip")
+            unpackZip(decrypted.output, workDir, notes, onProgress)
+            decrypted.output.delete()
+        } else {
+            val target = File(workDir, "ozip-decrypted.img")
+            if (decrypted.output.renameTo(target)) {
+                notes += "解密结果不是 zip，已保存为 ${target.name}（${decrypted.format.label}）"
+            } else {
+                notes += "解密结果已保存为 ${decrypted.output.name}（${decrypted.format.label}）"
+            }
+        }
+    }
+
+    private data class SuperSplit(val files: List<File>, val failed: Set<File>)
+
+    /**
+     * 把 super.img 拆成逻辑分区。失败时保留原文件并记录原因，
+     * 且不把失败的 super 当作可启动镜像。
+     */
+    private fun splitSuperImages(
+        files: List<File>,
+        notes: MutableList<String>,
+        onProgress: (Int, String) -> Unit
+    ): SuperSplit {
+        val result = mutableListOf<File>()
+        val failed = mutableSetOf<File>()
+        var exported = 0
+        files.forEach { file ->
+            if (!SuperImage.isSuper(file)) {
+                result += file
+                return@forEach
+            }
+            onProgress(86, "解析 ${file.name} 动态分区")
+            val tempDir = File(file.parentFile, ".super-parts")
+            tempDir.deleteRecursively()
+            try {
+                val parts = SuperImage.open(file).use { superImage ->
+                    superImage.exportAll(tempDir) { partition ->
+                        onProgress(87, "导出逻辑分区 ${partition.name}")
+                    }
+                }
+                if (parts.isEmpty()) {
+                    notes += "${file.name}：metadata 中没有可导出的逻辑分区，已保留原文件。"
+                    tempDir.deleteRecursively()
+                    result += file
+                    return@forEach
+                }
+                parts.forEach { part ->
+                    var target = File(file.parentFile, part.file.name)
+                    var index = 2
+                    while (target.exists()) {
+                        target = File(file.parentFile, "${part.file.nameWithoutExtension}_$index.img")
+                        index++
+                    }
+                    if (!part.file.renameTo(target)) {
+                        part.file.copyTo(target)
+                        part.file.delete()
+                    }
+                    result += target
+                }
+                tempDir.deleteRecursively()
+                exported += parts.size
+                val bootable = parts.filter { it.bootable }.map { it.partition.name }
+                notes += "${file.name} 已拆分为 ${parts.size} 个逻辑分区" +
+                    (if (bootable.isNotEmpty()) "（可引导：${bootable.joinToString("、")}）" else "")
+                if (!file.delete()) notes += "原 ${file.name} 删除失败，已保留。"
+            } catch (e: Exception) {
+                tempDir.deleteRecursively()
+                failed += file
+                result += file
+                notes += "${file.name} 拆分失败：${e.message ?: e.javaClass.simpleName}；已保留原文件。"
+            }
+        }
+        if (exported > 0) onProgress(90, "动态分区拆分完成（$exported 个逻辑分区）")
+        return SuperSplit(result, failed)
     }
 
     private fun normalize(file: File, notes: MutableList<String>, onProgress: (Int, String) -> Unit): File {
