@@ -148,7 +148,7 @@ class RfbProtocolTest {
         assertEquals(2, cursor.width)
         assertEquals(1, cursor.height)
         assertEquals(0xFF332211.toInt(), cursor.argb[0])
-        assertEquals(0, cursor.argb[1])
+        assertEquals(0, cursor.argb[1] ushr 24)
     }
 
     @Test

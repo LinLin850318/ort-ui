@@ -89,10 +89,8 @@ fun DevicePage(
                 )
             }
             qemuReport?.let { report ->
-                Divider()
-                Item(summary = { Text(text = report.pageSizeSummary, kind = CouiTextKind.ItemSummary) }) {
-                    Text(text = "页大小 / 16 KB 兼容", kind = CouiTextKind.ItemTitle)
-                }
+                HLine()
+                MetaRow("页大小 / 16 KB 兼容", report.pageSizeSummary)
             }
         }
 
