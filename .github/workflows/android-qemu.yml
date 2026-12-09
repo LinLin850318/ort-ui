@@ -277,12 +277,23 @@ jobs:
           export ANDROID_HOME=$HOME/android-sdk
           export ANDROID_SDK_ROOT=$ANDROID_HOME
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo "no" | avdmanager create avd -n ps16k \
-            -k "system-images;android-35;google_apis_ps16k;x86_64" -d pixel_2 --force
+            -k "system-images;android-35;google_apis_ps16k;x86_64" -d pixel_2 \
+            -p "$ANDROID_AVD_HOME/ps16k.avd" --force
+          emulator -list-avds
           adb start-server
           emulator -avd ps16k -no-window -gpu swiftshader_indirect -no-snapshot \
             -noaudio -no-boot-anim -no-metrics -accel off -memory 2048 -cores 4 \
             > emulator-16kb.log 2>&1 &
+          EMU_PID=$!
+          sleep 20
+          if ! kill -0 "$EMU_PID" 2>/dev/null; then
+            echo "emulator exited during startup:"
+            cat emulator-16kb.log
+            exit 1
+          fi
           timeout 600 adb wait-for-device
           timeout 3000 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = "1" ]; do sleep 15; done'
           adb shell getconf PAGE_SIZE | tee page16k-size.txt
