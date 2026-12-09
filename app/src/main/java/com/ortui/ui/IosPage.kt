@@ -1,6 +1,7 @@
 package com.ortui.ui
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +49,7 @@ fun IosPage() {
     val missing = IosBridge.missingCpuFeatures()
     var platformIndex by rememberSaveable { mutableIntStateOf(0) }
     var notice by rememberSaveable { mutableStateOf("") }
+    var gpu by remember { mutableStateOf(IosBridge.gpuEnabled(context)) }
     val platform = ApplePlatform.entries[platformIndex.coerceIn(0, ApplePlatform.entries.lastIndex)]
     val target = PlatformSupport.apple(platform)
 
@@ -181,6 +184,45 @@ fun IosPage() {
                 MetaRow("图形", "CPU / Vulkan GPU")
                 MetaRow("音频", "AudioLink")
                 MetaRow("输入", "触摸 / 按键")
+            }
+        }
+
+        SectionLabel("显示修复")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                MetaRow("渲染", if (gpu) "GPU / Vulkan" else "CPU / 兼容", if (gpu) Jade else TextMuted)
+                Spacer(Modifier.height(10.dp))
+                ActionButton(
+                    text = if (gpu) "切到 CPU 兼容渲染" else "切回 GPU 渲染",
+                    modifier = Modifier.fillMaxWidth(),
+                    primary = false,
+                    onClick = {
+                        gpu = !gpu
+                        IosBridge.setGpuEnabled(context, gpu)
+                        Toast.makeText(context, if (gpu) "已切回 GPU，正在重启 iOS" else "已切到 CPU，正在重启 iOS", Toast.LENGTH_SHORT).show()
+                        IosBridge.restart(context)
+                    }
+                )
+                Spacer(Modifier.height(8.dp))
+                ActionButton(
+                    text = "重建图标缓存并重启",
+                    modifier = Modifier.fillMaxWidth(),
+                    primary = false,
+                    onClick = {
+                        val n = IosBridge.clearIconCache(context)
+                        Toast.makeText(
+                            context,
+                            if (n > 0) "已清理 $n 个图标缓存目录，正在重建" else "没有找到可清理的图标缓存，仍会重启",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        IosBridge.restart(context)
+                    }
+                )
+                Spacer(Modifier.height(8.dp))
+                BasicText(
+                    "图标空白或花屏时先切 CPU；CPU 纹理完整但更慢。GPU 反馈循环缺失时，启动看门狗会自动切 CPU 并重启一次。",
+                    style = TextStyle(color = TextMuted.copy(alpha = 0.74f), fontSize = 9.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace)
+                )
             }
         }
 

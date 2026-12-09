@@ -2,6 +2,7 @@ package com.ortui.data
 
 import android.content.Context
 import android.net.Uri
+import com.ortui.model.BuiltinProfiles
 import com.ortui.model.DeviceProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -224,7 +225,7 @@ class ConfigRepository(
         }
         _state.update {
             it.copy(
-                profiles = profiles + userProfiles,
+                profiles = BuiltinProfiles.essential + profiles + userProfiles,
                 source = source,
                 updatedAt = updatedAt,
                 files = files,

@@ -49,9 +49,16 @@
         <!-- iDroid: iOS user-space engine, merged into this APK. Its launcher entry is
              removed; the iOS tab starts MainActivity explicitly. -->
         <activity
+            android:name=".ui.BootActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:theme="@style/Theme.OrtUI" />
+
+        <activity
             android:name="dev.idroid.panel.MainActivity"
             android:exported="false"
             android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustNothing"
             android:theme="@style/Panel"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
 
