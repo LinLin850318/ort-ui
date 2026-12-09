@@ -84,7 +84,9 @@ class QemuVncActivity : ComponentActivity() {
 
     private val nativeTimeout = Runnable {
         if (!nativeFrameSeen) {
-            fallbackToWeb("原生 RFB ${NATIVE_TIMEOUT_MS / 1000}s 内没有画面")
+            fallbackToWeb("原生 RFB ${NATIVE_TIMEOUT_MS / 1000}s 内没有收到像素")
+        } else if (frame.brightPixels() == 0) {
+            fallbackToWeb("原生 RFB 收到画面但全黑，自动切换 WebView RFB")
         }
     }
 
@@ -179,12 +181,11 @@ class QemuVncActivity : ComponentActivity() {
         client = rfb
         rfb.start(object : RfbClient.Listener {
             override fun onFramebuffer(width: Int, height: Int) {
-                nativeFrameSeen = true
-                handler.removeCallbacks(nativeTimeout)
                 frame.resize(width, height)
             }
 
             override fun onPixels(x: Int, y: Int, width: Int, height: Int, argb: IntArray) {
+                nativeFrameSeen = true
                 frame.update(x, y, width, height, argb)
             }
 

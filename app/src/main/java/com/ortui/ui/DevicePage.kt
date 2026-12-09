@@ -1,24 +1,32 @@
 package com.ortui.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.itos.coui.button.Button
-import com.itos.coui.button.CouiButtonStyle
-import com.itos.coui.layout.Divider
-import com.itos.coui.layout.Group
-import com.itos.coui.layout.Item
-import com.itos.coui.text.CouiTextKind
-import com.itos.coui.text.Text
-import com.itos.coui.theme.CouiTheme
+import androidx.compose.ui.unit.sp
 import com.ortui.data.ConfigRepository
 import com.ortui.data.DeviceCapabilities
 import com.ortui.model.DeviceProfile
@@ -34,49 +42,51 @@ fun DevicePage(
     onStart: (DeviceProfile) -> Unit
 ) {
     val qemuReport by QemuSelfCheck.report.collectAsState()
-    val colors = CouiTheme.colorScheme
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(bottom = 18.dp)
     ) {
-        Group(title = "本机设备") {
-            Item(summary = {
-                Text(text = "Android ${caps.release} · API ${caps.sdkInt}", kind = CouiTextKind.ItemSummary)
-            }) {
-                Text(text = "${caps.manufacturer} ${caps.model}".trim(), kind = CouiTextKind.ItemTitle)
-            }
-            Divider()
-            Item(trailing = { Text(text = caps.primaryAbi, kind = CouiTextKind.ItemValue) }) {
-                Text(text = "架构", kind = CouiTextKind.ItemTitle)
-            }
-            Divider()
-            Item(trailing = { Text(text = human(caps.totalRamBytes), kind = CouiTextKind.ItemValue) }) {
-                Text(text = "内存", kind = CouiTextKind.ItemTitle)
-            }
-            Divider()
-            Item(trailing = { Text(text = human(caps.availableStorageBytes), kind = CouiTextKind.ItemValue) }) {
-                Text(text = "可用存储", kind = CouiTextKind.ItemTitle)
-            }
-            Divider()
-            Item(trailing = { Text(text = if (caps.kvmAvailable) "KVM" else "TCG", kind = CouiTextKind.ItemValue) }) {
-                Text(text = "虚拟化", kind = CouiTextKind.ItemTitle)
-            }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            StatTile(
+                value = "${caps.sdkInt}",
+                label = "ANDROID API",
+                modifier = Modifier.weight(1f)
+            )
+            StatTile(
+                value = caps.primaryAbi.replace("arm64-v8a", "arm64").replace("x86_64", "x64"),
+                label = "ABI",
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            StatTile(
+                value = human(caps.totalRamBytes),
+                label = "MEMORY",
+                modifier = Modifier.weight(1f)
+            )
+            StatTile(
+                value = human(caps.availableStorageBytes),
+                label = "FREE DISK",
+                modifier = Modifier.weight(1f)
+            )
         }
 
-        Group(title = "引擎", footer = "找不到 libqemu-system-*.so 时自动降级为演示引擎，不会崩溃。") {
-            Item(trailing = {
-                Text(
-                    text = qemuReport?.summary
-                        ?: if (caps.engineReady) "QEMU 就绪" else "未安装",
-                    kind = CouiTextKind.ItemValue,
-                    color = if (qemuReport?.ok == true ||
-                        (qemuReport == null && caps.engineReady)
-                    ) colors.accent else colors.onSurfaceVariant
+        SectionLabel("本机", "${caps.manufacturer} ${caps.model}".trim())
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                MetaRow("系统", "Android ${caps.release}")
+                HLine()
+                MetaRow("虚拟化", if (caps.kvmAvailable) "KVM / 硬件" else "TCG / 软件")
+                HLine()
+                MetaRow(
+                    "QEMU",
+                    if (qemuReport?.ok == true || (qemuReport == null && caps.engineReady)) "READY" else "MISSING",
+                    if (qemuReport?.ok == true || (qemuReport == null && caps.engineReady)) Jade else TextMuted
                 )
-            }) {
-                Text(text = "QEMU 引擎", kind = CouiTextKind.ItemTitle)
             }
             qemuReport?.let { report ->
                 Divider()
@@ -86,47 +96,103 @@ fun DevicePage(
             }
         }
 
-        Group(
-            title = "模拟机型（${config.profiles.size}）",
-            footer = "配置来源：${config.source.label} · ${config.updatedLabel}。选择机型后启动的是模拟输出。"
-        ) {
-            if (config.profiles.isEmpty()) {
-                Item {
-                    Text(text = "配置为空，可在导入页刷新或导入自己的 txt", kind = CouiTextKind.ItemSummary)
+        SectionLabel("启动机型", "${config.profiles.size} · ${config.source.label}")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                if (config.profiles.isEmpty()) {
+                    BasicText(
+                        "没有机型配置",
+                        style = TextStyle(color = TextMuted, fontSize = 12.sp)
+                    )
                 }
-            }
-            config.profiles.forEachIndexed { index, profile ->
-                if (index > 0) Divider()
-                Item(
-                    onClick = { onSelect(profile) },
-                    trailing = {
-                        Text(
-                            text = if (profile.id == selected?.id) "已选" else profile.vendor,
-                            kind = CouiTextKind.ItemValue,
-                            color = if (profile.id == selected?.id) colors.accent else colors.onSurfaceVariant
+                config.profiles.forEachIndexed { index, profile ->
+                    if (index > 0) HLine()
+                    val active = profile.id == selected?.id
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelect(profile) }
+                            .background(if (active) Jade.copy(alpha = 0.06f) else androidx.compose.ui.graphics.Color.Transparent)
+                            .padding(vertical = 9.dp, horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier
+                                .width(3.dp)
+                                .height(18.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (active) Jade else TextMuted.copy(alpha = 0.25f))
                         )
-                    },
-                    summary = { Text(text = profile.summary, kind = CouiTextKind.ItemSummary) }
-                ) {
-                    Text(text = profile.title, kind = CouiTextKind.ItemTitle)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            BasicText(
+                                profile.title,
+                                style = TextStyle(
+                                    color = if (active) TextMain else TextMain.copy(alpha = 0.86f),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            )
+                            BasicText(
+                                profile.summary,
+                                style = TextStyle(
+                                    color = TextMuted,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (active) StatusChip("SELECT", active = true)
+                    }
                 }
             }
         }
 
         if (selected != null) {
-            Group(title = "模拟启动", footer = "日志与界面都会标注「模拟输出」，不会执行真实系统镜像。") {
-                Item(summary = { Text(text = selected.summary, kind = CouiTextKind.ItemSummary) }) {
-                    Text(text = selected.title, kind = CouiTextKind.ItemTitle)
+            Spacer(Modifier.height(12.dp))
+            GlassPanel(Modifier.fillMaxWidth(), accent = Jade) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            BasicText(
+                                selected.title,
+                                style = TextStyle(
+                                    color = TextMain,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                            BasicText(
+                                selected.summary,
+                                style = TextStyle(
+                                    color = TextMuted,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            )
+                        }
+                        StatusChip("DEMO", active = true, warn = true)
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    ActionButton(
+                        text = "启动演示",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onStart(selected) }
+                    )
                 }
-                Button(
-                    modifier = Modifier
-                        .padding(horizontal = 32.dp, vertical = 8.dp)
-                        .fillMaxWidth(),
-                    text = "启动演示（模拟输出）",
-                    onClick = { onStart(selected) },
-                    style = CouiButtonStyle.Primary
-                )
             }
         }
     }
+}
+
+@Composable
+private fun HLine() {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.055f))
+    )
 }

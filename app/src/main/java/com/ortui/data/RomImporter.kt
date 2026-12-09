@@ -44,6 +44,7 @@ class RomImporter(
         val id = System.currentTimeMillis().toString(36) + "-" + UUID.randomUUID().toString().take(6)
         val targetDir = File(repo.libraryDir(), id)
         val temp = File(context.cacheDir, "ort-import-$id.${ext.ifBlank { "bin" }}")
+        var decrypted: File? = null
 
         onProgress(2, "读取 $display")
         copyToTemp(uri, temp) { pct -> onProgress(2 + pct * 8 / 100, "复制到临时区 ${pct}%") }
@@ -52,15 +53,38 @@ class RomImporter(
             coroutineContext.ensureActive()
             val inspector = PackageInspector(context)
             onProgress(11, "体检安装包")
-            val pkg = inspector.inspect(temp, display, temp.length())
-            val match = inspector.match(pkg, profiles)
-            onPackage(pkg, match)
-
+            var working = temp
+            var inspectName = display
+            var pkg = inspector.inspect(working, inspectName, working.length())
+            if (pkg.type == PackageType.OZIP) {
+                onProgress(13, "OPPO 加密包，尝试公开 OZIP 解密")
+                val decryptedFile = File(temp.parentFile, "ort-import-$id-ozip.dec")
+                try {
+                    val result = OzipDecryptor.decrypt(temp, decryptedFile)
+                    decrypted = decryptedFile
+                    working = decryptedFile
+                    inspectName = display.substringBeforeLast('.') +
+                        if (result.zip) ".zip" else ".img"
+                    pkg = inspector.inspect(working, inspectName, working.length())
+                    onProgress(
+                        14,
+                        "OZIP 已解密（${result.format.label}" +
+                            (if (result.sha1Verified) "，SHA-1 校验通过" else "") + "）"
+                    )
+                } catch (e: OzipDecryptor.OzipException) {
+                    throw RomImportException("无法解密 OPPO .ozip：${e.message}")
+                }
+            }
             when {
+                pkg.type == PackageType.OZIP -> throw RomImportException(
+                    "OPPO 的 .ozip 仍无法解密；请使用 OPPO 官方工具，或导入已解包的 fastboot/卡刷包。"
+                )
                 pkg.type == PackageType.IPSW -> throw RomImportException(
-                    "iOS 固件 .ipsw 无法在本应用运行：本应用不做 iOS 虚拟化。可用爱思助手（i4Tools）查看/导出固件，但不能启动。"
+                    "Apple 固件 .ipsw 不在 QEMU 中运行：iOS 26+ 请到 Apple 页使用内置 iDroid；iPadOS/macOS 目前只做版本与设备识别，缺少设备树或运行时会被明确拒绝。"
                 )
             }
+            val match = inspector.match(pkg, profiles)
+            onPackage(pkg, match)
 
             if (pkg.estimatedUnpacked > 0) {
                 val need = pkg.estimatedUnpacked + 256L * 1024 * 1024
@@ -71,14 +95,15 @@ class RomImporter(
             }
 
             onProgress(14, "开始解包 ${pkg.type.label}")
-            val result = RomUnpacker(context).unpack(pkg, temp, targetDir) { pct, message ->
+            val result = RomUnpacker(context).unpack(pkg, working, targetDir) { pct, message ->
                 onProgress(14 + pct * 72 / 100, message)
             }
             if (result.bootDisk.isBlank()) {
                 targetDir.deleteRecursively()
                 throw RomImportException(
                     "解包完成但没有找到可启动镜像。" + result.notes.joinToString("；").ifBlank {
-                        "请确认包内包含 system.img / boot.img / 完整磁盘镜像。"
+                        "请确认包内包含 boot.img + system/vendor 分区、完整磁盘镜像或 ISO。" +
+                            "super.img 已尝试导出分区；GSI 需要匹配的内核。"
                     }
                 )
             }
@@ -131,6 +156,7 @@ class RomImporter(
             throw e
         } finally {
             temp.delete()
+            decrypted?.delete()
         }
     }
 
@@ -144,10 +170,15 @@ class RomImporter(
         if (iso != null) return ImageKind.PC
         val facts = pkg.facts()
         val os = facts["os"].orEmpty()
+        val names = result.images.map { it.name.lowercase(Locale.US) }
+        val hasSystem = names.any { it == "system.img" || it.startsWith("system_") || it == "system.raw.img" }
+        val hasVendor = names.any { it == "vendor.img" || it.startsWith("vendor_") }
+        val hasBoot = names.any { it == "boot.img" || it == "init_boot.img" }
         return when {
             os.contains("OpenHarmony", true) || pkg.vendorGuess.equals("OpenHarmony", true) -> ImageKind.OPENHARMONY
             pkg.displayName.lowercase().endsWith(".apk") -> ImageKind.UNKNOWN
             pkg.type == PackageType.VENDOR_ROM -> ImageKind.VENDOR
+            hasSystem && !hasVendor && (pkg.displayName.contains("gsi", true) || hasBoot) -> ImageKind.ANDROID_GSI
             result.images.any { it.format == "ext4" || it.format == "f2fs" || it.format == "Android boot" } -> ImageKind.ANDROID
             else -> ImageKind.ANDROID
         }
@@ -166,6 +197,9 @@ class RomImporter(
         val hay = (pkg.entries.map { it.name } + pkg.displayName).joinToString(" ").lowercase(Locale.US)
         return when {
             hay.contains("x86_64") || hay.contains("amd64") -> "x86_64"
+            hay.contains("windows") || hay.contains("win10") || hay.contains("win11") -> "x86_64"
+            hay.contains("ubuntu") || hay.contains("debian") || hay.contains("alpine") ||
+                hay.contains("fedora") -> "x86_64"
             hay.contains("armeabi") || hay.contains("armv7") || hay.contains("arm32") -> "arm"
             else -> "arm64-v8a"
         }

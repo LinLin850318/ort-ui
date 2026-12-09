@@ -77,19 +77,19 @@ class RomUnpacker(private val context: Context) {
             val format = UnpackFormats.detect(file)
             UnpackedImage(
                 name = file.name,
-                path = "unpacked/${file.name}",
+                path = "unpacked/" + file.relativeTo(workDir).path,
                 size = file.length(),
                 format = format.label,
-                bootable = format.mountable || format.bootable,
+                bootable = format.bootable || isAndroidBootCandidate(file, split.files),
                 note = when (format) {
-                    ImageFormat.EXT4, ImageFormat.F2FS -> "文件系统镜像，可在 QEMU 中作为磁盘挂载"
-                    ImageFormat.BOOT -> "Android boot 镜像（内核 + ramdisk）"
-                    ImageFormat.QCOW2 -> "qcow2 磁盘镜像"
-                    ImageFormat.ISO -> "ISO 光盘镜像，可挂载为光驱启动"
+                    ImageFormat.EXT4, ImageFormat.F2FS -> "文件系统分区镜像，可挂载为数据盘，不能单独作为启动盘"
+                    ImageFormat.BOOT -> "Android boot 镜像（内核 + ramdisk），与 system/vendor 分区配对后可实验性直启"
+                    ImageFormat.QCOW2 -> "qcow2 完整磁盘镜像"
+                    ImageFormat.ISO -> "ISO 光盘镜像"
                     ImageFormat.VHD, ImageFormat.VHDX, ImageFormat.VMDK, ImageFormat.VDI ->
                         "虚拟磁盘镜像，QEMU 启动前会转换为 qcow2"
                     ImageFormat.SPARSE -> "仍是 sparse 格式（转换失败）"
-                    ImageFormat.RAW -> "raw 镜像"
+                    ImageFormat.RAW -> if (UnpackFormats.isWholeDisk(file)) "raw 完整磁盘镜像" else "raw 分区镜像，可继续解包"
                     ImageFormat.UNKNOWN -> "未知格式"
                 }
             )
@@ -254,8 +254,12 @@ class RomUnpacker(private val context: Context) {
             onProgress(86, "解析 ${file.name} 动态分区")
             val tempDir = File(file.parentFile, ".super-parts")
             tempDir.deleteRecursively()
+            var slot = 0
+            var logicalBlockSize = 4096
             try {
                 val parts = SuperImage.open(file).use { superImage ->
+                    slot = superImage.slot
+                    logicalBlockSize = superImage.geometry.logicalBlockSize
                     superImage.exportAll(tempDir) { partition ->
                         onProgress(87, "导出逻辑分区 ${partition.name}")
                     }
@@ -266,6 +270,7 @@ class RomUnpacker(private val context: Context) {
                     result += file
                     return@forEach
                 }
+                val exportedParts = mutableListOf<Pair<SuperImage.Exported, File>>()
                 parts.forEach { part ->
                     var target = File(file.parentFile, part.file.name)
                     var index = 2
@@ -277,8 +282,10 @@ class RomUnpacker(private val context: Context) {
                         part.file.copyTo(target)
                         part.file.delete()
                     }
+                    exportedParts += part to target
                     result += target
                 }
+                writeSuperManifest(file, slot, logicalBlockSize, exportedParts, notes)
                 tempDir.deleteRecursively()
                 exported += parts.size
                 val bootable = parts.filter { it.bootable }.map { it.partition.name }
@@ -294,6 +301,36 @@ class RomUnpacker(private val context: Context) {
         }
         if (exported > 0) onProgress(90, "动态分区拆分完成（$exported 个逻辑分区）")
         return SuperSplit(result, failed)
+    }
+
+    /** 记录 super.img 的槽位、逻辑块大小与导出分区，方便外部工具继续处理。 */
+    private fun writeSuperManifest(
+        source: File,
+        slot: Int,
+        logicalBlockSize: Int,
+        parts: List<Pair<SuperImage.Exported, File>>,
+        notes: MutableList<String>
+    ) {
+        val array = org.json.JSONArray()
+        parts.forEach { (part, target) ->
+            array.put(org.json.JSONObject().apply {
+                put("name", part.partition.name)
+                put("file", target.name)
+                put("group", part.partition.group)
+                put("size", target.length())
+                put("format", part.format.label)
+                put("bootable", part.bootable)
+            })
+        }
+        val json = org.json.JSONObject().apply {
+            put("source", source.name)
+            put("slot", slot)
+            put("logicalBlockSize", logicalBlockSize)
+            put("partitions", array)
+        }
+        val manifest = File(source.parentFile, "${source.nameWithoutExtension}-manifest.json")
+        runCatching { manifest.writeText(json.toString(2)) }
+            .onFailure { notes += "super-manifest 写入失败：${it.message ?: it.javaClass.simpleName}" }
     }
 
     private fun normalize(file: File, notes: MutableList<String>, onProgress: (Int, String) -> Unit): File {
@@ -353,12 +390,22 @@ class RomUnpacker(private val context: Context) {
     }
 
     private fun pickBootDisk(files: List<File>): File? {
-        val byName = files.associateBy { it.name.lowercase(Locale.US) }
-        byName["system.img"]?.let { if (UnpackFormats.detect(it).mountable) return it }
-        byName["boot.img"]?.let { if (UnpackFormats.detect(it) == ImageFormat.BOOT) return it }
-        files.firstOrNull { val f = UnpackFormats.detect(it); f.mountable || f.bootable }?.let { return it }
-        return files.maxByOrNull { it.length() }
+        // ISO 优先作为光驱启动；其次才是完整磁盘 / qcow2。
+        files.firstOrNull { UnpackFormats.detect(it) == ImageFormat.ISO }?.let { return it }
+        files.firstOrNull { UnpackFormats.detect(it) == ImageFormat.QCOW2 }?.let { return it }
+        files.firstOrNull {
+            UnpackFormats.detect(it) == ImageFormat.RAW && UnpackFormats.isWholeDisk(it)
+        }?.let { return it }
+        // Android 分区包：boot.img + system/vendor 分区可走 kernel/ramdisk 直启。
+        if (AndroidBootPlanner.canAttempt(files)) {
+            return files.firstOrNull { BootImage.isBootImage(it) }
+        }
+        // 只有 system.img/boot.img 而没有配对时，明确失败，不把分区当磁盘挂。
+        return null
     }
+
+    private fun isAndroidBootCandidate(file: File, files: List<File>): Boolean =
+        BootImage.isBootImage(file) && AndroidBootPlanner.canAttempt(files)
 
     private fun openTar(file: File): TarArchiveInputStream {
         val buffered = BufferedInputStream(file.inputStream())

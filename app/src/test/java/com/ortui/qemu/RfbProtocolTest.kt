@@ -126,6 +126,56 @@ class RfbProtocolTest {
         assertEquals(0xFF302010.toInt(), raw.argb[0])
     }
 
+
+    @Test
+    fun richCursor239IsDecodedWithMask() {
+        val input = stream {
+            writeByte(0)
+            writeByte(0)
+            writeShort(1)
+            writeShort(3) // hotspot x
+            writeShort(4) // hotspot y
+            writeShort(2)
+            writeShort(1)
+            writeInt(-239)
+            write(byteArrayOf(0x11, 0x22, 0x33, 0x00, 0x44, 0x55, 0x66, 0x00))
+            writeByte(0x80) // only first pixel opaque
+        }
+        val update = RfbProtocol.readServerMessage(input) as RfbProtocol.ServerMessage.Update
+        val cursor = update.rects.single() as RfbProtocol.Rect.Cursor
+        assertEquals(3, cursor.hotX)
+        assertEquals(4, cursor.hotY)
+        assertEquals(2, cursor.width)
+        assertEquals(1, cursor.height)
+        assertEquals(0xFF332211.toInt(), cursor.argb[0])
+        assertEquals(0, cursor.argb[1])
+    }
+
+    @Test
+    fun xCursor240IsDecoded() {
+        val input = stream {
+            writeByte(0)
+            writeByte(0)
+            writeShort(1)
+            writeShort(0)
+            writeShort(0)
+            writeShort(2)
+            writeShort(1)
+            writeInt(-240)
+            // foreground red / background blue, each 3x uint16
+            writeShort(0xFFFF); writeShort(0); writeShort(0)
+            writeShort(0); writeShort(0); writeShort(0xFFFF)
+            writeByte(0x80) // first pixel inked
+            writeByte(0x80) // first pixel opaque
+        }
+        val update = RfbProtocol.readServerMessage(input) as RfbProtocol.ServerMessage.Update
+        val cursor = update.rects.single() as RfbProtocol.Rect.Cursor
+        assertEquals(2, cursor.width)
+        assertEquals(1, cursor.height)
+        assertTrue(((cursor.argb[0] shr 16) and 0xFF) > 200)
+        assertEquals(0, cursor.argb[1]) // background is transparent
+    }
+
     @Test
     fun richCursorParsesPixelsAndMask() {
         // 10x2: two mask bytes per row, colours from the client pixel format.
@@ -172,7 +222,10 @@ class RfbProtocolTest {
             writeShort(9)
             writeShort(2)
             writeInt(RfbProtocol.ENCODING_XCURSOR)
-            write(byteArrayOf(10, 20, 30, 40, 50, 60))
+            // RFB XCursor colours are 16-bit per channel. Values <= 0xFF are
+            // kept as-is by the parser, so the expected colours stay the same.
+            writeShort(10); writeShort(20); writeShort(30)
+            writeShort(40); writeShort(50); writeShort(60)
             // Bitmap: row 0 pixels 0, 2, 8; row 1 pixel 1 is background (0).
             write(byteArrayOf(0xA0.toByte(), 0x80.toByte(), 0, 0))
             // Mask: row 0 pixels 0, 1, 2, 8; row 1 pixel 1.

@@ -30,8 +30,8 @@ android {
         applicationId = "com.ortui.vm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.3.0"
+        versionCode = 5
+        versionName = "1.4.0"
         vectorDrawables.useSupportLibrary = true
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -53,6 +53,7 @@ android {
         // this ABI is prepared by scripts/qemu/prepare-qemu-dist.py.
         create("emulator") {
             initWith(getByName("debug"))
+            isDebuggable = true
             applicationIdSuffix = ".emulator"
             ndk {
                 abiFilters.clear()
@@ -101,6 +102,10 @@ android {
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
             )
         }
+        // QEMU 是 lib*.so 形式的可执行文件，必须让系统在安装时解压到
+        // nativeLibraryDir 才能 exec；useLegacyPackaging=false 会改为直接从
+        // APK 加载，nativeLibraryDir 为空，自检就会报“未打包到 APK”。
+        // 16 KB 支持由 guest boot 头与 ELF 段对齐保证，而不是靠 APK 内不压缩。
         jniLibs.useLegacyPackaging = true
         // QEMU executables are prebuilt and already stripped; never let AGP
         // rewrite them (they are only renamed, never modified).

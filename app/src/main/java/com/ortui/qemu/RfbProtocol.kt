@@ -245,8 +245,8 @@ object RfbProtocol {
     ): Rect.Cursor {
         if (width == 0 || height == 0) return Rect.Cursor(hotX, hotY, width, height, IntArray(0))
         val count = cursorPixelCount(width, height)
-        val foreground = 0xFF000000.toInt() or colour(input)
-        val background = 0xFF000000.toInt() or colour(input)
+        val foreground = readRgb16(input)
+        val background = readRgb16(input)
         val stride = (width + 7) / 8
         val bitmap = ByteArray(stride * height)
         input.readFully(bitmap)
@@ -268,11 +268,20 @@ object RfbProtocol {
         return Rect.Cursor(hotX, hotY, width, height, argb)
     }
 
-    /** One RGB triple as 0x00RRGGBB. */
-    private fun colour(input: DataInputStream): Int =
-        (input.readUnsignedByte() shl 16) or
-            (input.readUnsignedByte() shl 8) or
-            input.readUnsignedByte()
+    /**
+     * RFB XCursor colours are 16-bit per channel (6 bytes in total). Some
+     * synthetic senders write 0..255 values, so a value that already fits in
+     * one byte is kept as-is; anything larger is scaled from 0..65535.
+     */
+    private fun readRgb16(input: DataInputStream): Int {
+        val r = channel16(input.readUnsignedShort())
+        val g = channel16(input.readUnsignedShort())
+        val b = channel16(input.readUnsignedShort())
+        return 0xFF000000.toInt() or (r shl 16) or (g shl 8) or b
+    }
+
+    private fun channel16(value: Int): Int =
+        if (value <= 0xFF) value else (value * 255 + 32767) / 65535
 
     private fun applyMask(
         input: DataInputStream,

@@ -1,11 +1,20 @@
 package com.ortui.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -13,17 +22,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.itos.coui.button.Button
-import com.itos.coui.button.CouiButtonStyle
+import androidx.compose.ui.unit.sp
 import com.itos.coui.dialog.CouiDialogAction
 import com.itos.coui.dialog.Dialog
-import com.itos.coui.layout.Divider
-import com.itos.coui.layout.Group
-import com.itos.coui.layout.Item
-import com.itos.coui.text.CouiTextKind
-import com.itos.coui.text.Text
 import com.ortui.OrtApp
 import com.ortui.model.ImageKind
 import com.ortui.model.SystemImage
@@ -38,71 +47,106 @@ fun LibraryPage(app: OrtApp, onStart: (SystemImage) -> Unit) {
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(bottom = 18.dp)
     ) {
+        SectionLabel("镜像", "${images.size} ITEMS")
         if (images.isEmpty()) {
-            Group(title = "系统库") {
-                Item(summary = { Text(text = "导入系统镜像后会出现在这里", kind = CouiTextKind.ItemSummary) }) {
-                    Text(text = "暂无镜像", kind = CouiTextKind.ItemTitle)
+            GlassPanel(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    BasicText(
+                        "LIB / 000",
+                        style = TextStyle(color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    BasicText(
+                        "还没有系统镜像",
+                        style = TextStyle(color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    BasicText(
+                        "从「导入」页选择安装包",
+                        style = TextStyle(color = TextMuted, fontSize = 11.sp)
+                    )
                 }
             }
         }
-        images.forEach { image ->
-            Group(
-                title = image.name,
-                footer = image.verifySummary.ifBlank { image.note }
+
+        images.forEachIndexed { index, image ->
+            if (index > 0) Spacer(Modifier.height(10.dp))
+            GlassPanel(
+                Modifier.fillMaxWidth(),
+                accent = if (image.bootable) Jade else TextMuted
             ) {
-                Item(trailing = { Text(text = image.kind.label, kind = CouiTextKind.ItemValue) }) {
-                    Text(text = "类型", kind = CouiTextKind.ItemTitle)
-                }
-                Divider()
-                Item(trailing = { Text(text = human(image.sizeBytes), kind = CouiTextKind.ItemValue) }) {
-                    Text(text = "大小", kind = CouiTextKind.ItemTitle)
-                }
-                Divider()
-                Item(trailing = { Text(text = image.arch, kind = CouiTextKind.ItemValue) }) {
-                    Text(text = "架构", kind = CouiTextKind.ItemTitle)
-                }
-                Divider()
-                Item(
-                    summary = {
-                        Text(
-                            text = image.sha256.take(24) + if (image.sha256.length > 24) "…" else "",
-                            kind = CouiTextKind.ItemSummary
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (image.bootable) Jade.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.05f))
+                                .border(1.dp, if (image.bootable) Jade.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText(
+                                image.kind.badge,
+                                style = TextStyle(
+                                    color = if (image.bootable) Jade else TextMuted,
+                                    fontSize = 14.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                        Spacer(Modifier.size(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            BasicText(
+                                image.name,
+                                style = TextStyle(color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                                maxLines = 1
+                            )
+                            BasicText(
+                                "${image.kind.label} · ${human(image.sizeBytes)}",
+                                style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                            )
+                        }
+                        StatusChip(
+                            if (image.bootable) "BOOT" else "READ",
+                            active = image.bootable,
+                            warn = false
                         )
                     }
-                ) {
-                    Text(text = "SHA-256", kind = CouiTextKind.ItemTitle)
-                }
-                Divider()
-                Item(summary = { Text(text = image.bootDisk.ifBlank { "无" }, kind = CouiTextKind.ItemSummary) }) {
-                    Text(text = "可启动镜像", kind = CouiTextKind.ItemTitle)
-                }
-                if (image.kind == ImageKind.WINDOWS) {
-                    Divider()
-                    Item(trailing = { Text(text = "实验性", kind = CouiTextKind.ItemValue) }) {
-                        Text(text = "纯 TCG 软件模拟，较慢", kind = CouiTextKind.ItemTitle)
+
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetaPill("ARCH", image.arch.ifBlank { "*" })
+                        MetaPill("BOOT", image.bootDisk.ifBlank { "-" }.substringAfterLast('/'))
+                        if (image.matchedDevice.isNotBlank()) MetaPill("DEV", image.matchedDevice)
                     }
-                }
-                if (image.matchedDevice.isNotBlank()) {
-                    Divider()
-                    Item(trailing = { Text(text = "匹配", kind = CouiTextKind.ItemValue) }) {
-                        Text(text = image.matchedDevice, kind = CouiTextKind.ItemTitle)
+
+                    if (image.kind == ImageKind.WINDOWS) {
+                        Spacer(Modifier.height(8.dp))
+                        BasicText(
+                            "Windows：纯 TCG 软件模拟，较慢（实验性）",
+                            style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        )
                     }
-                }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 8.dp)) {
-                    Button(
-                        modifier = Modifier.weight(1f).padding(end = 8.dp),
-                        text = "启动",
-                        onClick = { onStart(image) },
-                        style = CouiButtonStyle.Primary
-                    )
-                    Button(
-                        modifier = Modifier.weight(1f),
-                        text = "删除",
-                        onClick = { pendingDelete = image },
-                        style = CouiButtonStyle.Secondary
-                    )
+
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionButton(
+                            text = "启动",
+                            modifier = Modifier.weight(1f),
+                            enabled = image.bootable,
+                            onClick = { onStart(image) }
+                        )
+                        ActionButton(
+                            text = "删除",
+                            modifier = Modifier.weight(0.6f),
+                            primary = false,
+                            onClick = { pendingDelete = image }
+                        )
+                    }
                 }
             }
         }
@@ -118,6 +162,30 @@ fun LibraryPage(app: OrtApp, onStart: (SystemImage) -> Unit) {
             dismissAction = CouiDialogAction(text = "取消", onClick = { pendingDelete = null }),
             title = "删除 ${image.name}？",
             message = "会同时删除已解包的文件，无法恢复。"
+        )
+    }
+}
+
+@Composable
+private fun MetaPill(key: String, value: String) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.035f))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BasicText(
+            "$key ",
+            style = TextStyle(color = TextMuted.copy(alpha = 0.65f), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+        )
+        BasicText(
+            value,
+            style = TextStyle(
+                color = TextMain.copy(alpha = 0.84f),
+                fontSize = 8.sp,
+                fontFamily = FontFamily.Monospace
+            )
         )
     }
 }

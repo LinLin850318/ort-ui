@@ -6,9 +6,9 @@ import java.io.OutputStream
 import java.io.RandomAccessFile
 
 enum class ImageFormat(val label: String, val mountable: Boolean, val bootable: Boolean) {
-    EXT4("ext4", true, true),
-    F2FS("f2fs", true, true),
-    BOOT("Android boot", false, true),
+    EXT4("ext4", true, false),
+    F2FS("f2fs", true, false),
+    BOOT("Android boot", false, false),
     SPARSE("Android sparse", false, false),
     QCOW2("qcow2", false, true),
     ISO("ISO 光盘镜像", false, true),
@@ -31,8 +31,48 @@ object UnpackFormats {
     fun isSparse(bytes: ByteArray): Boolean =
         bytes.size >= 4 && leInt(bytes, 0) == SPARSE_MAGIC
 
+    fun isIso(file: File): Boolean {
+        if (!file.isFile || file.length() < 32774L) return false
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(32769L)
+                val magic = ByteArray(5)
+                raf.readFully(magic)
+                String(magic, Charsets.ISO_8859_1) == "CD001"
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * 只有带 MBR（0x55AA）或 GPT（EFI PART）签名的 raw 文件才可能是完整磁盘。
+     * ext4/f2fs 分区镜像即使能挂载，也不能直接被 BIOS/UEFI 当成启动盘。
+     */
+    fun isWholeDisk(file: File): Boolean {
+        if (!file.isFile || file.length() < 520L) return false
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(510L)
+                val mbr = ByteArray(2)
+                raf.readFully(mbr)
+                if (mbr[0].toInt() == 0x55 && (mbr[1].toInt() and 0xFF) == 0xAA) return true
+                if (file.length() >= 520L) {
+                    raf.seek(512L)
+                    val gpt = ByteArray(8)
+                    raf.readFully(gpt)
+                    if (String(gpt, Charsets.ISO_8859_1) == "EFI PART") return true
+                }
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun detect(file: File): ImageFormat {
         if (!file.isFile || file.length() < 8) return ImageFormat.UNKNOWN
+        if (isIso(file)) return ImageFormat.ISO
         RandomAccessFile(file, "r").use { raf ->
             val head = ByteArray(8)
             raf.readFully(head)
