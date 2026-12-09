@@ -207,6 +207,11 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
 - 本地沙箱补充（aarch64，非 Android）：`qemu-img` 实测 vpc / vhdx / vmdk /
   vdi → qcow2；`qemu-system-x86_64` 启动生成的 El Torito ISO，
   monitor `screendump` 得到 720×400 非全黑 VGA 画面。
+- 16 KB 页模拟器（`google_apis_ps16k`，run 48379293885）：镜像确实以 16 KB 页
+  启动（`getconf PAGE_SIZE` = 16384），但在没有 KVM 的 TCG 模拟器上系统服务
+  不稳定（`pm` 报 `Can't find service: package`，应用进程无法 attach），
+  instrumentation 未完成。日志里没有任何 linker / ELF 加载错误。运行时验证
+  仍需真机或带 KVM 的环境，不再重试。
 
 ### 2026-12-08
 

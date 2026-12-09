@@ -44,6 +44,12 @@ Termux 的 QEMU 11.1.4 构建本身就是 16 KB 对齐的，不需要重打包�
 ## 结论
 
 - **已证明**：两个 ABI 的全部 QEMU ELF 都是 16 KB 对齐（`0x4000`），偏移同余；
-- **由 CI 证明**：APK 打包对齐、16 KB 页模拟器上的真实加载与运行（结果见
-  `docs/qemu-integration.md` 的证据记录）；
-- **不假装支持**：任何一项检查失败都会给出明确错误和文档，而不是静默降级。
+  release APK 内 73 个 ELF（含 Compose 的 `libandroidx.graphics.path.so`）
+  同样通过；4 KB 模拟器上的 `PageSizeTest` 也断言了「满足 16 KB」。
+- **部分证明**：`google_apis_ps16k` 镜像确实以 16 KB 页启动
+  （`getconf PAGE_SIZE` = 16384），但在没有 KVM 的 TCG 模拟器上系统服务不稳定
+  （package 服务缺失、应用进程无法 attach），instrumentation 未能完成。
+  日志里没有任何 linker / ELF 加载错误。16 KB 设备上的运行时加载仍需在真机
+  或带 KVM 的环境验证。
+- **不假装支持**：任何一项检查失败都会给出明确错误和文档，而不是静默降级；
+  运行时检测在真机上仍然生效。
