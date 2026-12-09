@@ -10,6 +10,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ortui.ui.MainActivity
 import org.json.JSONTokener
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,6 +32,46 @@ import java.util.concurrent.atomic.AtomicReference
 class VncWebViewSmokeTest {
 
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    /**
+     * Control: proves whether WebView can render at all on this emulator. If
+     * this crashes too, the WebView display paths cannot be driven here and
+     * that boundary is documented instead of pretending they were verified.
+     */
+    @Test
+    fun webViewControlPageLoads() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val pageError = AtomicReference<String?>(null)
+            lateinit var web: WebView
+            scenario.onActivity { activity ->
+                web = createVncWebView(activity, Any()) { error -> pageError.set(error) }
+                activity.setContentView(web)
+                web.loadUrl(
+                    "data:text/html,<html><body><div id='probe'>webview-control-ok</div></body></html>"
+                )
+            }
+            val deadline = System.currentTimeMillis() + 60_000
+            var text: String? = null
+            while (
+                text != "webview-control-ok" && pageError.get() == null &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(1000)
+                text = unquote(
+                    evaluate(
+                        scenario, web,
+                        "document.getElementById('probe') && " +
+                            "document.getElementById('probe').textContent"
+                    )
+                )
+            }
+            assertEquals(
+                "control page did not load, renderer error: ${pageError.get()}",
+                "webview-control-ok",
+                text
+            )
+        }
+    }
 
     @Test
     fun selfWrittenWebRfbRendersTheGuestScreen() {
