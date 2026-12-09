@@ -143,7 +143,9 @@ class QemuVncActivity : ComponentActivity() {
             try {
                 val config = QemuConfig.fromImage(this@QemuVncActivity, image)
                     .copy(dataDir = QemuLocator.dataDir(this@QemuVncActivity))
-                withContext(Dispatchers.Main) { status.value = "启动 QEMU…" }
+                withContext(Dispatchers.Main) {
+                    status.value = config.experimentalNote ?: "启动 QEMU…"
+                }
                 val handle = QemuProcess(this@QemuVncActivity).start(
                     config,
                     object : QemuProcess.Listener {

@@ -3,6 +3,8 @@ package com.ortui.qemu
 import android.content.Context
 import android.content.res.AssetManager
 import android.os.Build
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
@@ -48,7 +50,10 @@ object QemuRuntime {
         val libraryFiles: Int,
         val ok: Boolean,
         val summary: String,
-        val detail: String
+        val detail: String,
+        val pageSizeBytes: Long = ElfAlignmentChecker.PAGE_4K,
+        val pageSizeCompatible: Boolean = true,
+        val pageSizeSummary: String = ""
     )
 
     private val executables = mapOf(
@@ -59,6 +64,36 @@ object QemuRuntime {
 
     val primaryAbi: String
         get() = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
+
+    /** 设备内存页大小；Android 15+ 的 16 KB 页设备返回 16384。 */
+    fun pageSize(): Long = try {
+        Os.sysconf(OsConstants._SC_PAGESIZE)
+    } catch (_: Throwable) {
+        ElfAlignmentChecker.PAGE_4K
+    }
+
+    /**
+     * 16 KB 页设备上，QEMU 可执行文件和它加载的每个库都必须满足
+     * `p_align >= 页大小` 且偏移/地址同余，否则动态链接器会拒绝加载。
+     * 4 KB 设备直接通过。
+     */
+    fun requirePageSizeCompatible(context: Context, libraries: File? = null) {
+        val page = pageSize()
+        if (page <= ElfAlignmentChecker.PAGE_4K) return
+        val files = buildList {
+            executableNames().forEach { name -> binary(context, name)?.let { add(it) } }
+            libraries?.listFiles()?.filter { it.isFile }?.forEach { add(it) }
+        }
+        val bad = files.filterNot { ElfAlignmentChecker.check(it).compatibleWith(page) }
+        if (bad.isNotEmpty()) {
+            val names = bad.take(3).joinToString("、") { it.name } +
+                if (bad.size > 3) " 等 ${bad.size} 个 ELF" else ""
+            throw QemuRuntimeException(
+                "设备页大小 ${page / 1024} KB（Android 15+ 的 16 KB 页），但 $names " +
+                    "未按 16 KB 对齐，动态链接器无法加载 QEMU。请安装或更新支持 16 KB 页的 APK。"
+            )
+        }
+    }
 
     fun executableNames(): List<String> = executables.keys.toList()
 
@@ -105,6 +140,7 @@ object QemuRuntime {
                 "APK 中没有 $name（当前 ABI ${primaryAbi}）"
             )
         val libs = prepareLibraries(context)
+        requirePageSizeCompatible(context, libs)
         val command = listOf(exe.absolutePath) + args
         Log.i(TAG, "exec: ${command.joinToString(" ")}")
 
@@ -249,8 +285,22 @@ object QemuRuntime {
         val failed = binaries.filter { it.error != null }
         val version = binaries.firstNotNullOfOrNull { it.version }
             ?.let { Regex("version\\s+(\\S+)").find(it)?.groupValues?.get(1) }
-        val ok = failed.isEmpty() && firmware.files > 0 && libraryFiles > 0
+        val page = pageSize()
+        val pageBad = binaries.mapNotNull { it.file }
+            .filterNot { ElfAlignmentChecker.check(it).compatibleWith(page) }
+            .map { it.name }
+        val pageOk = pageBad.isEmpty()
+        val pageSummary = buildString {
+            append("页大小 ").append(page / 1024).append(" KB")
+            when {
+                page <= ElfAlignmentChecker.PAGE_4K -> append(" · 4 KB 设备无需 16 KB 对齐")
+                pageOk -> append(" · ELF 全部兼容")
+                else -> append(" · 不兼容：").append(pageBad.joinToString("、"))
+            }
+        }
+        val ok = failed.isEmpty() && firmware.files > 0 && libraryFiles > 0 && pageOk
         val summary = when {
+            !pageOk -> "16 KB 页不兼容：${pageBad.first()}"
             version != null && ok -> "QEMU $version · 已就绪"
             version != null && firmware.files == 0 -> "QEMU $version · 固件缺失"
             version != null -> "QEMU $version · 部分组件异常"
@@ -271,8 +321,14 @@ object QemuRuntime {
             }
             appendLine("  firmware: ${firmware.files} files, ${firmware.bytes} bytes (${firmware.source})")
             appendLine("  shared libraries: $libraryFiles")
+            appendLine("  page size: $pageSummary")
         }
-        return Report(abi, binaries, firmware, libraryFiles, ok, summary, detail)
+        return Report(
+            abi, binaries, firmware, libraryFiles, ok, summary, detail,
+            pageSizeBytes = page,
+            pageSizeCompatible = pageOk,
+            pageSizeSummary = pageSummary
+        )
     }
 
     /** A report for an unexpected crash during the self check. */

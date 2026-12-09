@@ -29,7 +29,13 @@ data class QemuConfig(
     val kernel: File? = null,
     val initrd: File? = null,
     val kernelAppend: String? = null,
-    val extraArgs: List<String> = emptyList()
+    val extraArgs: List<String> = emptyList(),
+    /** 识别出的 PC 系统类型，只用于界面说明。 */
+    val guestKind: PcGuestKind = PcGuestKind.OTHER,
+    /** Windows 期望本地时间 RTC；Linux 默认 UTC。 */
+    val rtcLocalTime: Boolean = false,
+    /** 非空时界面在启动阶段显示（例如 Windows 的实验性提示）。 */
+    val experimentalNote: String? = null
 ) {
     val isX86: Boolean get() = systemBinary.endsWith("x86_64")
 
@@ -62,6 +68,9 @@ data class QemuConfig(
         add("-device"); add("usb-tablet")
         if (isX86) {
             add("-vga"); add("std")
+            if (rtcLocalTime) {
+                add("-rtc"); add("base=localtime")
+            }
         } else {
             add("-device"); add("virtio-gpu-pci")
         }
@@ -80,10 +89,11 @@ data class QemuConfig(
     fun commandLine(): String = args().joinToString(" ") { if (' ' in it) "\"$it\"" else it }
 
     companion object {
-        private val DISK_EXTENSIONS = setOf("qcow2", "img", "raw", "vmdk", "vhd", "vdi", "qcow")
-
         const val VNC_BASE_PORT = 5900
         const val VNC_MAX_DISPLAY = 99
+
+        const val WINDOWS_EXPERIMENTAL_NOTE =
+            "实验性：纯 TCG 软件模拟，较慢；不内置微软镜像，请自备 Windows ISO"
 
         /** QEMU 的 -vnc host:display 里是 display 号，真实 TCP 端口是 5900 + display。 */
         fun vncDisplayForPort(port: Int): Int {
@@ -119,58 +129,80 @@ data class QemuConfig(
         }
 
         /**
-         * Builds a config for an imported image. Disks that QEMU cannot open
-         * directly are converted to qcow2 with the bundled qemu-img; an ISO with
-         * no disk gets a fresh 16 GiB qcow2 install target.
+         * Builds a config for an imported image. ISO files are inspected
+         * (ISO9660) so Windows installers get the right machine profile; disks
+         * that QEMU cannot open directly are converted to qcow2 with the
+         * bundled qemu-img; an ISO with no disk gets a fresh sparse qcow2
+         * install target.
          */
         fun fromImage(context: Context, image: SystemImage): QemuConfig {
             val dir = File(image.dir)
-            val files = dir.listFiles().orEmpty().sortedBy { it.name }
-            val iso = files.firstOrNull { it.extension.lowercase(Locale.US) == "iso" }
-            val rawDisk = files.firstOrNull {
-                it.extension.lowercase(Locale.US) in DISK_EXTENSIONS
-            } ?: File(dir, image.bootDisk).takeIf {
-                it.isFile && it.extension.lowercase(Locale.US) in DISK_EXTENSIONS
+            val bootFile = File(dir, image.bootDisk).takeIf { it.isFile }
+            val files = (dir.listFiles().orEmpty() + listOfNotNull(bootFile))
+                .filter { it.isFile }
+                .distinctBy { it.absolutePath }
+                .sortedBy { it.name }
+
+            val iso = files.firstOrNull {
+                PcDiskFormat.sniff(it) == "iso" || it.extension.lowercase(Locale.US) == "iso"
+            }
+            val isoInfo = iso?.let { runCatching { IsoInspector.inspect(it) }.getOrNull() }
+            val windows = isoInfo?.guest == PcGuestKind.WINDOWS
+
+            val diskFile = files.firstOrNull { file ->
+                if (file == iso) return@firstOrNull false
+                val sniffed = PcDiskFormat.sniff(file)
+                PcDiskPlanner.isDiskExtension(file.extension) ||
+                    (sniffed != null && sniffed in setOf("qcow2", "raw", "vpc", "vhdx", "vmdk", "vdi"))
+            }
+            val diskFormatHint = diskFile?.let {
+                PcDiskFormat.sniff(it) ?: PcDiskPlanner.formatForExtension(it.extension)
             }
 
             val work = File(context.filesDir, "qemu-vm/${image.id}").apply { mkdirs() }
-            var disk = rawDisk
+            val plan = PcDiskPlanner.plan(diskFormatHint, iso != null, windows)
+            var disk = diskFile
             var format = "raw"
-            if (rawDisk != null) {
-                when (rawDisk.extension.lowercase(Locale.US)) {
-                    "qcow2", "qcow" -> format = "qcow2"
-                    "raw", "img" -> format = "raw"
-                    else -> {
-                        val converted = File(work, "converted.qcow2")
-                        if (!converted.isFile) {
-                            QemuRuntime.run(
-                                context, "qemu-img",
-                                listOf(
-                                    "convert", "-O", "qcow2",
-                                    rawDisk.absolutePath, converted.absolutePath
-                                ),
-                                timeoutSeconds = 900
-                            )
-                        }
-                        disk = converted
-                        format = "qcow2"
-                    }
-                }
-            }
-            if (disk == null && iso != null) {
-                val fresh = File(work, "system.qcow2")
-                if (!fresh.isFile) {
-                    QemuRuntime.run(
-                        context, "qemu-img",
-                        listOf("create", "-f", "qcow2", fresh.absolutePath, "16G")
+            when (plan.action) {
+                PcDiskAction.NO_DISK -> disk = null
+                PcDiskAction.USE_AS_IS -> format = plan.diskFormat
+                PcDiskAction.CONVERT_TO_QCOW2 -> {
+                    val source = diskFile ?: throw QemuRuntimeException(
+                        "无法读取要转换的磁盘镜像：${image.bootDisk}"
                     )
+                    val converted = File(work, "converted.qcow2")
+                    if (!converted.isFile) {
+                        QemuRuntime.run(
+                            context, "qemu-img",
+                            plan.convertArgs(source, converted),
+                            timeoutSeconds = 1800
+                        )
+                    }
+                    disk = converted
+                    format = "qcow2"
                 }
-                disk = fresh
-                format = "qcow2"
+                PcDiskAction.CREATE_FRESH -> {
+                    val fresh = File(work, "system.qcow2")
+                    if (!fresh.isFile) {
+                        QemuRuntime.run(
+                            context, "qemu-img",
+                            plan.createArgs(fresh),
+                            timeoutSeconds = 600
+                        )
+                    }
+                    disk = fresh
+                    format = "qcow2"
+                }
             }
 
-            val arm = image.arch.contains("arm", true) || image.arch.contains("aarch64", true)
-            val memoryMb = deviceMemoryMb(context).let { (it / 3).coerceIn(1024L, 4096L).toInt() }
+            // PC 光盘 / 虚拟磁盘（VHD、VHDX…）一律走 x86_64；只有 Android 风格的
+            // 磁盘镜像才按记录里的架构走 aarch64 virt。
+            val pcLike = iso != null || windows ||
+                (diskFormatHint != null && diskFormatHint in setOf("vpc", "vhdx", "vmdk", "vdi"))
+            val arm = !pcLike &&
+                (image.arch.contains("arm", true) || image.arch.contains("aarch64", true))
+            val minMemory = if (windows) 2048L else 1024L
+            val memoryMb = deviceMemoryMb(context).let { (it / 3).coerceIn(minMemory, 4096L).toInt() }
             val cpus = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
             return QemuConfig(
                 name = image.name,
@@ -185,7 +217,10 @@ data class QemuConfig(
                 iso = iso,
                 dataDir = null, // filled by the caller once the assets are unpacked
                 serialLog = File(work, "serial.log"),
-                bootFromCd = iso != null
+                bootFromCd = iso != null,
+                guestKind = isoInfo?.guest ?: PcGuestKind.OTHER,
+                rtcLocalTime = windows,
+                experimentalNote = if (windows) WINDOWS_EXPERIMENTAL_NOTE else null
             )
         }
 

@@ -82,4 +82,15 @@ class QemuConfigTest {
         assertTrue(!args.contains("-drive"))
         assertTrue(!args.contains("-cdrom"))
     }
+
+    @Test
+    fun windowsUsesLocaltimeRtc() {
+        val args = config().copy(rtcLocalTime = true, guestKind = PcGuestKind.WINDOWS).args()
+        assertEquals("base=localtime", args[args.indexOf("-rtc") + 1])
+    }
+
+    @Test
+    fun linuxDoesNotForceLocaltime() {
+        assertTrue(!config(x86 = false).args().contains("-rtc"))
+    }
 }

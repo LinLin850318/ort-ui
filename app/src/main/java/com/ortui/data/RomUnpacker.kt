@@ -58,7 +58,9 @@ class RomUnpacker(private val context: Context) {
             PackageInspector.isTarLike(packageFile) -> unpackTar(packageFile, workDir, notes, onProgress)
             else -> {
                 onProgress(30, "写入单文件镜像")
-                val out = File(workDir, "disk.img")
+                // 保留原扩展名：.iso/.vhd/.vhdx/.qcow2 决定后面按光盘还是磁盘处理。
+                val ext = packageFile.extension.lowercase(Locale.US)
+                val out = File(workDir, if (ext.isBlank()) "disk.img" else "disk.$ext")
                 packageFile.inputStream().use { input -> out.outputStream().use { input.copyTo(it, 1024 * 1024) } }
             }
         }

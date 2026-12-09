@@ -14,13 +14,13 @@ adb shell mkdir -p /sdcard/Android/data/com.ortui.vm.emulator/files/alpine
 adb push /tmp/alpine/vmlinuz-lts /tmp/alpine/initramfs-lts /sdcard/Android/data/com.ortui.vm.emulator/files/alpine/
 
 adb shell am instrument -w -r \
-  -e class com.ortui.qemu.QemuVersionTest \
+  -e class com.ortui.qemu.QemuVersionTest,com.ortui.qemu.PageSizeTest \
   com.ortui.vm.emulator.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.txt
 if grep -qE 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' instrumentation.txt; then
   echo "instrumentation failed"
   exit 1
 fi
-adb logcat -d -s QemuVersionTest QemuRuntime | tee qemu-logcat.txt
+adb logcat -d -s QemuVersionTest PageSizeTest QemuRuntime | tee qemu-logcat.txt
 grep -q 'QEMU emulator version' qemu-logcat.txt
 
 echo "--- VNC smoke tests (best effort) ---"
@@ -31,6 +31,23 @@ adb logcat -d -s QemuVncSmokeTest QemuLinuxSmokeTest | tee vnc-logcat.txt || tru
 adb pull /sdcard/Android/data/com.ortui.vm.emulator/files/vnc-smoke.png vnc-smoke.png || true
 adb pull /sdcard/Android/data/com.ortui.vm.emulator/files/linux-vnc.png linux-vnc.png || true
 ls -l vnc-smoke.png linux-vnc.png || true
+
+echo "--- PC / Windows pipeline (ISO mount, disk create, VHD convert, VNC) ---"
+python3 scripts/qemu/make-pc-test-iso.py /tmp/pc.iso
+python3 scripts/qemu/make-pc-test-iso.py /tmp/win.iso --windows --label WIN11
+adb shell mkdir -p /sdcard/Android/data/com.ortui.vm.emulator/files/pc
+adb push /tmp/pc.iso /sdcard/Android/data/com.ortui.vm.emulator/files/pc/pc.iso
+adb push /tmp/win.iso /sdcard/Android/data/com.ortui.vm.emulator/files/pc/win.iso
+adb shell am instrument -w -r \
+  -e class com.ortui.qemu.QemuPcPipelineTest \
+  com.ortui.vm.emulator.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation-pc.txt
+if grep -qE 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' instrumentation-pc.txt; then
+  echo "PC pipeline instrumentation failed"
+  exit 1
+fi
+adb logcat -d -s QemuPcPipelineTest | tee pc-logcat.txt || true
+adb pull /sdcard/Android/data/com.ortui.vm.emulator/files/pc-vnc.png pc-vnc.png || true
+ls -l pc-vnc.png || true
 
 echo "--- app startup self check ---"
 adb shell am start -W -n com.ortui.vm.emulator/com.ortui.ui.MainActivity
