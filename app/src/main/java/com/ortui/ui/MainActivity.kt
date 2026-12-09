@@ -119,14 +119,18 @@ class MainActivity : ComponentActivity() {
                                         }
                                     )
                                     AppTab.IOS -> IosPage()
-                                    AppTab.LIBRARY -> LibraryPage(app) { image ->
-                                        if (image.kind != ImageKind.DEMO && QemuLocator.hasAny(this@MainActivity)) {
-                                            QemuVncActivity.open(this@MainActivity, image.id)
-                                        } else {
-                                            app.console.start(image, selectedProfile)
-                                            tabIndex = AppTab.CONSOLE.ordinal
-                                        }
-                                    }
+                                    AppTab.LIBRARY -> LibraryPage(
+                                        app,
+                                        onStart = { image ->
+                                            if (image.kind != ImageKind.DEMO && QemuLocator.hasAny(this@MainActivity)) {
+                                                QemuVncActivity.open(this@MainActivity, image.id)
+                                            } else {
+                                                app.console.start(image, selectedProfile)
+                                                tabIndex = AppTab.CONSOLE.ordinal
+                                            }
+                                        },
+                                        onDetails = { image -> BootActivity.open(this@MainActivity, image.id) }
+                                    )
                                     AppTab.IMPORT -> ImportPage(app) {
                                         tabIndex = AppTab.CONSOLE.ordinal
                                     }

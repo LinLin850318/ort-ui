@@ -8,7 +8,9 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
+import android.os.Build;
 import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.Display;
@@ -46,7 +48,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     /** How wide the robot is, of the panel. */
     private static final float SPLASH_WIDTH = 0.22f;
     /** How long iOS may take to say it is ready, once there (the first boot of a Data volume takes minutes). */
-    private static final long READY_AT_LATEST_MS = 120_000;
+    private static final long READY_AT_LATEST_MS = 20_000;
     /**
      * After iOS's word: frames that stop for QUIET_MS have taken the Apple logo away; ones that
      * keep coming have after MOVING_MS; with none at all it is gone NO_FRAMES_MS after the word.
@@ -103,6 +105,48 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     // ---- drawing ----
+
+    @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        // iOS owns the left edge (its back swipe) and the panel owns the whole screen. Ask
+        // Android not to take that edge first; where the system still takes the bottom home
+        // swipe, HomeSwipeView gives the guest an in-app indicator instead.
+        if (Build.VERSION.SDK_INT >= 29 && getWidth() > 0 && getHeight() > 0) {
+            java.util.List<Rect> rects = new java.util.ArrayList<>();
+            rects.add(new Rect(0, 0, getWidth(), getHeight()));
+            setSystemGestureExclusionRects(rects);
+        }
+    }
+
+    /** A hardware-keyboard key for iOS; caller is SoftKeyboard. */
+    void keyboard(int usage, boolean down) {
+        PanelLink l = link;
+        if (l != null) l.keyboard(usage, down);
+    }
+
+    /**
+     * iOS's home gesture: a synthetic finger from the bottom edge upward, for the in-app
+     * home indicator (Android's own bottom gesture would otherwise take this touch).
+     */
+    void homeSwipe() {
+        final PanelLink l = link;
+        if (l == null || !showsIos()) return;
+        final int f = fingerOf(SYNTHETIC_HOME, true);
+        if (f < 0) return;
+        l.touch(0, f, PanelLink.DOWN, 0.5f, 0.995f);
+        for (int s = 1; s <= 9; ++s) {
+            final int step = s;
+            postDelayed(() -> {
+                if (pointerOfFinger[f] != SYNTHETIC_HOME) return;
+                l.touch(0, f, PanelLink.MOVE, 0.5f, 0.995f - step * 0.065f);
+                if (step == 9) {
+                    l.touch(0, f, PanelLink.UP, 0.5f, 0.42f);
+                    pointerOfFinger[f] = -1;
+                }
+            }, s * 16);
+        }
+    }
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
@@ -390,6 +434,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** A finger slot held by the back swipe, not by a pointer. */
     private static final int SYNTHETIC = -2;
+    private static final int SYNTHETIC_HOME = -3;
     /** Where a committed back's finger leaves the glass, at least: past iOS's halfway. */
     private static final float BACK_COMMIT_X = 0.6f;
     private static final int BACK_END_STEPS = 4;

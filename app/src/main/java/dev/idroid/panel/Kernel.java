@@ -11,6 +11,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * iOS on this device: ikernel (the native library libikernel.so of this package, an
@@ -20,6 +21,7 @@ import java.net.Socket;
  */
 final class Kernel {
     private static final String TAG = "iDroid";
+    private static final AtomicBoolean gpuWatch = new AtomicBoolean();
     private static Process process;  // the first ikernel process (launchd), if this app process started it
 
     enum State { NO_FIRMWARE, RUNNING, FAILED }
@@ -49,7 +51,8 @@ final class Kernel {
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer
-        cmd.addAll(Gpu.start(c, home));  // hardware rendering, where the GPU's host starts
+        java.util.List<String> gpuArgs = Gpu.start(c, home);  // hardware rendering, where the GPU's host starts
+        cmd.addAll(gpuArgs);
         cmd.addAll(lines(new File(home, "ikernel.args")));
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
@@ -60,6 +63,7 @@ final class Kernel {
                     .redirectOutput(new File(home, "ikernel.log"))
                     .start();
             Log.i(TAG, "booted: " + ikernel);
+            if (!gpuArgs.isEmpty()) watchGpu(c, home);
             return State.RUNNING;
         } catch (IOException e) {
             Log.e(TAG, "cannot start ikernel", e);
@@ -83,6 +87,54 @@ final class Kernel {
             Log.w(TAG, "cannot read " + f, e);
         }
         return args;
+    }
+
+    /**
+     * If the GPU host dies on a Vulkan feature it does not have (the attachment feedback loop
+     * of Core Animation's precompiled pipelines, or a device-lost), the guest often aborts
+     * backboardd and never writes home-ready. Wait for that, then boot once more with `no-gpu`
+     * (the CPU path) instead of leaving a black panel. A normal slow first boot has no such
+     * log line and is left alone.
+     */
+    private static void watchGpu(Context c, File home) {
+        if (!gpuWatch.compareAndSet(false, true)) return;
+        new Thread(() -> {
+            try {
+                for (int i = 0; i < 40; ++i) {
+                    Thread.sleep(2000);
+                    if (new File(home, "root/private/var/idroid/home-ready").exists()) return;
+                    if (gpuFatal(home)) break;
+                }
+                if (new File(home, "root/private/var/idroid/home-ready").exists()) return;
+                if (!gpuFatal(home)) return;
+                Log.w(TAG, "GPU path aborted (Vulkan feedback loop/device lost): falling back to CPU");
+                try { new File(home, "no-gpu").createNewFile(); } catch (IOException ignored) { }
+                shutdown();
+                boot(c);
+            } catch (InterruptedException ignored) {
+            } finally {
+                gpuWatch.set(false);
+            }
+        }, "gpu-watch").start();
+    }
+
+    private static boolean gpuFatal(File home) {
+        return logSays(new File(home, "gpu-host.log"), "VK_ERROR")
+                || logSays(new File(home, "gpu-host.log"), "attachment feedback")
+                || logSays(new File(home, "gpu-host.log"), "feedback loop")
+                || logSays(new File(home, "ikernel.log"), "attachment feedback")
+                || logSays(new File(home, "ikernel.log"), "VK_ERROR_DEVICE_LOST")
+                || logSays(new File(home, "ikernel.log"), "backboardd") && logSays(new File(home, "ikernel.log"), "abort");
+    }
+
+    private static boolean logSays(File log, String what) {
+        try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(log, "r")) {
+            byte[] b = new byte[(int) Math.min(r.length(), 256 * 1024)];
+            r.readFully(b);
+            return new String(b, java.nio.charset.StandardCharsets.ISO_8859_1).contains(what);
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     /** Powers the phone off: ends every guest process. */

@@ -3,7 +3,9 @@ package dev.idroid.panel;
 import com.ortui.R;
 
 import android.app.Activity;
+import android.graphics.Color;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -11,6 +13,7 @@ import android.view.WindowManager;
 import android.window.BackEvent;
 import android.window.OnBackAnimationCallback;
 import android.window.OnBackInvokedDispatcher;
+import android.widget.FrameLayout;
 
 /**
  * The iPhone that runs on this device: boots it (Kernel) and shows its screen, on the whole
@@ -22,6 +25,7 @@ public final class MainActivity extends Activity {
     private AudioLink sound;
     private PanelView panel;
     private HomeReady homeReady;
+    private SoftKeyboard keyboard;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -43,7 +47,17 @@ public final class MainActivity extends Activity {
         link = new PanelLink(panel);
         panel.setLink(link);
         homeReady = new HomeReady(this, panel);
-        setContentView(panel);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+        root.addView(panel, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        keyboard = new SoftKeyboard(this, root, panel);
+        HomeSwipeView home = new HomeSwipeView(this, panel);
+        FrameLayout.LayoutParams homeLp = new FrameLayout.LayoutParams(dp(132), dp(30));
+        homeLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        homeLp.bottomMargin = dp(28);
+        root.addView(home, homeLp);
+        setContentView(root);
         if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
@@ -155,8 +169,13 @@ public final class MainActivity extends Activity {
         sound.start();
     }
 
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
     @Override
     protected void onStop() {
+        if (keyboard != null) keyboard.hide();
         sound.stop();
         link.stop();
         homeReady.stop();

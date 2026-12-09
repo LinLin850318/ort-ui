@@ -68,8 +68,9 @@ final class Gpu {
             b.environment().put("HOME", dir.getPath());
             b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
             Process p = b.start();
-            // It listens once it has its device: a moment where there is one.
-            for (int i = 0; i < 150 && p.isAlive(); i++) {
+            // It listens once it has its device: a moment where there is one. Keep the
+            // wait short: a failed host must not add 15 seconds before iOS even starts.
+            for (int i = 0; i < 50 && p.isAlive(); i++) {
                 if (says(log, "listening on")) {
                     Log.i(TAG, "the GPU's host is up");
                     return options(c);
@@ -128,11 +129,19 @@ final class Gpu {
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
                 "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1");
-        // iOS draws as often as this screen refreshes at its fastest.
-        float fastest = 0;
-        Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
-        if (d != null) for (Display.Mode m : d.getSupportedModes()) fastest = Math.max(fastest, m.getRefreshRate());
-        if (Math.round(fastest) > 60) Collections.addAll(o, "--refresh", String.valueOf(Math.round(fastest)));
+        // iPhone14,7 is a 60 Hz panel. Do not overdrive the guest to this phone's 120/144 Hz:
+        // each extra frame is a full Core Animation/Metal pipeline pass and is the main source
+        // of first-boot and scrolling latency on Adreno. A file `gpu.refresh` may override it.
+        int refresh = 60;
+        try {
+            java.io.File override = new java.io.File(Kernel.home(c), "gpu.refresh");
+            if (override.isFile()) {
+                try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(override))) {
+                    refresh = Integer.parseInt(r.readLine().trim());
+                }
+            }
+        } catch (Exception ignored) { }
+        if (refresh > 0) Collections.addAll(o, "--refresh", String.valueOf(Math.min(refresh, 120)));
         return o;
     }
 

@@ -265,7 +265,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         return Operation(type, dataOffset, dataLength, dst)
     }
 
-    private class Proto(private val bytes: ByteArray) {
+    internal class Proto(private val bytes: ByteArray) {
         private var pos = 0
         fun hasMore(): Boolean = pos < bytes.size
 
@@ -299,7 +299,19 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
             when (wire) {
                 0 -> varint()
                 1 -> pos += 8
-                2 -> pos += varint().toInt()
+                2 -> {
+                    val length = varint().toInt()
+                    if (length < 0 || pos + length > bytes.size) throw IOException("protobuf 长度越界")
+                    pos += length
+                }
+                3 -> {  // deprecated start-group: skip until matching end-group, nested groups included
+                    while (hasMore()) {
+                        val innerWire = tag().second
+                        if (innerWire == 4) break
+                        skip(innerWire)
+                    }
+                }
+                4 -> Unit  // end-group: the enclosing skip(3) consumes it
                 5 -> pos += 4
                 else -> throw IOException("不支持的 protobuf wire type $wire")
             }
