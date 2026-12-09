@@ -132,15 +132,20 @@ class BootActivity : ComponentActivity() {
                         Modifier.weight(1f),
                         false,
                         onClick = {
-                            val r = RootBootExtractor.extract(app, File(image.dir))
-                            Toast.makeText(app, r.message, Toast.LENGTH_LONG).show()
-                            notice = r.message
-                            if (r.file != null) {
-                                val result = inspect(app, image)
-                                scanKey++
-                                checked = app.repo.byId(image.id)?.bootable == true
-                                if (result != null) notice = "$result\n${r.message}"
-                            }
+                            notice = "正在通过 Root 读取本机 boot 分区…"
+                            Thread {
+                                val r = RootBootExtractor.extract(app, File(image.dir))
+                                runOnUiThread {
+                                    Toast.makeText(app, r.message, Toast.LENGTH_LONG).show()
+                                    notice = r.message
+                                    if (r.file != null) {
+                                        val result = inspect(app, image)
+                                        scanKey++
+                                        checked = app.repo.byId(image.id)?.bootable == true
+                                        if (result != null) notice = "$result\n${r.message}"
+                                    }
+                                }
+                            }.start()
                         }
                     )
                 }
