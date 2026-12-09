@@ -8,6 +8,10 @@ import com.ortui.model.ImageKind
 import com.ortui.model.PackageType
 import com.ortui.model.RomImportException
 import com.ortui.model.SystemImage
+import com.ortui.qemu.IsoInspector
+import com.ortui.qemu.PcDiskFormat
+import com.ortui.qemu.PcGuestKind
+import com.ortui.qemu.QemuConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -53,9 +57,6 @@ class RomImporter(
             onPackage(pkg, match)
 
             when {
-                pkg.type == PackageType.OZIP -> throw RomImportException(
-                    "OPPO 的 .ozip 是加密安装包，本应用只识别、不解密。请使用 OPPO 官方工具，或导入已解包的 fastboot/卡刷包。"
-                )
                 pkg.type == PackageType.IPSW -> throw RomImportException(
                     "iOS 固件 .ipsw 无法在本应用运行：本应用不做 iOS 虚拟化。可用爱思助手（i4Tools）查看/导出固件，但不能启动。"
                 )
@@ -89,20 +90,21 @@ class RomImporter(
             val files = targetDir.walkTopDown().filter { it.isFile }
                 .map { it.relativeTo(targetDir).path }.toList()
             val totalSize = targetDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            val kind = kindFor(pkg, result)
+            val kind = kindFor(pkg, result, bootFile)
             val matchLine = match?.summary ?: "未匹配到机型"
             val note = buildString {
                 append(pkg.type.label)
                 append(" · 可启动镜像 ").append(result.bootDisk)
                 append("\n").append(matchLine)
                 if (result.notes.isNotEmpty()) append("\n").append(result.notes.joinToString("；"))
+                if (kind == ImageKind.WINDOWS) append("\n").append(QemuConfig.WINDOWS_EXPERIMENTAL_NOTE)
             }
 
             val image = SystemImage(
                 id = id,
                 name = name,
                 kind = kind,
-                arch = archFor(pkg, result),
+                arch = archFor(pkg, bootFile),
                 format = ext.ifBlank { "bin" },
                 sizeBytes = totalSize,
                 sha256 = sha,
@@ -132,7 +134,14 @@ class RomImporter(
         }
     }
 
-    private fun kindFor(pkg: PackageInspector.InspectedPackage, result: RomUnpacker.Result): ImageKind {
+    private fun kindFor(
+        pkg: PackageInspector.InspectedPackage,
+        result: RomUnpacker.Result,
+        bootFile: File
+    ): ImageKind {
+        val iso = runCatching { IsoInspector.inspect(bootFile) }.getOrNull()
+        if (iso?.guest == PcGuestKind.WINDOWS) return ImageKind.WINDOWS
+        if (iso != null) return ImageKind.PC
         val facts = pkg.facts()
         val os = facts["os"].orEmpty()
         return when {
@@ -144,7 +153,16 @@ class RomImporter(
         }
     }
 
-    private fun archFor(pkg: PackageInspector.InspectedPackage, result: RomUnpacker.Result): String {
+    private fun archFor(
+        pkg: PackageInspector.InspectedPackage,
+        bootFile: File
+    ): String {
+        // ISO / VHD / VHDX 等 PC 镜像一律按 x86_64 PC 处理（QEMU 在 arm64 手机上
+        // 用 TCG 模拟 x86_64），否则会被误当成 aarch64 Android 镜像。
+        val pcFormat = PcDiskFormat.sniff(bootFile)
+        if (pcFormat == "iso" || pcFormat == "vpc" || pcFormat == "vhdx" ||
+            pcFormat == "vmdk" || pcFormat == "vdi"
+        ) return "x86_64"
         val hay = (pkg.entries.map { it.name } + pkg.displayName).joinToString(" ").lowercase(Locale.US)
         return when {
             hay.contains("x86_64") || hay.contains("amd64") -> "x86_64"
