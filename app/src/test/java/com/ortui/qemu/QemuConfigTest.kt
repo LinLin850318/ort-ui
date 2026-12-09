@@ -65,6 +65,17 @@ class QemuConfigTest {
     }
 
     @Test
+    fun androidArmUsesVirtioVgaAndGicV3() {
+        val args = config(x86 = false, disk = null, iso = null,
+            kernel = File("/tmp/Image")).copy(
+            machine = "virt,gic-version=3", androidBoot = true, androidGsi = true
+        ).args()
+        assertTrue(args.contains("virt,gic-version=3"))
+        assertTrue(args.contains("virtio-vga"))
+        assertTrue(!args.contains("virtio-gpu-pci,ramfb=on"))
+    }
+
+    @Test
     fun armVirtUsesBundledUefiFirmware() {
         val dir = File.createTempFile("ort-uefi", ".dir").apply {
             delete()

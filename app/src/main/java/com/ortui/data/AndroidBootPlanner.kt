@@ -98,6 +98,14 @@ object AndroidBootPlanner {
             append(" androidboot.boot_devices=")
             append(if (partitions.isNotEmpty()) "vda" else "ram0")
             append(" qemu=1")
+            if (gsi) {
+                // Google GSI 的 system 侧含 Cuttlefish/Emulator 的 ranchu HWC 与
+                // minigbm gralloc；显式指定 DRM display finder，virtio-vga 才能
+                // 被 SurfaceFlinger 找到，而不是停在 QEMU 的占位 surface。
+                append(" androidboot.hardware.gralloc=minigbm")
+                append(" androidboot.hardware.hwcomposer=ranchu")
+                append(" androidboot.hardware.hwcomposer.display_finder_mode=drm")
+            }
             if (boot.is16KPage) append(" androidboot.page_size=16384")
         }.trim()
 

@@ -36,6 +36,7 @@ data class QemuConfig(
     val kernelAppend: String? = null,
     val partitionDrives: List<AndroidBootPlanner.Partition> = emptyList(),
     val androidBoot: Boolean = false,
+    val androidGsi: Boolean = false,
     val guestPageSize: Int = 4096,
     val experimentalNote: String = "",
     val extraArgs: List<String> = emptyList()
@@ -89,6 +90,11 @@ data class QemuConfig(
         add("-device"); add("usb-tablet")
         if (isX86) {
             add("-vga"); add("std")
+        } else if (androidBoot && androidGsi) {
+            // GSI 的 HWC/minigbm 需要一块已经存在的 DRM 显示；virtio-vga
+            // 同时提供 VGA 兼容 surface 和 virtio-gpu，VNC 不会在 guest
+            // 初始化 HWC 之前只显示 QEMU 的 640×480 占位图。
+            add("-device"); add("virtio-vga")
         } else {
             // ramfb 让 UEFI 在加载 virtio-gpu 驱动前就能出画面，避免刚连上
             // VNC 时只看到 "Display output is not active."。
@@ -206,7 +212,7 @@ data class QemuConfig(
                 return QemuConfig(
                     name = image.name,
                     systemBinary = if (arm) "qemu-system-aarch64" else "qemu-system-x86_64",
-                    machine = if (arm) "virt" else "pc",
+                    machine = if (arm) "virt,gic-version=3" else "pc",
                     cpu = "max",
                     memoryMb = memoryMb,
                     cpus = cpus,
@@ -224,6 +230,7 @@ data class QemuConfig(
                     kernelAppend = bootPlan.append,
                     partitionDrives = bootPlan.partitions,
                     androidBoot = true,
+                    androidGsi = bootPlan.gsi,
                     guestPageSize = bootPlan.boot.pageSize,
                     experimentalNote = AndroidBootPlanner.summary(bootPlan) +
                         "；fstab: " + bootPlan.fstab.name
