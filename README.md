@@ -68,7 +68,7 @@ Android 上的系统镜像虚拟机前端：导入、识别、解包、管理各
 - VNC：原生 RFB 支持 RichCursor(-239)/XCursor(-240)，Compose 叠加光标；30 秒无像素或全黑自动降级到自研 WebView RFB，再降级 noVNC，并显示原因。
 - **OpenHarmony**：支持开源鸿蒙标准系统镜像（`.img` / `.bin`），如 RK3568 / DAYU200 开发板镜像；这是 OpenHarmony，不是华为手机上的鸿蒙系统。
 - OPPO `.ozip`：公开 key 覆盖有限，新版/未知 key 明确失败；`super.img` 内置解析，不依赖 `lpunpack`。
-- 16 KB page size：识别 boot 头页大小并传递 `androidboot.page_size=16384`；APK 内 native 库按 16 KB 不压缩对齐打包。
+- 16 KB page size：识别 boot 头页大小并传递 `androidboot.page_size=16384`；QEMU 可执行文件仍按 `lib*.so` 解压到 nativeLibraryDir 以保证可执行，16 KB 兼容由 ELF 段对齐与 guest 内核决定。
 - 虚拟机内是完整系统镜像，不是直接安装手机 APK。
 
 ## 构建

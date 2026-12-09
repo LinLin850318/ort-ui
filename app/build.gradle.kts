@@ -30,8 +30,8 @@ android {
         applicationId = "com.ortui.vm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.3.0"
+        versionCode = 6
+        versionName = "1.3.1"
         vectorDrawables.useSupportLibrary = true
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -102,9 +102,11 @@ android {
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
             )
         }
-        // 16 KB page-size 设备要求 native 库在 APK 内不压缩、按 16 KB 对齐；
-        // useLegacyPackaging=true 会压缩 so，无法满足。
-        jniLibs.useLegacyPackaging = false
+        // QEMU 是 lib*.so 形式的可执行文件，必须让系统在安装时解压到
+        // nativeLibraryDir 才能 exec；useLegacyPackaging=false 会改为直接从
+        // APK 加载，nativeLibraryDir 为空，自检就会报“未打包到 APK”。
+        // 16 KB 支持由 guest boot 头与 ELF 段对齐保证，而不是靠 APK 内不压缩。
+        jniLibs.useLegacyPackaging = true
         // QEMU executables are prebuilt and already stripped; never let AGP
         // rewrite them (they are only renamed, never modified).
         jniLibs.keepDebugSymbols += "**/libqemu-*.so"
