@@ -300,14 +300,23 @@ jobs:
           grep -q '^16384' page16k-size.txt
           adb install -r app/build/outputs/apk/emulator/app-emulator.apk
           adb install -r app/build/outputs/apk/androidTest/emulator/app-emulator-androidTest.apk
+          adb logcat -c
+          adb shell am start -W -n com.ortui.vm.emulator/com.ortui.ui.MainActivity | tee app-start-16kb.txt || true
+          sleep 20
+          adb logcat -d > app-start-logcat.txt || true
           adb shell am instrument -w -r \
             -e class com.ortui.qemu.PageSizeTest,com.ortui.qemu.QemuVersionTest \
             com.ortui.vm.emulator.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation-16kb.txt
-          if grep -qE 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' instrumentation-16kb.txt; then
+          adb logcat -d > page16k-logcat.txt || true
+          adb shell dumpsys activity processes > page16k-processes.txt || true
+          if ! grep -q 'OK (' instrumentation-16kb.txt; then
+            echo "16 KB instrumentation did not run to completion"
+            exit 1
+          fi
+          if grep -qE 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed|failed to attach' instrumentation-16kb.txt; then
             echo "16 KB instrumentation failed"
             exit 1
           fi
-          adb logcat -d -s PageSizeTest QemuVersionTest QemuRuntime | tee page16k-logcat.txt
 
       - name: Upload 16 KB evidence
         if: always()
@@ -319,4 +328,7 @@ jobs:
             page16k-size.txt
             instrumentation-16kb.txt
             page16k-logcat.txt
+            app-start-16kb.txt
+            app-start-logcat.txt
+            page16k-processes.txt
           if-no-files-found: warn
