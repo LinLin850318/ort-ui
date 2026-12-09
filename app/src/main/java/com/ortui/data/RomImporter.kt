@@ -71,7 +71,7 @@ class RomImporter(
                     "OPPO 的 .ozip 仍无法解密；请使用 OPPO 官方工具，或导入已解包的 fastboot/卡刷包。"
                 )
                 pkg.type == PackageType.IPSW -> throw RomImportException(
-                    "iOS 固件 .ipsw 不在 QEMU 中运行：请到 iOS 页使用内置 iDroid；iDroid 从 Apple 服务器下载其所需固件，导入的 .ipsw 只做识别。"
+                    "Apple 固件 .ipsw 不在 QEMU 中运行：iOS 26+ 请到 Apple 页使用内置 iDroid；iPadOS/macOS 目前只做版本与设备识别，缺少设备树或运行时会被明确拒绝。"
                 )
             }
             val match = inspector.match(pkg, profiles)

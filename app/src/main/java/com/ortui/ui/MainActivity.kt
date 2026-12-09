@@ -3,9 +3,19 @@ package com.ortui.ui
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -13,9 +23,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.itos.coui.layout.Scaffold
-import com.itos.coui.text.CouiTextKind
-import com.itos.coui.text.Text
 import com.itos.coui.topappbar.TopAppBar
 import com.ortui.OrtApp
 import com.ortui.data.DemoFactory
@@ -36,49 +49,91 @@ class MainActivity : ComponentActivity() {
                 val tab = AppTab.entries[tabIndex.coerceIn(0, AppTab.entries.lastIndex)]
                 val selectedProfile = config.profiles.firstOrNull { it.id == selectedProfileId }
 
-                Scaffold(
-                    topBar = {
-                        TopAppBar(title = {
-                            Text(text = tab.label, kind = CouiTextKind.TopBar)
-                        })
-                    },
-                    bottomBar = {
-                        TabBar(tab) { chosen -> tabIndex = chosen.ordinal }
-                    }
-                ) { padding ->
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .padding(padding)
-                    ) {
-                        when (tab) {
-                            AppTab.DEVICE -> DevicePage(
-                                caps = app.caps,
-                                config = config,
-                                selected = selectedProfile,
-                                onSelect = { selectedProfileId = it.id },
-                                onStart = { profile ->
-                                    app.console.start(
-                                        DemoFactory.ensureDemo(app.repo, app.caps.primaryAbi),
-                                        profile
+                Box(Modifier.fillMaxSize().background(Ink)) {
+                    OrtBackdrop()
+                    Scaffold(
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        topBar = {
+                            TopAppBar(
+                                title = {
+                                    Column {
+                                        BasicText(
+                                            text = tab.label,
+                                            style = TextStyle(
+                                                color = TextMain,
+                                                fontSize = 24.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                letterSpacing = (-0.4).sp
+                                            )
+                                        )
+                                        BasicText(
+                                            text = tab.subtitle,
+                                            style = TextStyle(
+                                                color = TextMuted,
+                                                fontSize = 10.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                letterSpacing = 0.8.sp
+                                            )
+                                        )
+                                    }
+                                },
+                                actions = {
+                                    StatusChip(
+                                        text = "ONLINE",
+                                        active = true
                                     )
-                                    tabIndex = AppTab.CONSOLE.ordinal
                                 }
                             )
-                            AppTab.IOS -> IosPage()
-                            AppTab.LIBRARY -> LibraryPage(app) { image ->
-                                if (image.kind != ImageKind.DEMO && QemuLocator.hasAny(this@MainActivity)) {
-                                    QemuVncActivity.open(this@MainActivity, image.id)
-                                } else {
-                                    app.console.start(image, selectedProfile)
-                                    tabIndex = AppTab.CONSOLE.ordinal
+                        },
+                        bottomBar = {
+                            FusionDock(tab) { chosen -> tabIndex = chosen.ordinal }
+                        }
+                    ) { padding ->
+                        AnimatedContent(
+                            targetState = tab,
+                            transitionSpec = {
+                                (fadeIn(tween(260)) + slideInHorizontally(
+                                    animationSpec = tween(320),
+                                    initialOffsetX = { it / 10 }
+                                )).togetherWith(fadeOut(tween(160)))
+                            },
+                            label = "page"
+                        ) { current ->
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .padding(padding)
+                            ) {
+                                when (current) {
+                                    AppTab.DEVICE -> DevicePage(
+                                        caps = app.caps,
+                                        config = config,
+                                        selected = selectedProfile,
+                                        onSelect = { selectedProfileId = it.id },
+                                        onStart = { profile ->
+                                            app.console.start(
+                                                DemoFactory.ensureDemo(app.repo, app.caps.primaryAbi),
+                                                profile
+                                            )
+                                            tabIndex = AppTab.CONSOLE.ordinal
+                                        }
+                                    )
+                                    AppTab.IOS -> IosPage()
+                                    AppTab.LIBRARY -> LibraryPage(app) { image ->
+                                        if (image.kind != ImageKind.DEMO && QemuLocator.hasAny(this@MainActivity)) {
+                                            QemuVncActivity.open(this@MainActivity, image.id)
+                                        } else {
+                                            app.console.start(image, selectedProfile)
+                                            tabIndex = AppTab.CONSOLE.ordinal
+                                        }
+                                    }
+                                    AppTab.IMPORT -> ImportPage(app) {
+                                        tabIndex = AppTab.CONSOLE.ordinal
+                                    }
+                                    AppTab.SUPPORT -> SupportPage(config)
+                                    AppTab.CONSOLE -> ConsolePage(app)
                                 }
                             }
-                            AppTab.IMPORT -> ImportPage(app) {
-                                tabIndex = AppTab.CONSOLE.ordinal
-                            }
-                            AppTab.SUPPORT -> SupportPage(config)
-                            AppTab.CONSOLE -> ConsolePage(app)
                         }
                     }
                 }

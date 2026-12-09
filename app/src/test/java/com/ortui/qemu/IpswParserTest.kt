@@ -23,6 +23,34 @@ class IpswParserTest {
     """.trimIndent()
 
     @Test
+    fun classifiesIpadAndMacFirmware() {
+        fun make(types: String, name: String): File {
+            val file = File.createTempFile("platform", ".ipsw")
+            ZipOutputStream(file.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("BuildManifest.plist"))
+                zip.write("""
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <plist version="1.0"><dict>
+                    <key>ProductVersion</key><string>26.0</string>
+                    <key>SupportedProductTypes</key><array>$types</array>
+                    </dict></plist>
+                """.trimIndent().toByteArray())
+                zip.closeEntry()
+            }
+            return file
+        }
+        val ipad = make("<string>iPad14,3</string>", "ipad")
+        val mac = make("<string>Mac14,2</string>", "mac")
+        try {
+            assertEquals(com.ortui.model.ApplePlatform.IPADOS, IpswParser.parse(ipad).platform)
+            assertEquals(com.ortui.model.ApplePlatform.MACOS, IpswParser.parse(mac).platform)
+        } finally {
+            ipad.delete()
+            mac.delete()
+        }
+    }
+
+    @Test
     fun parsesSyntheticIpsw() {
         val file = File.createTempFile("synthetic", ".ipsw")
         try {

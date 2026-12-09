@@ -1,191 +1,146 @@
 package com.ortui.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.itos.coui.layout.Divider
-import com.itos.coui.layout.Group
-import com.itos.coui.layout.Item
-import com.itos.coui.text.CouiTextKind
-import com.itos.coui.text.Text
-import com.itos.coui.theme.CouiTheme
+import androidx.compose.ui.unit.sp
 import com.ortui.data.ConfigRepository
+import com.ortui.model.PlatformSupport
+import com.ortui.model.SupportState
 
 @Composable
 fun SupportPage(config: ConfigRepository.State) {
-    val colors = CouiTheme.colorScheme
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(bottom = 18.dp)
     ) {
-        Group(title = "支持的镜像与运行方式") {
-            Item(
-                summary = {
-                    Text(
-                        text = "支持完整可引导磁盘、ISO，以及 boot.img + system/vendor 分区（实验性 kernel/ramdisk 直启）。GSI 需要匹配的内核；分区启动失败会明确给出原因，不再只显示黑屏。",
-                        kind = CouiTextKind.ItemSummary
+        SectionLabel("Apple", "iOS 26 START")
+        GlassPanel(Modifier.fillMaxWidth(), accent = Jade) {
+            Column {
+                PlatformSupport.appleTargets.forEachIndexed { index, target ->
+                    if (index > 0) SupportDivider()
+                    SupportRow(
+                        badge = target.platform.short,
+                        title = "${target.title} · ${target.minVersion}+",
+                        meta = target.engine,
+                        state = target.state
                     )
                 }
-            ) {
-                Text(text = "Android（AOSP / LineageOS / GSI，目标 API 37）", kind = CouiTextKind.ItemTitle)
-            }
-            Divider()
-            Item(
-                summary = {
-                    Text(
-                        text = "通用 GSI：只含 system 分区的 GSI 会与导入的 boot.img 配对；必须使用能识别 virtio-blk、支持对应 page size 的 GKI 内核，否则会明确报内核/分区不匹配。",
-                        kind = CouiTextKind.ItemSummary
-                    )
-                }
-            ) {
-                Text(text = "通用 GSI（实验性）", kind = CouiTextKind.ItemTitle)
-            }
-            Divider()
-            Item(
-                summary = {
-                    Text(
-                        text = "QEMU 直接加载内核与根文件系统，适合作为辅助系统或工具环境。",
-                        kind = CouiTextKind.ItemSummary
-                    )
-                }
-            ) {
-                Text(text = "Linux（vmlinuz + initrd + rootfs）", kind = CouiTextKind.ItemTitle)
-            }
-            Divider()
-            Item(
-                summary = {
-                    Text(
-                        text = "Windows / Linux PC 桌面：x86_64 ISO 或安装好的 qcow2/vhd 可作为 PC 启动；Windows 安装需要你自备原版 ISO，应用不分发 Windows。",
-                        kind = CouiTextKind.ItemSummary
-                    )
-                }
-            ) {
-                Text(text = "Windows / Linux PC 系统（实验性）", kind = CouiTextKind.ItemTitle)
-            }
-            Divider()
-            Item(
-                summary = {
-                    Text(
-                        text = "厂商全量包（HyperOS / ColorOS / realme UI / One UI 等）：解包出 boot.img 与 system/vendor 后可实验性启动；私有 bootloader、vbmeta、HAL 与 GKI 不匹配时会明确报错。",
-                        kind = CouiTextKind.ItemSummary
-                    )
-                }
-            ) {
-                Text(text = "厂商定制 ROM（HyperOS / ColorOS / realme UI 等）", kind = CouiTextKind.ItemTitle)
-            }
-            Divider()
-            Item(
-                summary = {
-                    Text(
-                        text = "支持 OpenHarmony 标准系统镜像（.img/.bin），如 RK3568 / DAYU200 等开发板镜像；这是开源鸿蒙 OpenHarmony，不是华为手机上的鸿蒙系统。",
-                        kind = CouiTextKind.ItemSummary
-                    )
-                }
-            ) {
-                Text(text = "开源鸿蒙 OpenHarmony", kind = CouiTextKind.ItemTitle)
             }
         }
 
-        Group(title = "iOS：内置 iDroid") {
-            Item(
-                summary = {
-                    Text(
-                        text = "iOS 由内置 iDroid 直接运行 iOS 用户空间（非 QEMU）。.ipsw 仍只做识别；请到 iOS 页进入 iDroid 向导下载 Apple 固件。",
-                        kind = CouiTextKind.ItemSummary
-                    )
-                }
-            ) {
-                Text(text = "iOS 镜像", kind = CouiTextKind.ItemTitle)
-            }
-            Divider()
-            Item(
-                summary = {
-                    Text(
-                        text = "1. 在电脑上安装爱思助手（i4Tools）；\n2. 连接 iPhone，进入「刷机越狱」查看可下载的 .ipsw 固件；\n3. 需要保留固件时用「下载」或从 iTunes/Finder 的固件缓存导出；\n4. 把 .ipsw 传到手机后可在导入页识别版本；真正运行请到 iOS 页打开 iDroid，由它下载所需固件。",
-                        kind = CouiTextKind.ItemSummary
-                    )
-                }
-            ) {
-                Text(text = "用爱思助手获取 / 导出固件", kind = CouiTextKind.ItemTitle)
+        SectionLabel("Android", "API 37")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                SupportRow("AOSP", "Android 12–17 / LineageOS", "QEMU virtio · 分区直启", SupportState.READY)
+                SupportDivider()
+                SupportRow("GSI", "ARM64 + GMS · Android 17", "GKI 内核 · vendor / HWC 必需", SupportState.EXPERIMENTAL)
+                SupportDivider()
+                SupportRow("UML", "Andarium / 原生用户空间", "UML 内核 · 无 CPU 全系统模拟", SupportState.CATALOG)
+                SupportDivider()
+                SupportRow("ROM", "HyperOS / ColorOS / One UI", "boot + system / vendor 解包", SupportState.EXPERIMENTAL)
             }
         }
 
-        Group(title = "Magisk 与 LSPosed") {
-            Item(
-                summary = {
-                    Text(
-                        text = "建议使用已预置 Magisk（root）与 LSPosed（LSP）的原生安卓镜像，或在可写系统中自行刷入；模拟启动日志会展示挂载阶段，但不会真的获得 root。",
-                        kind = CouiTextKind.ItemSummary
-                    )
-                }
-            ) {
-                Text(text = "虚拟机内的 root / 模块", kind = CouiTextKind.ItemTitle)
+        SectionLabel("Desktop")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                SupportRow("Linux", "vmlinuz + initrd + rootfs", "QEMU · virtio", SupportState.READY)
+                SupportDivider()
+                SupportRow("PC", "Windows / Linux ISO", "x86_64 · qcow2 / vhd", SupportState.EXPERIMENTAL)
+                SupportDivider()
+                SupportRow("Harmony", "OpenHarmony 标准镜像", "开发板 .img / .bin", SupportState.CATALOG)
             }
         }
 
-        Group(title = "已知限制") {
-            Item(
-                summary = {
-                    Text(
-                        text = "OPPO .ozip 使用公开 AES key 表尝试解密；未知机型/新版会明确报 key 不匹配。super.img 由内置 Kotlin LP 解析器直接导出 raw 分区，不再依赖 lpunpack。qcow2/vhd 在设备存在 qemu-img 时转换。",
-                        kind = CouiTextKind.ItemSummary
-                    )
-                }
-            ) {
-                Text(text = "无法自动转换的格式", kind = CouiTextKind.ItemTitle)
-            }
-            Divider()
-            Item(
-                summary = {
-                    Text(
-                        text = "当前 ${config.profiles.size} 条机型配置，来源 ${config.source.label}（${config.updatedLabel}）。可在导入页立即刷新或导入自己的 txt。",
-                        kind = CouiTextKind.ItemSummary
-                    )
-                }
-            ) {
-                Text(text = "机型配置", kind = CouiTextKind.ItemTitle)
+        SectionLabel("引擎")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                MetaRow("QEMU", "ARM64 / x86_64", Jade)
+                MetaRow("iDroid", "arm64 原生用户空间", Jade)
+                MetaRow("UML", "需 Kernarium 运行时", TextMuted)
+                MetaRow("机型配置", "${config.profiles.size} 条 · ${config.source.label}", TextMuted)
             }
         }
 
-        Group(title = "实验性能力与边界") {
-            Item(
-                summary = {
-                    Text(
-                        text = "以下能力标为实验性：Android 分区直启、厂商全量包、GSI、Windows/Linux PC、WebView JS RFB 与 noVNC 兜底。原因会显示在 VNC 顶部；失败会自动从原生 RFB 降级到自研 JS RFB，再到 noVNC。",
-                        kind = CouiTextKind.ItemSummary
-                    )
-                }
-            ) {
-                Text(text = "显示与启动降级链", kind = CouiTextKind.ItemTitle)
-            }
-            Divider()
-            Item(
-                summary = {
-                    Text(
-                        text = "16 KB page size：boot 头/内核以 16K 页构建时会标注并追加 androidboot.page_size=16384；guest 内核本身必须支持 16K 页，否则仍会失败。",
-                        kind = CouiTextKind.ItemSummary
-                    )
-                }
-            ) {
-                Text(text = "16 KB page size", kind = CouiTextKind.ItemTitle)
-            }
-        }
-
-        Group(title = "宿主要求") {
-            Item(trailing = { Text(text = "Android 12+", kind = CouiTextKind.ItemValue, color = colors.accent) }) {
-                Text(text = "最低系统", kind = CouiTextKind.ItemTitle)
-            }
-            Divider()
-            Item(summary = { Text(text = "arm64-v8a 优先，x86_64 设备可运行 x86 镜像", kind = CouiTextKind.ItemSummary) }) {
-                Text(text = "架构", kind = CouiTextKind.ItemTitle)
-            }
-        }
+        Spacer(Modifier.height(10.dp))
+        BasicText(
+            "UML 与 macOS 仅在清单层开放；没有对应运行时或设备树时，启动会被明确拒绝。",
+            style = TextStyle(
+                color = TextMuted.copy(alpha = 0.72f),
+                fontSize = 10.sp,
+                lineHeight = 15.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        )
     }
+}
+
+@Composable
+private fun SupportRow(badge: String, title: String, meta: String, state: SupportState) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(Jade.copy(alpha = 0.08f))
+                .padding(horizontal = 7.dp, vertical = 5.dp)
+        ) {
+            BasicText(
+                badge,
+                style = TextStyle(color = Jade, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+            )
+        }
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f)) {
+            BasicText(
+                title,
+                style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            )
+            BasicText(
+                meta,
+                style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+            )
+        }
+        StatusChip(
+            state.label,
+            active = state == SupportState.READY,
+            warn = state == SupportState.EXPERIMENTAL
+        )
+    }
+}
+
+@Composable
+private fun SupportDivider() {
+    Spacer(
+        Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(Color.White.copy(alpha = 0.05f))
+    )
 }

@@ -1,5 +1,6 @@
 package com.ortui.qemu
 
+import com.ortui.model.ApplePlatform
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -18,12 +19,13 @@ data class IpswInfo(
     val signatureStatus: String,
     val kernelCache: List<String>,
     val components: List<String>,
-    val notes: List<String>
+    val notes: List<String>,
+    val platform: ApplePlatform = ApplePlatform.IOS
 )
 
 object IpswParser {
 
-    private val DEVICE_PATTERN = Regex("(iPhone|iPad|iPod)\\d+,\\d+")
+    private val DEVICE_PATTERN = Regex("(iPhone|iPad|iPod|Mac)\\d+,\\d+")
 
     fun parse(file: File): IpswInfo {
         val notes = mutableListOf<String>()
@@ -43,6 +45,12 @@ object IpswParser {
             val devices = ((manifest?.get("SupportedProductTypes") as? List<*>)
                 ?.filterIsInstance<String>().orEmpty() + deviceIds(manifest))
                 .distinct()
+            val platform = when {
+                devices.any { it.startsWith("iPad") } -> ApplePlatform.IPADOS
+                devices.any { it.startsWith("Mac") } ||
+                    names.any { it.contains("UniversalMac", true) } -> ApplePlatform.MACOS
+                else -> ApplePlatform.IOS
+            }
 
             val kernelCache = names.filter {
                 it.startsWith("kernelcache") || it.contains("kernelcache")
@@ -61,6 +69,9 @@ object IpswParser {
             }
 
             if (productVersion == null) notes += "未找到版本信息（BuildManifest 缺失或格式未知）"
+            if (platform != ApplePlatform.IOS) {
+                notes += "${platform.label} 固件：仅识别，当前内置 iDroid 设备树为 iPhone14,7"
+            }
             if (shsh.isNotEmpty()) {
                 notes += "包含 ${shsh.size} 个 SHSH 条目：可能带有可恢复的签名"
             }
@@ -79,7 +90,8 @@ object IpswParser {
                 },
                 kernelCache = kernelCache,
                 components = interesting.distinct().take(80),
-                notes = notes
+                notes = notes,
+                platform = platform
             )
         }
     }
