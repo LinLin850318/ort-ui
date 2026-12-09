@@ -189,6 +189,7 @@ jobs:
             qemu-logcat.txt
             vnc-logcat.txt
             webview-logcat.txt
+            webview-crash.txt
             qemu-selfcheck-logcat.txt
             qemu-selfcheck-home.png
             vnc-smoke.png

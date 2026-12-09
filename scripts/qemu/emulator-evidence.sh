@@ -36,11 +36,12 @@ echo "--- WebView display paths (must render a non-black frame) ---"
 adb shell am instrument -w -r \
   -e class com.ortui.qemu.VncWebViewSmokeTest \
   com.ortui.vm.emulator.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation-webview.txt
+adb logcat -d -s VncWebViewSmokeTest | tee webview-logcat.txt || true
+adb logcat -d -b crash | tee webview-crash.txt || true
 if grep -qE 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' instrumentation-webview.txt; then
   echo "WebView display path verification failed"
   exit 1
 fi
-adb logcat -d -s VncWebViewSmokeTest | tee webview-logcat.txt || true
 adb pull /sdcard/Android/data/com.ortui.vm.emulator/files/webvnc-canvas.png webvnc-canvas.png || true
 adb pull /sdcard/Android/data/com.ortui.vm.emulator/files/novnc-canvas.png novnc-canvas.png || true
 ls -l webvnc-canvas.png novnc-canvas.png || true

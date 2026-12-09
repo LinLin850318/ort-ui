@@ -105,6 +105,9 @@ Android 10 起 `targetSdk >= 29` 的应用只能从 native library 目录执行�
 1. **原生 RFB**（`RfbClient` + `VncScreen`，默认）：
    RFB 3.8 握手、None 认证、固定 32bpp 像素格式、raw + CopyRect 编码、
    DesktopSize（223 与 ExtendedDesktopSize -223）、自动重连；
+   CursorShape（-239，像素 + mask）与 XCursor（-240，前景/背景色 + 位图 +
+   透明 mask）在 Compose Canvas 上叠加渲染为本地光标，位置跟随 PointerEvent，
+   零尺寸光标表示隐藏；
    Compose Canvas 渲染；拖动=左键、长按=右键、双指滚动=滚轮、
    `BasicTextField` 软键盘、全屏、断开。
 2. **自研 WebView JS RFB**（`assets/qemu/webvnc/`，自己实现，不抄 noVNC）：
@@ -113,9 +116,12 @@ Android 10 起 `targetSdk >= 29` 的应用只能从 native library 目录执行�
 3. **noVNC**（`third_party/novnc`，MPL-2.0，未修改）：同样经桥接，作为兜底。
 
 协议解析有 JVM 单元测试：`RfbProtocolTest`（合成帧：raw、CopyRect、
-DesktopSize、ExtendedDesktopSize、Bell、CutText、客户端消息）与
-`PlistTest`（XML 与二进制 plist）。`QemuVncSmokeTest` 在模拟器里真实启动
-QEMU（SeaBIOS + 手写引导扇区），由原生 RFB 客户端接收画面并保存 PNG。
+DesktopSize、ExtendedDesktopSize、CursorShape、XCursor、Bell、CutText、
+客户端消息）与 `PlistTest`（XML 与二进制 plist）。降级顺序与界面原因由
+`VncDisplayFallbackTest` 覆盖（原生 → 自研 WebView → noVNC，noVNC 是终点）。
+`QemuVncSmokeTest` 在模拟器里真实启动 QEMU（SeaBIOS + 手写引导扇区），
+由原生 RFB 客户端接收画面并保存 PNG；`VncWebViewSmokeTest` 对两条 WebView
+路径各启动一台 QEMU，断言 canvas 上确实有非黑像素并保存 PNG。
 
 ## 5. iOS 访客
 
