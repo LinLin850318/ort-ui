@@ -2,6 +2,8 @@ package com.ortui.qemu
 
 import android.util.Base64
 import android.util.Log
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -52,11 +54,17 @@ class VncWebViewSmokeTest {
                     "&autoconnect=true&resize=scale&reconnect=true"
             }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val pageError = AtomicReference<String?>(null)
                 lateinit var web: WebView
                 scenario.onActivity { activity ->
-                    web = WebView(activity).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
+                    web = createVncWebView(activity, Any()) { error ->
+                        pageError.set(error)
+                    }
+                    web.webChromeClient = object : WebChromeClient() {
+                        override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                            Log.i(TAG, "console: ${message.message()}")
+                            return true
+                        }
                     }
                     activity.setContentView(web)
                     web.loadUrl(url)
@@ -64,13 +72,16 @@ class VncWebViewSmokeTest {
 
                 val deadline = System.currentTimeMillis() + TIMEOUT_MS
                 var bright = 0
-                while (bright <= 0 && System.currentTimeMillis() < deadline) {
+                while (bright <= 0 && pageError.get() == null &&
+                    System.currentTimeMillis() < deadline
+                ) {
                     Thread.sleep(1000)
                     bright = evaluate(scenario, web, brightPixelsScript(canvasSelector))
                         ?.toIntOrNull() ?: 0
                 }
                 assertTrue(
-                    "$name: $canvasSelector stayed empty or black for ${TIMEOUT_MS / 1000}s",
+                    "$name: $canvasSelector stayed empty or black for ${TIMEOUT_MS / 1000}s" +
+                        (pageError.get()?.let { ", page error: $it" } ?: ""),
                     bright > 0
                 )
 
