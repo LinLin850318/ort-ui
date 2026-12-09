@@ -86,16 +86,24 @@ Android 10 起 `targetSdk >= 29` 的应用只能从 native library 目录执行�
 
 ### PC 系统
 
-- 导入：`.iso/.img/.qcow2/.vhd`、`.raw/.vmdk`（v1.1 的解包流程负责识别；
-  `.vhd` 由 `QemuConfig` 用 `qemu-img` 转换，导入器本身对未知扩展名走通用磁盘路径）。
-- 建 VM：磁盘直接使用；`vmdk/vhd/vdi/qcow` 用随包 `qemu-img convert -O qcow2`
-  转换；只有 ISO 时用 `qemu-img create` 建 16 GiB qcow2 安装盘。
-- 启动：有 ISO 时 `-boot d`，否则从磁盘启动；`-cdrom` 挂载 ISO；
-  目录里有 `vmlinuz`/`bzImage` + initramfs 时用 `-kernel/-initrd/-append` 直接引导。
+- 导入：`.iso/.img/.qcow2/.vhd/.vhdx/.vmdk/.vdi/.raw`；单文件镜像保留原扩展名
+  （`unpacked/disk.<ext>`），压缩包内的 `.iso/.vhd/.vhdx` 也按镜像条目解出。
+- 建 VM：磁盘直接使用；`vhd/vhdx/vmdk/vdi/qcow` 用随包 `qemu-img convert -O qcow2`
+  转换；只有 ISO 时用 `qemu-img create -f qcow2` 建稀疏安装盘（Windows 32 GiB，
+  其它 16 GiB）。
+- ISO 识别：`IsoInspector` 解析 ISO9660 主卷描述符（卷标）与根目录 / `SOURCES`
+  目录特征（`SETUP.EXE`、`BOOTMGR`、`INSTALL.WIM/ESD/SWM`、`I386`、El Torito）。
+- 启动：x86_64 QEMU，机器 `pc`，CPU `max`，IDE 磁盘，`-cdrom` 挂 ISO，有 ISO 时
+  `-boot d`，`e1000` 网卡，`qemu-xhci` + `usb-tablet`，`-vga std`；Windows 额外
+  `-rtc base=localtime`。目录里有 `vmlinuz`/`bzImage` + initramfs 时用
+  `-kernel/-initrd/-append` 直接引导。
 - 入口：系统库/导入页在有 QEMU 时直接打开 `QemuVncActivity`（否则回退文本控制台）；
   设备页的引擎卡片显示自检结果（如 `QEMU 11.1.4 · 已就绪`）。
-- Windows：不内置任何微软镜像，用户自备 ISO；纯 TCG 很慢，标注为实验性。
+- Windows：不内置任何微软镜像，用户自备 ISO；界面标注
+  **实验性：纯 TCG 软件模拟，较慢**。真实 Windows 桌面安装未验证。
 - 启动后在 `QemuVncActivity` 中自动连接本地 VNC 端口并显示画面。
+
+详见 `docs/windows-pc.md`。
 
 ## 4. 显示（三条路径，自动降级）
 
