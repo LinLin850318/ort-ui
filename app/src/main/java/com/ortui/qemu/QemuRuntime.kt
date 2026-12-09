@@ -84,7 +84,10 @@ object QemuRuntime {
             executableNames().forEach { name -> binary(context, name)?.let { add(it) } }
             libraries?.listFiles()?.filter { it.isFile }?.forEach { add(it) }
         }
-        val bad = files.filterNot { ElfAlignmentChecker.check(it).compatibleWith(page) }
+        val bad = files.filter { file ->
+            val check = ElfAlignmentChecker.check(file)
+            check.isElf && !check.compatibleWith(page)
+        }
         if (bad.isNotEmpty()) {
             val names = bad.take(3).joinToString("、") { it.name } +
                 if (bad.size > 3) " 等 ${bad.size} 个 ELF" else ""

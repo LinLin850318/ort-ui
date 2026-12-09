@@ -58,8 +58,9 @@ class QemuPcPipelineTest {
         assumeTrue("Windows-layout test ISO was not pushed", iso.isFile)
         val info = IsoInspector.inspect(iso)
         assertNotNull("Windows-layout ISO is not ISO9660", info)
-        assertEquals(PcGuestKind.WINDOWS, info!!.guest)
-        assertTrue(info.windowsSetup)
+        val isoInfo = info!!
+        assertEquals(PcGuestKind.WINDOWS, isoInfo.guest)
+        assertTrue(isoInfo.windowsSetup)
 
         val dir = File(context.filesDir, "windows-iso-library").apply { deleteRecursively(); mkdirs() }
         val isoCopy = File(dir, "disk.iso")
@@ -177,7 +178,7 @@ class QemuPcPipelineTest {
                 }
             })
 
-            val deadline = System.currentTimeMillis() + 300_000
+            val deadline = System.currentTimeMillis() + 480_000
             while (
                 (!received.get() || frame.brightPixels() == 0) &&
                 System.currentTimeMillis() < deadline

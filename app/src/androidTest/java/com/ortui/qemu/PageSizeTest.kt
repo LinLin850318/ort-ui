@@ -38,7 +38,7 @@ class PageSizeTest {
 
         val bad = files.mapNotNull { file ->
             val check = ElfAlignmentChecker.check(file)
-            if (check.compatibleWith(page)) null else "${file.name}: ${check.describe()}"
+            if (!check.isElf || check.compatibleWith(page)) null else "${file.name}: ${check.describe()}"
         }
         assertTrue(
             "ELF files incompatible with $page-byte pages:\n${bad.joinToString("\n")}",
@@ -48,7 +48,7 @@ class PageSizeTest {
         // Even on a 4 KB device, prove the shipped files would load on 16 KB.
         val bad16k = files.mapNotNull { file ->
             val check = ElfAlignmentChecker.check(file)
-            if (check.compatibleWith(ElfAlignmentChecker.PAGE_16K)) null
+            if (!check.isElf || check.compatibleWith(ElfAlignmentChecker.PAGE_16K)) null
             else "${file.name}: ${check.describe()}"
         }
         assertTrue(
