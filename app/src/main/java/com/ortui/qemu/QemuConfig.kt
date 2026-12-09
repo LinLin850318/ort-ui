@@ -138,7 +138,7 @@ data class QemuConfig(
         fun fromImage(context: Context, image: SystemImage): QemuConfig {
             val dir = File(image.dir)
             val bootFile = File(dir, image.bootDisk).takeIf { it.isFile }
-            val files = (dir.listFiles().orEmpty() + listOfNotNull(bootFile))
+            val files = (dir.listFiles().orEmpty().toList() + listOfNotNull(bootFile))
                 .filter { it.isFile }
                 .distinctBy { it.absolutePath }
                 .sortedBy { it.name }

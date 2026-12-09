@@ -85,6 +85,9 @@ class RomUnpacker(private val context: Context) {
                     ImageFormat.EXT4, ImageFormat.F2FS -> "文件系统镜像，可在 QEMU 中作为磁盘挂载"
                     ImageFormat.BOOT -> "Android boot 镜像（内核 + ramdisk）"
                     ImageFormat.QCOW2 -> "qcow2 磁盘镜像"
+                    ImageFormat.ISO -> "ISO 光盘镜像，可挂载为光驱启动"
+                    ImageFormat.VHD, ImageFormat.VHDX, ImageFormat.VMDK, ImageFormat.VDI ->
+                        "虚拟磁盘镜像，QEMU 启动前会转换为 qcow2"
                     ImageFormat.SPARSE -> "仍是 sparse 格式（转换失败）"
                     ImageFormat.RAW -> "raw 镜像"
                     ImageFormat.UNKNOWN -> "未知格式"
