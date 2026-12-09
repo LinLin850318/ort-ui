@@ -54,7 +54,7 @@ class QemuPcPipelineTest {
 
     @Test
     fun windowsIsoIsDetectedAndConfiguredAsExperimentalPc() {
-        val iso = File(context.getExternalFilesDir(null), "pc/win.iso")
+        val iso = File(context.filesDir, "pc/win.iso")
         assumeTrue("Windows-layout test ISO was not pushed", iso.isFile)
         val info = IsoInspector.inspect(iso)
         assertNotNull("Windows-layout ISO is not ISO9660", info)
@@ -100,7 +100,7 @@ class QemuPcPipelineTest {
 
     @Test
     fun pcIsoBootsThroughThePcPathAndShowsVncFrame() {
-        val iso = File(context.getExternalFilesDir(null), "pc/pc.iso")
+        val iso = File(context.filesDir, "pc/pc.iso")
         assumeTrue("PC test ISO was not pushed", iso.isFile)
         assertNotNull("test ISO is not ISO9660", IsoInspector.inspect(iso))
 

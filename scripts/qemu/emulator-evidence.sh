@@ -35,14 +35,20 @@ ls -l vnc-smoke.png linux-vnc.png || true
 echo "--- PC / Windows pipeline (ISO mount, disk create, VHD convert, VNC) ---"
 python3 scripts/qemu/make-pc-test-iso.py /tmp/pc.iso
 python3 scripts/qemu/make-pc-test-iso.py /tmp/win.iso --windows --label WIN11
-adb shell mkdir -p /sdcard/Android/data/com.ortui.vm.emulator/files/pc
-adb push /tmp/pc.iso /sdcard/Android/data/com.ortui.vm.emulator/files/pc/pc.iso
-adb push /tmp/win.iso /sdcard/Android/data/com.ortui.vm.emulator/files/pc/win.iso
+# The app reads the ISOs from its own files dir; adb-pushed files in the
+# external Android/data dir are not reliably visible to the app on API 31+, so
+# push through /data/local/tmp + run-as (the emulator variant is debuggable).
+adb push /tmp/pc.iso /data/local/tmp/pc.iso
+adb push /tmp/win.iso /data/local/tmp/win.iso
+adb shell run-as com.ortui.vm.emulator mkdir -p files/pc
+adb shell run-as com.ortui.vm.emulator cp /data/local/tmp/pc.iso files/pc/pc.iso
+adb shell run-as com.ortui.vm.emulator cp /data/local/tmp/win.iso files/pc/win.iso
+adb shell rm -f /data/local/tmp/pc.iso /data/local/tmp/win.iso
 adb shell am instrument -w -r \
   -e class com.ortui.qemu.QemuPcPipelineTest \
   com.ortui.vm.emulator.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation-pc.txt
-if grep -qE 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' instrumentation-pc.txt; then
-  echo "PC pipeline instrumentation failed"
+if grep -qE 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed|AssumptionViolatedException' instrumentation-pc.txt; then
+  echo "PC pipeline instrumentation failed or was skipped"
   exit 1
 fi
 adb logcat -d -s QemuPcPipelineTest | tee pc-logcat.txt || true
