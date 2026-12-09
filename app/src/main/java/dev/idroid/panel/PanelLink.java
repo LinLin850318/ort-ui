@@ -78,7 +78,17 @@ final class PanelLink {
     }
 
     void key(int usage, boolean down) {
-        send(packet(KEY).putInt(0x0C).putInt(usage).putInt(down ? 1 : 0).putInt(0));
+        key(0x0C, usage, down);
+    }
+
+    /** A hardware keyboard key: HID usage page 0x07 (letters, digits, modifiers). */
+    void keyboard(int usage, boolean down) {
+        key(0x07, usage, down);
+    }
+
+    /** A key of any HID usage page; the kernel's IOHID keyboard/digitizer takes it. */
+    void key(int page, int usage, boolean down) {
+        send(packet(KEY).putInt(page).putInt(usage).putInt(down ? 1 : 0).putInt(0));
     }
 
     private static ByteBuffer packet(int magic) {

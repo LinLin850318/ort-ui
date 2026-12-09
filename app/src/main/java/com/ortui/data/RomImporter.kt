@@ -89,17 +89,19 @@ class RomImporter(
             val result = RomUnpacker(context).unpack(pkg, working, targetDir) { pct, message ->
                 onProgress(14 + pct * 72 / 100, message)
             }
-            if (result.bootDisk.isBlank()) {
+            // A pure Google GSI has only system.img and no boot.img. It is still a real
+            // image and must appear in the library, with its missing launch condition shown
+            // on BootActivity; it must not be deleted as a failed import.
+            val bootFile = result.bootDisk.takeIf { it.isNotBlank() }?.let { File(targetDir, it) }
+                ?: result.images.firstOrNull()?.path?.let { File(targetDir, it) }
+            if (bootFile == null || !bootFile.isFile) {
                 targetDir.deleteRecursively()
                 throw RomImportException(
-                    "解包完成但没有找到可启动镜像。" + result.notes.joinToString("；").ifBlank {
-                        "请确认包内包含 boot.img + system/vendor 分区、完整磁盘镜像或 ISO。" +
-                            "super.img 已尝试导出分区；GSI 需要匹配的内核。"
+                    "解包完成但没有可登记的分区镜像。" + result.notes.joinToString("；").ifBlank {
+                        "请确认包内包含 boot.img + system/vendor 分区、完整磁盘镜像或 ISO。"
                     }
                 )
             }
-
-            val bootFile = File(targetDir, result.bootDisk)
             onProgress(88, "计算 SHA-256")
             val sha = sha256(bootFile) { pct -> onProgress(88 + pct * 8 / 100, "校验 SHA-256 $pct%") }
 
@@ -110,7 +112,7 @@ class RomImporter(
             val matchLine = match?.summary ?: "未匹配到机型"
             val note = buildString {
                 append(pkg.type.label)
-                append(" · 可启动镜像 ").append(result.bootDisk)
+                append(" · 启动镜像 ").append(result.bootDisk.ifBlank { "缺失 boot.img（可在启动条件页提取）" })
                 append("\n").append(matchLine)
                 if (result.notes.isNotEmpty()) append("\n").append(result.notes.joinToString("；"))
             }
@@ -127,7 +129,7 @@ class RomImporter(
                 dir = targetDir.absolutePath,
                 bootDisk = result.bootDisk,
                 files = files,
-                bootable = true,
+                bootable = result.bootDisk.isNotBlank(),
                 note = note,
                 packageType = pkg.type.name,
                 matchedDevice = match?.profile?.title.orEmpty(),
@@ -161,7 +163,7 @@ class RomImporter(
             os.contains("OpenHarmony", true) || pkg.vendorGuess.equals("OpenHarmony", true) -> ImageKind.OPENHARMONY
             pkg.displayName.lowercase().endsWith(".apk") -> ImageKind.UNKNOWN
             pkg.type == PackageType.VENDOR_ROM -> ImageKind.VENDOR
-            hasSystem && !hasVendor && (pkg.displayName.contains("gsi", true) || hasBoot) -> ImageKind.ANDROID_GSI
+            hasSystem && !hasVendor && (pkg.displayName.contains("gsi", true) || hasBoot || pkg.type == PackageType.RAW_IMAGE) -> ImageKind.ANDROID_GSI
             result.images.any { it.format == "ext4" || it.format == "f2fs" || it.format == "Android boot" } -> ImageKind.ANDROID
             else -> ImageKind.ANDROID
         }

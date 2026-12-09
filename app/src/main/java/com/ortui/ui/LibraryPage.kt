@@ -38,7 +38,7 @@ import com.ortui.model.SystemImage
 import com.ortui.model.human
 
 @Composable
-fun LibraryPage(app: OrtApp, onStart: (SystemImage) -> Unit) {
+fun LibraryPage(app: OrtApp, onStart: (SystemImage) -> Unit, onDetails: (SystemImage) -> Unit) {
     val images by app.repo.images.collectAsState()
     var pendingDelete by remember { mutableStateOf<SystemImage?>(null) }
 
@@ -126,10 +126,10 @@ fun LibraryPage(app: OrtApp, onStart: (SystemImage) -> Unit) {
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ActionButton(
-                            text = "启动",
+                            text = if (image.bootable) "启动" else "检查启动条件",
                             modifier = Modifier.weight(1f),
-                            enabled = image.bootable,
-                            onClick = { onStart(image) }
+                            enabled = true,
+                            onClick = { if (image.bootable) onStart(image) else onDetails(image) }
                         )
                         ActionButton(
                             text = "删除",

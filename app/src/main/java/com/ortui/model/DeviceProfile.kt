@@ -19,11 +19,15 @@ data class DeviceProfile(
     val soc: String = "",
     val fingerprint: String = "",
     val imageKeywords: List<String> = emptyList(),
-    val extra: Map<String, String> = emptyMap()
+    val extra: Map<String, String> = emptyMap(),
+    /** What the picker shows; falls back to brand + model. Kept out of `model`, which may be a wildcard. */
+    val displayName: String = ""
 ) {
     val title: String
-        get() = listOf(brand, model).filter { it.isNotBlank() }
-            .joinToString(" ").ifBlank { model.ifBlank { "未命名机型" } }
+        get() = displayName.ifBlank {
+            listOf(brand, model).filter { it.isNotBlank() }
+                .joinToString(" ").ifBlank { model.ifBlank { "未命名机型" } }
+        }
 
     val summary: String
         get() = listOf(

@@ -106,6 +106,8 @@ object ProfileMatcher {
                     val anyFingerprint = actual.split('\n').any { wildcardMatch(expected, it) }
                     checks += FieldCheck(field, expected, actual.lineSequence().first(), if (anyFingerprint) FieldCheck.Status.HIT else FieldCheck.Status.MISMATCH)
                 }
+                actual.contains('\n') && actual.lineSequence().any { wildcardMatch(expected, it) } ->
+                    checks += FieldCheck(field, expected, actual.lineSequence().first(), FieldCheck.Status.HIT)
                 wildcardMatch(expected, actual) -> checks += FieldCheck(field, expected, actual, FieldCheck.Status.HIT)
                 else -> checks += FieldCheck(field, expected, actual, FieldCheck.Status.MISMATCH)
             }

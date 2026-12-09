@@ -44,7 +44,9 @@ class PackageInspector(private val context: Context) {
                 properties["ro.product.vendor.manufacturer"],
                 properties["ro.product.manufacturer"],
                 properties["ro.product.brand"]
-            ).firstOrNull { it.isNotBlank() }.orEmpty()
+            ).firstOrNull { it.isNotBlank() }
+                ?: vendorGuess.takeIf { it.isNotBlank() }
+                ?: inferVendor(displayName)
             val brand = listOfNotNull(
                 properties["ro.product.vendor.brand"],
                 properties["ro.product.brand"],
@@ -54,12 +56,14 @@ class PackageInspector(private val context: Context) {
                 properties["ro.product.vendor.model"],
                 properties["ro.product.model"],
                 properties["ro.product.vendor.device"]
-            ).firstOrNull { it.isNotBlank() }.orEmpty()
+            ).firstOrNull { it.isNotBlank() }
+                ?: inferModel(displayName)
             val codename = listOfNotNull(
                 properties["ro.product.vendor.device"],
                 properties["ro.product.device"],
                 properties["ro.build.product"]
-            ).firstOrNull { it.isNotBlank() }.orEmpty()
+            ).firstOrNull { it.isNotBlank() }
+                ?: inferModel(displayName).lowercase(Locale.US).replace(" ", "")
             val api = listOfNotNull(
                 properties["ro.build.version.sdk"],
                 properties["ro.system.build.version.sdk"],
@@ -84,6 +88,41 @@ class PackageInspector(private val context: Context) {
                 "soc" to soc,
                 "fingerprint" to fingerprints.joinToString("\n")
             ).filterValues { it.isNotBlank() }
+        }
+
+        /** A vendor from the package name when a full dump has no readable build.prop. */
+        private fun inferVendor(text: String): String {
+            val hay = text.lowercase(Locale.US)
+            return when {
+                hay.contains("realme") || hay.contains("rmx") -> "realme"
+                hay.contains("iqoo") -> "vivo"
+                hay.contains("vivo") || hay.contains("pd2") -> "vivo"
+                hay.contains("oneplus") || hay.contains("pjz") -> "oneplus"
+                hay.contains("oppo") || hay.contains("cph") || hay.contains("pjd") -> "oppo"
+                hay.contains("honor") -> "honor"
+                hay.contains("huawei") -> "huawei"
+                hay.contains("redmi") || hay.contains("poco") || hay.contains("xiaomi") || hay.contains("miui") -> "xiaomi"
+                hay.contains("sm-") || hay.contains("samsung") || hay.contains("galaxy") -> "samsung"
+                hay.contains("pixel") || hay.contains("google") -> "google"
+                hay.contains("sony") -> "sony"
+                hay.contains("meizu") -> "meizu"
+                hay.contains("nubia") || hay.contains("redmagic") -> "nubia"
+                hay.contains("zte") -> "zte"
+                else -> ""
+            }
+        }
+
+        /** A model from the package name (GT8 Pro, Find X7, X100 Pro, Magic6, SM-S9210...). */
+        private fun inferModel(text: String): String {
+            val candidate = text.substringBeforeLast('.').replace('_', ' ')
+            val pattern = Regex(
+                "(GT\\s?8\\s?Pro|GT\\s?8|Find\\s?X\\d+\\s?(?:Pro|Ultra|Satellite)?|" +
+                    "X\\d{3}\\s?(?:Pro|Ultra|Plus|s)?|iQOO\\s?\\d+\\s?(?:Pro|Neo|Turbo)?|" +
+                    "Magic\\s?\\d+\\s?(?:Pro|Ultimate|V\\d)?|Redmi\\s?[A-Za-z]*\\d+\\s?(?:Pro|Ultra)?|" +
+                    "SM-[A-Z0-9]+|Pixel\\s?\\d+\\s?(?:Pro|XL|a)?)",
+                setOf(RegexOption.IGNORE_CASE)
+            )
+            return pattern.find(candidate)?.value?.replace('_', ' ')?.trim().orEmpty()
         }
 
         fun detectOs(): String {
@@ -139,8 +178,24 @@ class PackageInspector(private val context: Context) {
         ProfileMatcher.match(profiles, pkg.facts(), pkg.fileNames)
 
     private fun simple(file: File, name: String, size: Long, type: PackageType, notes: List<String>) =
-        InspectedPackage(name, size, type, "", emptyList(), emptyList(), emptyList(), 0L,
+        InspectedPackage(name, size, type, inferVendorStatic(name), emptyList(), emptyList(), emptyList(), 0L,
             emptyMap(), emptyList(), emptyList(), "", notes)
+
+    private fun inferVendorStatic(text: String): String {
+        val hay = text.lowercase(Locale.US)
+        return when {
+            hay.contains("realme") || hay.contains("rmx") -> "realme"
+            hay.contains("iqoo") -> "vivo"
+            hay.contains("vivo") || hay.contains("pd2") -> "vivo"
+            hay.contains("oneplus") || hay.contains("pjz") -> "oneplus"
+            hay.contains("oppo") || hay.contains("cph") || hay.contains("pjd") -> "oppo"
+            hay.contains("honor") -> "honor"
+            hay.contains("huawei") -> "huawei"
+            hay.contains("redmi") || hay.contains("poco") || hay.contains("xiaomi") -> "xiaomi"
+            hay.contains("sm-") || hay.contains("samsung") -> "samsung"
+            else -> ""
+        }
+    }
 
     private fun inspectRaw(file: File, displayName: String, size: Long): InspectedPackage {
         val format = UnpackFormats.detect(file)
