@@ -55,6 +55,10 @@ adb logcat -d -s QemuPcPipelineTest | tee pc-logcat.txt || true
 adb pull /sdcard/Android/data/com.ortui.vm.emulator/files/pc-vnc.png pc-vnc.png || true
 ls -l pc-vnc.png || true
 
+# VncWebViewSmokeTest is intentionally not run here: WebView's renderer process
+# crashes on the TCG CI emulator even for a trivial data: page (see
+# docs/qemu-integration.md). Run it on a real device instead.
+
 echo "--- app startup self check ---"
 adb shell am start -W -n com.ortui.vm.emulator/com.ortui.ui.MainActivity
 for i in $(seq 1 12); do

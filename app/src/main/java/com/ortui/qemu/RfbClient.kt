@@ -25,6 +25,9 @@ class RfbClient(
         fun onDesktopSize(width: Int, height: Int)
         fun onDisconnected(reason: String)
         fun onStatus(text: String) {}
+
+        /** Local cursor shape; width or height 0 hides it. */
+        fun onCursor(hotX: Int, hotY: Int, width: Int, height: Int, argb: IntArray) {}
     }
 
     @Volatile
@@ -142,7 +145,14 @@ class RfbClient(
         }
 
         out.write(RfbProtocol.setPixelFormatMessage())
-        out.write(RfbProtocol.setEncodingsMessage(intArrayOf(0, 1, -223)))
+        out.write(
+            RfbProtocol.setEncodingsMessage(
+                intArrayOf(
+                    0, 1, -223,
+                    RfbProtocol.ENCODING_CURSOR_SHAPE, RfbProtocol.ENCODING_XCURSOR
+                )
+            )
+        )
         out.flush()
         listener.onFramebuffer(width, height)
         listener.onStatus("已连接 127.0.0.1:$port")
@@ -167,6 +177,9 @@ class RfbClient(
                                 height = rect.height
                                 listener.onDesktopSize(rect.width, rect.height)
                             }
+                            is RfbProtocol.Rect.Cursor -> listener.onCursor(
+                                rect.hotX, rect.hotY, rect.width, rect.height, rect.argb
+                            )
                         }
                     }
                     requestUpdate(out, incremental = true)
