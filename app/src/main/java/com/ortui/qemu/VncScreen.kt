@@ -44,6 +44,9 @@ class FrameBuffer {
     var height by mutableIntStateOf(0)
     var version by mutableIntStateOf(0)
     var bitmap by mutableStateOf<Bitmap?>(null)
+    var cursorBitmap by mutableStateOf<Bitmap?>(null)
+    var cursorHotspotX by mutableIntStateOf(0)
+    var cursorHotspotY by mutableIntStateOf(0)
 
     private var pixels = IntArray(0)
 
@@ -74,6 +77,23 @@ class FrameBuffer {
         }
         bmp.setPixels(pixels, top * fbWidth + left, fbWidth, left, top, copyWidth, bottom - top)
         version++
+    }
+
+    /** -239/-240 光标形状，由 Compose 叠加绘制；不写进远端帧缓冲。 */
+    fun setCursor(cursor: RfbProtocol.Rect.Cursor) {
+        if (cursor.width <= 0 || cursor.height <= 0) {
+            cursorBitmap = null
+            return
+        }
+        cursorBitmap = Bitmap.createBitmap(
+            cursor.argb, cursor.width, cursor.height, Bitmap.Config.ARGB_8888
+        )
+        cursorHotspotX = cursor.hotspotX
+        cursorHotspotY = cursor.hotspotY
+    }
+
+    fun clearCursor() {
+        cursorBitmap = null
     }
 
     /** 亮度超过 [threshold] 的像素数，用于验证 VNC 画面不是全黑。 */
@@ -153,6 +173,7 @@ fun VncScreen(
         }
 
         val bitmap = frame.bitmap
+        val cursor = frame.cursorBitmap
         @Suppress("UNUSED_VARIABLE")
         val version = frame.version
 
@@ -221,6 +242,25 @@ fun VncScreen(
                     bitmap.asImageBitmap(),
                     dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
                     dstSize = IntSize(shownWidth.roundToInt(), shownHeight.roundToInt())
+                )
+            }
+            if (cursor != null) {
+                // 服务端光标形状叠加在帧缓冲上；hotspot 与画面缩放一致。
+                val anchorX = if (lastPosition.x < left || lastPosition.x > left + shownWidth) {
+                    left + shownWidth / 2f
+                } else lastPosition.x
+                val anchorY = if (lastPosition.y < top || lastPosition.y > top + shownHeight) {
+                    top + shownHeight / 2f
+                } else lastPosition.y
+                val cursorX = anchorX - frame.cursorHotspotX * scale
+                val cursorY = anchorY - frame.cursorHotspotY * scale
+                drawImage(
+                    cursor.asImageBitmap(),
+                    dstOffset = IntOffset(cursorX.roundToInt(), cursorY.roundToInt()),
+                    dstSize = IntSize(
+                        (cursor.width * scale).roundToInt().coerceAtLeast(1),
+                        (cursor.height * scale).roundToInt().coerceAtLeast(1)
+                    )
                 )
             }
         }

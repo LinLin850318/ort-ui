@@ -125,6 +125,58 @@ class RfbProtocolTest {
         assertEquals(0xFF302010.toInt(), raw.argb[0])
     }
 
+
+    @Test
+    fun richCursor239IsDecodedWithMask() {
+        val input = stream {
+            writeByte(0)
+            writeByte(0)
+            writeShort(1)
+            writeShort(3) // hotspot x
+            writeShort(4) // hotspot y
+            writeShort(2)
+            writeShort(1)
+            writeInt(-239)
+            write(byteArrayOf(0x11, 0x22, 0x33, 0x00, 0x44, 0x55, 0x66, 0x00))
+            writeByte(0x80) // only first pixel opaque
+        }
+        val update = RfbProtocol.readServerMessage(input) as RfbProtocol.ServerMessage.Update
+        val cursor = update.rects.single() as RfbProtocol.Rect.Cursor
+        assertEquals(3, cursor.hotspotX)
+        assertEquals(4, cursor.hotspotY)
+        assertEquals(2, cursor.width)
+        assertEquals(1, cursor.height)
+        assertEquals(0xFF332211.toInt(), cursor.argb[0])
+        assertEquals(0, cursor.argb[1])
+        assertTrue(cursor.rich)
+    }
+
+    @Test
+    fun xCursor240IsDecoded() {
+        val input = stream {
+            writeByte(0)
+            writeByte(0)
+            writeShort(1)
+            writeShort(0)
+            writeShort(0)
+            writeShort(2)
+            writeShort(1)
+            writeInt(-240)
+            // foreground red / background blue, each 3x uint16
+            writeShort(0xFFFF); writeShort(0); writeShort(0)
+            writeShort(0); writeShort(0); writeShort(0xFFFF)
+            writeByte(0x80) // first pixel inked
+            writeByte(0x80) // first pixel opaque
+        }
+        val update = RfbProtocol.readServerMessage(input) as RfbProtocol.ServerMessage.Update
+        val cursor = update.rects.single() as RfbProtocol.Rect.Cursor
+        assertEquals(2, cursor.width)
+        assertEquals(1, cursor.height)
+        assertTrue(((cursor.argb[0] shr 16) and 0xFF) > 200)
+        assertEquals(0, cursor.argb[1]) // background is transparent
+        assertTrue(!cursor.rich)
+    }
+
     @Test
     fun bellAndCutText() {
         val bell = stream { writeByte(2) }

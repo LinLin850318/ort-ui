@@ -29,12 +29,23 @@ fun SupportPage(config: ConfigRepository.State) {
             Item(
                 summary = {
                     Text(
-                        text = "导入完整可引导磁盘（带分区表的 .img/.qcow2）或 ISO 后通过 QEMU 运行；system.img/boot.img 这类分区镜像只能解包查看，不能直接引导。",
+                        text = "支持完整可引导磁盘、ISO，以及 boot.img + system/vendor 分区（实验性 kernel/ramdisk 直启）。GSI 需要匹配的内核；分区启动失败会明确给出原因，不再只显示黑屏。",
                         kind = CouiTextKind.ItemSummary
                     )
                 }
             ) {
                 Text(text = "Android（AOSP / LineageOS / GSI，目标 API 37）", kind = CouiTextKind.ItemTitle)
+            }
+            Divider()
+            Item(
+                summary = {
+                    Text(
+                        text = "通用 GSI：只含 system 分区的 GSI 会与导入的 boot.img 配对；必须使用能识别 virtio-blk、支持对应 page size 的 GKI 内核，否则会明确报内核/分区不匹配。",
+                        kind = CouiTextKind.ItemSummary
+                    )
+                }
+            ) {
+                Text(text = "通用 GSI（实验性）", kind = CouiTextKind.ItemTitle)
             }
             Divider()
             Item(
@@ -51,7 +62,18 @@ fun SupportPage(config: ConfigRepository.State) {
             Item(
                 summary = {
                     Text(
-                        text = "卡刷包 / 线刷包会先解包并转成可启动镜像；纯卡刷包或加密包仍可能无法直接引导。",
+                        text = "Windows / Linux PC 桌面：x86_64 ISO 或安装好的 qcow2/vhd 可作为 PC 启动；Windows 安装需要你自备原版 ISO，应用不分发 Windows。",
+                        kind = CouiTextKind.ItemSummary
+                    )
+                }
+            ) {
+                Text(text = "Windows / Linux PC 系统（实验性）", kind = CouiTextKind.ItemTitle)
+            }
+            Divider()
+            Item(
+                summary = {
+                    Text(
+                        text = "厂商全量包（HyperOS / ColorOS / realme UI / One UI 等）：解包出 boot.img 与 system/vendor 后可实验性启动；私有 bootloader、vbmeta、HAL 与 GKI 不匹配时会明确报错。",
                         kind = CouiTextKind.ItemSummary
                     )
                 }
@@ -112,7 +134,7 @@ fun SupportPage(config: ConfigRepository.State) {
             Item(
                 summary = {
                     Text(
-                        text = "OPPO .ozip 是加密包，只识别不解密；super.img 需要 lpunpack；qcow2 只有在设备存在 qemu-img 时才转换。",
+                        text = "OPPO .ozip 使用公开 AES key 表尝试解密；未知机型/新版会明确报 key 不匹配。super.img 由内置 Kotlin LP 解析器直接导出 raw 分区，不再依赖 lpunpack。qcow2/vhd 在设备存在 qemu-img 时转换。",
                         kind = CouiTextKind.ItemSummary
                     )
                 }
@@ -129,6 +151,30 @@ fun SupportPage(config: ConfigRepository.State) {
                 }
             ) {
                 Text(text = "机型配置", kind = CouiTextKind.ItemTitle)
+            }
+        }
+
+        Group(title = "实验性能力与边界") {
+            Item(
+                summary = {
+                    Text(
+                        text = "以下能力标为实验性：Android 分区直启、厂商全量包、GSI、Windows/Linux PC、WebView JS RFB 与 noVNC 兜底。原因会显示在 VNC 顶部；失败会自动从原生 RFB 降级到自研 JS RFB，再到 noVNC。",
+                        kind = CouiTextKind.ItemSummary
+                    )
+                }
+            ) {
+                Text(text = "显示与启动降级链", kind = CouiTextKind.ItemTitle)
+            }
+            Divider()
+            Item(
+                summary = {
+                    Text(
+                        text = "16 KB page size：boot 头/内核以 16K 页构建时会标注并追加 androidboot.page_size=16384；guest 内核本身必须支持 16K 页，否则仍会失败。",
+                        kind = CouiTextKind.ItemSummary
+                    )
+                }
+            ) {
+                Text(text = "16 KB page size", kind = CouiTextKind.ItemTitle)
             }
         }
 

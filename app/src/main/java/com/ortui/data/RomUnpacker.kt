@@ -72,21 +72,43 @@ class RomUnpacker(private val context: Context) {
             if (file.isFile) converted += normalize(file, notes, onProgress)
         }
 
+        // super.img / dynamic partitions：用内置 Kotlin LP 解析器导出 raw 分区，
+        // 不再依赖 lpunpack；导出文件仍可被常规 ext4/f2fs/boot 工具继续解包。
+        val beforeSuper = converted.toList()
+        beforeSuper.forEach { file ->
+            if (SuperImageParser.isSuper(file)) {
+                coroutineContext.ensureActive()
+                onProgress(86, "解析 super.img · ${file.name}")
+                val outDir = File(workDir, "${file.nameWithoutExtension}-parts")
+                try {
+                    val result = SuperImageParser.parse(file, outDir) { pct, message ->
+                        onProgress(86 + pct.coerceIn(0, 10), message)
+                    }
+                    converted += result.partitions.map { it.file }
+                    notes += "super.img：LP v${result.logicalBlockSize / 1024}K 逻辑块，已导出 " +
+                        result.partitions.size + " 个分区（替代 lpunpack）"
+                    notes += result.notes
+                } catch (e: SuperImageException) {
+                    notes += "super.img：${e.message}；原文件保留，可用其他工具继续处理"
+                }
+            }
+        }
+
         val images = converted.map { file ->
             val format = UnpackFormats.detect(file)
             UnpackedImage(
                 name = file.name,
-                path = "unpacked/${file.name}",
+                path = "unpacked/" + file.relativeTo(workDir).path,
                 size = file.length(),
                 format = format.label,
-                bootable = format.bootable,
+                bootable = format.bootable || isAndroidBootCandidate(file, converted),
                 note = when (format) {
                     ImageFormat.EXT4, ImageFormat.F2FS -> "文件系统分区镜像，可挂载为数据盘，不能单独作为启动盘"
-                    ImageFormat.BOOT -> "Android boot 镜像（内核 + ramdisk），不能直接当作磁盘启动"
+                    ImageFormat.BOOT -> "Android boot 镜像（内核 + ramdisk），与 system/vendor 分区配对后可实验性直启"
                     ImageFormat.QCOW2 -> "qcow2 完整磁盘镜像"
                     ImageFormat.ISO -> "ISO 光盘镜像"
                     ImageFormat.SPARSE -> "仍是 sparse 格式（转换失败）"
-                    ImageFormat.RAW -> "raw 镜像"
+                    ImageFormat.RAW -> if (UnpackFormats.isWholeDisk(file)) "raw 完整磁盘镜像" else "raw 分区镜像，可继续解包"
                     ImageFormat.UNKNOWN -> "未知格式"
                 }
             )
@@ -167,7 +189,7 @@ class RomUnpacker(private val context: Context) {
             }
 
             if (lower.any { it.first.endsWith("super.img") }) {
-                notes += "super.img 是动态分区超级镜像，需要 lpunpack 才能拆分；本应用不内置 lpunpack，已保留原文件。"
+                notes += "super.img 将在解包后由内置 LP 解析器导出 raw 分区（替代 lpunpack）。"
             }
         }
     }
@@ -196,9 +218,7 @@ class RomUnpacker(private val context: Context) {
                 entry = tar.nextEntry
             }
         }
-        if (workDir.listFiles()?.any { it.name == "super.img" } == true) {
-            notes += "super.img 需要 lpunpack 拆分；本应用不内置 lpunpack，已保留原文件。"
-        }
+        // super.img 由上层统一用 SuperImageParser 拆分，这里不提前拒绝。
     }
 
     private fun normalize(file: File, notes: MutableList<String>, onProgress: (Int, String) -> Unit): File {
@@ -258,16 +278,23 @@ class RomUnpacker(private val context: Context) {
     }
 
     private fun pickBootDisk(files: List<File>): File? {
-        // ISO 优先作为光驱启动；其次才是完整磁盘。
+        // ISO 优先作为光驱启动；其次才是完整磁盘 / qcow2。
         files.firstOrNull { UnpackFormats.detect(it) == ImageFormat.ISO }?.let { return it }
         files.firstOrNull { UnpackFormats.detect(it) == ImageFormat.QCOW2 }?.let { return it }
         files.firstOrNull {
             UnpackFormats.detect(it) == ImageFormat.RAW && UnpackFormats.isWholeDisk(it)
         }?.let { return it }
-        // 分区镜像（system/boot/ext4/f2fs）不是启动盘，宁可明确失败，
-        // 也不要把它们直接挂给 QEMU 后只得到一块黑屏。
+        // Android 分区包：boot.img + system/vendor 分区可走 kernel/ramdisk 直启。
+        if (AndroidBootPlanner.canAttempt(files)) {
+            return files.firstOrNull { BootImage.isBootImage(it) }
+        }
+        // 只有 system.img/boot.img 而没有配对时，明确失败，不把分区当磁盘挂。
         return null
     }
+
+    private fun isAndroidBootCandidate(file: File, files: List<File>): Boolean =
+        BootImage.isBootImage(file) && AndroidBootPlanner.canAttempt(files)
+
 
     private fun openTar(file: File): TarArchiveInputStream {
         val buffered = BufferedInputStream(file.inputStream())

@@ -25,6 +25,8 @@ class RfbClient(
         fun onDesktopSize(width: Int, height: Int)
         fun onDisconnected(reason: String)
         fun onStatus(text: String) {}
+        /** -239/-240 光标形状；不实现时服务端通常回退为在帧缓冲内绘制光标。 */
+        fun onCursor(cursor: RfbProtocol.Rect.Cursor) {}
     }
 
     @Volatile
@@ -142,7 +144,17 @@ class RfbClient(
         }
 
         out.write(RfbProtocol.setPixelFormatMessage())
-        out.write(RfbProtocol.setEncodingsMessage(intArrayOf(0, 1, -223)))
+        out.write(
+            RfbProtocol.setEncodingsMessage(
+                intArrayOf(
+                    RfbProtocol.ENCODING_RAW,
+                    RfbProtocol.ENCODING_COPY_RECT,
+                    RfbProtocol.ENCODING_DESKTOP_SIZE,
+                    RfbProtocol.ENCODING_RICH_CURSOR,
+                    RfbProtocol.ENCODING_X_CURSOR
+                )
+            )
+        )
         out.flush()
         listener.onFramebuffer(width, height)
         listener.onStatus("已连接 127.0.0.1:$port")
@@ -167,6 +179,7 @@ class RfbClient(
                                 height = rect.height
                                 listener.onDesktopSize(rect.width, rect.height)
                             }
+                            is RfbProtocol.Rect.Cursor -> listener.onCursor(rect)
                         }
                     }
                     requestUpdate(out, incremental = true)

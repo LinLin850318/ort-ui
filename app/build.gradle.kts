@@ -30,8 +30,8 @@ android {
         applicationId = "com.ortui.vm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.2.1"
+        versionCode = 5
+        versionName = "1.3.0"
         vectorDrawables.useSupportLibrary = true
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -102,7 +102,9 @@ android {
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
             )
         }
-        jniLibs.useLegacyPackaging = true
+        // 16 KB page-size 设备要求 native 库在 APK 内不压缩、按 16 KB 对齐；
+        // useLegacyPackaging=true 会压缩 so，无法满足。
+        jniLibs.useLegacyPackaging = false
         // QEMU executables are prebuilt and already stripped; never let AGP
         // rewrite them (they are only renamed, never modified).
         jniLibs.keepDebugSymbols += "**/libqemu-*.so"

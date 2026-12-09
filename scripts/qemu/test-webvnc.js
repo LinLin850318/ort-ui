@@ -102,11 +102,11 @@ init.writeUInt16BE(2, 2);
 feed(init);
 assert.strictEqual(canvas.width, 4);
 assert.strictEqual(canvas.height, 2);
-// shared flag, SetPixelFormat (20 bytes) and SetEncodings (12 bytes) were sent
+// shared flag, SetPixelFormat (20 bytes) and SetEncodings (5 encodings, 24 bytes) were sent
 const afterInit = socket.sent.slice(2);
 assert.strictEqual(afterInit[0].length, 1);
 assert.strictEqual(afterInit[1].length, 20);
-assert.strictEqual(afterInit[2].length, 12);
+assert.strictEqual(afterInit[2].length, 24);
 assert.strictEqual(afterInit[3][0], 3, 'FramebufferUpdateRequest');
 
 // 5. FramebufferUpdate: one raw 2x1 rect at (1,0), red and green pixels

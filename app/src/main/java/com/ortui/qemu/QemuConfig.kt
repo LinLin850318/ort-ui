@@ -2,8 +2,11 @@ package com.ortui.qemu
 
 import android.app.ActivityManager
 import android.content.Context
+import com.ortui.data.AndroidBootPlanner
+import com.ortui.data.BootImageException
 import com.ortui.data.ImageFormat
 import com.ortui.data.UnpackFormats
+import com.ortui.model.PackageType
 import com.ortui.model.SystemImage
 import java.io.File
 import java.net.InetAddress
@@ -31,6 +34,10 @@ data class QemuConfig(
     val kernel: File? = null,
     val initrd: File? = null,
     val kernelAppend: String? = null,
+    val partitionDrives: List<AndroidBootPlanner.Partition> = emptyList(),
+    val androidBoot: Boolean = false,
+    val guestPageSize: Int = 4096,
+    val experimentalNote: String = "",
     val extraArgs: List<String> = emptyList()
 ) {
     val isX86: Boolean get() = systemBinary.endsWith("x86_64")
@@ -44,7 +51,7 @@ data class QemuConfig(
         // Android 上没有可用的 GUI 后端；显式关掉本地显示，只保留 VNC。
         add("-display"); add("none")
         add("-vnc"); add("127.0.0.1:${vncDisplayForPort(vncPort)}")
-        if (!isX86) {
+        if (!isX86 && kernel == null) {
             // ARM virt 没有默认 BIOS，必须显式加载包内的 edk2 aarch64 固件，
             // 否则 CPU 从 0 地址执行空内存，VNC 会一直显示
             // "Display output is not active."。
@@ -86,6 +93,14 @@ data class QemuConfig(
             // ramfb 让 UEFI 在加载 virtio-gpu 驱动前就能出画面，避免刚连上
             // VNC 时只看到 "Display output is not active."。
             add("-device"); add("virtio-gpu-pci,ramfb=on")
+        }
+        partitionDrives.forEachIndexed { index, part ->
+            val id = "part$index"
+            add("-drive")
+            add("if=none,id=$id,format=${part.format},cache=writeback,file=${part.file.absolutePath}")
+            // Android init 通过 virtio-blk 看到 /dev/vda、vdb…；serial 仅用于诊断。
+            add("-device")
+            add("virtio-blk-pci,drive=$id,serial=${part.name}")
         }
         kernel?.let {
             add("-kernel"); add(it.absolutePath)
@@ -176,6 +191,44 @@ data class QemuConfig(
             }
 
             val work = File(context.filesDir, "qemu-vm/${image.id}").apply { mkdirs() }
+            val arm = image.arch.contains("arm", true) || image.arch.contains("aarch64", true)
+            val packageType = PackageType.of(image.packageType)
+            val bootPlan = if (iso == null && AndroidBootPlanner.canAttempt(files)) {
+                try {
+                    AndroidBootPlanner.plan(files, work, arm, packageType)
+                } catch (e: BootImageException) {
+                    throw QemuRuntimeException(e.message ?: "boot.img 不受支持")
+                }
+            } else null
+            if (bootPlan != null) {
+                val memoryMb = deviceMemoryMb(context).let { (it / 2).coerceIn(1536L, 4096L).toInt() }
+                val cpus = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+                return QemuConfig(
+                    name = image.name,
+                    systemBinary = if (arm) "qemu-system-aarch64" else "qemu-system-x86_64",
+                    machine = if (arm) "virt" else "pc",
+                    cpu = "max",
+                    memoryMb = memoryMb,
+                    cpus = cpus,
+                    vncPort = freePort(),
+                    disk = null,
+                    diskFormat = "raw",
+                    iso = null,
+                    // 直接 -kernel 不需要 UEFI，但 x86 仍需要 QEMU 的 BIOS/keymap
+                    // 共享目录；ARM 也会从这里取 -L。
+                    dataDir = QemuLocator.dataDir(context),
+                    serialLog = File(work, "serial.log"),
+                    bootFromCd = false,
+                    kernel = bootPlan.kernel,
+                    initrd = bootPlan.ramdisk,
+                    kernelAppend = bootPlan.append,
+                    partitionDrives = bootPlan.partitions,
+                    androidBoot = true,
+                    guestPageSize = bootPlan.boot.pageSize,
+                    experimentalNote = AndroidBootPlanner.summary(bootPlan) +
+                        "；fstab: " + bootPlan.fstab.name
+                )
+            }
             var disk = rawDisk
             var format = "raw"
             if (rawDisk != null) {
@@ -213,12 +266,12 @@ data class QemuConfig(
             }
             if (disk == null && iso == null) {
                 throw QemuRuntimeException(
-                    "没有可启动的完整磁盘或 ISO：检测到的文件可能是 system/boot 等分区镜像。" +
-                        "请导入带分区表的 .img/.qcow2、ISO，或包含完整 bootloader 的磁盘镜像。"
+                    "没有可启动的完整磁盘、ISO、或可配对的 boot.img+system/vendor 分区。" +
+                        "Android 分区启动需要 boot.img（kernel+ramdisk）与至少一个 system/vendor 分区；" +
+                        "GSI 还需要匹配的内核。super.img 请先导出分区。"
                 )
             }
 
-            val arm = image.arch.contains("arm", true) || image.arch.contains("aarch64", true)
             val memoryMb = deviceMemoryMb(context).let { (it / 3).coerceIn(1024L, 4096L).toInt() }
             val cpus = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
             return QemuConfig(
@@ -234,7 +287,13 @@ data class QemuConfig(
                 iso = iso,
                 dataDir = null, // filled by the caller once the assets are unpacked
                 serialLog = File(work, "serial.log"),
-                bootFromCd = iso != null
+                bootFromCd = iso != null,
+                experimentalNote = when {
+                    image.kind == com.ortui.model.ImageKind.VENDOR -> "厂商全量包（实验性）"
+                    image.kind == com.ortui.model.ImageKind.ANDROID_GSI -> "GSI（实验性）"
+                    image.kind == com.ortui.model.ImageKind.ANDROID -> "Android 分区/完整磁盘（实验性）"
+                    else -> ""
+                }
             )
         }
 

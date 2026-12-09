@@ -30,7 +30,7 @@ Android 上的系统镜像虚拟机前端：导入、识别、解包、管理各
 | A/B OTA | `payload.bin` + `payload_properties.txt`，解析 manifest 并解出分区 |
 | 单文件镜像 | `.img` / `.bin` / `.qcow2` / `.iso` / `.raw` / `.vmdk` / `.vhd` |
 | iOS | `.ipsw`：解析固件与设备档案，给出爱思助手（i4Tools）获取/导出步骤，**不做启动/虚拟化** |
-| OPPO 加密包 | `.ozip`：只识别，提示需要 OPPO 官方工具或已解包版本，不会假装解密 |
+| OPPO 加密包 | `.ozip`：内置 `OPPOENCRYPT!` 容器解密（公开 key 表），解出 zip 后继续体检/解包；未知 key、新版或 ZIP 内嵌加密会明确报错，不伪造成功 |
 
 自动验证会读取包内 `build.prop`、`META-INF/com/android/metadata` 的 pre-build/post-build 指纹、`updater-script` 里的机型断言、线刷包 `flash-all` 内容以及文件名/大小，再与机型配置规则比对，给出「匹配到哪台机型 / 未匹配」、命中字段与缺失字段。
 
@@ -41,6 +41,9 @@ Android 上的系统镜像虚拟机前端：导入、识别、解包、管理各
 - Android sparse 镜像自动转 raw；识别 ext4（`0xEF53`）、f2fs、Android boot（`ANDROID!`）。
 - 解包结果写入应用私有目录 `library/<id>/unpacked/`，库条目记录可启动镜像。
 - `qcow2` 只在设备存在 `qemu-img` 时转换；没有则保留原文件（QEMU 原生支持 qcow2）。不会伪造 qcow2。
+- `super.img`：纯 Kotlin 解析 LP geometry / metadata v10.0..v10.2，处理 sparse→raw、linear/zero extent，把每个逻辑分区导出为 raw `.img` 和 `super-manifest.json`；不再依赖 `lpunpack`。
+- `boot.img`：解析 v0..v4，校验 `ANDROID!`、页大小、头部与截断，提取 kernel/ramdisk；v5 或损坏头部明确报错。
+- Android 分区直启：boot 的 kernel/ramdisk + system/vendor/product/odm 分区生成 fstab 与 `-append`，支持完整 AOSP/GSI 与厂商全量包；不支持的组合给出具体原因，不黑屏假装启动。
 
 ## 机型配置
 
@@ -58,12 +61,14 @@ Android 上的系统镜像虚拟机前端：导入、识别、解包、管理各
 ## 支持范围与限制
 
 - 最低 **Android 12（API 31）**；APK `targetSdk 37`（Android 17），arm64-v8a。
-- 可运行：Linux、Windows（实验性）、Android 镜像（完整可引导的 AOSP / GSI / LineageOS）、完整磁盘镜像。
-- 厂商 ROM：卡刷包 / 线刷包可以识别、验证和解包；能否真正启动取决于镜像、内核、设备与 QEMU 支持。
+- 可运行：Linux、Windows（实验性；需用户自备原版 ISO）、Android 镜像（完整可引导的 AOSP / GSI / LineageOS）、完整磁盘镜像、Android 分区直启。
+- 厂商 ROM：卡刷包 / 线刷包可以识别、验证和解包；完整厂商全量包与通用 GSI 均可走分区直启，能否真正启动取决于 guest 内核、fstab、SELinux/vbmeta 与 QEMU 支持，失败会显示原因。
 - **Windows：纯 TCG 软件模拟，速度很慢**，仅作体验。
 - **iOS：只做 IPSW 解析与设备档案，不启动、不做虚拟化**。`.ipsw` 的获取/导出用爱思助手（i4Tools）。
+- VNC：原生 RFB 支持 RichCursor(-239)/XCursor(-240)，Compose 叠加光标；30 秒无像素或全黑自动降级到自研 WebView RFB，再降级 noVNC，并显示原因。
 - **OpenHarmony**：支持开源鸿蒙标准系统镜像（`.img` / `.bin`），如 RK3568 / DAYU200 开发板镜像；这是 OpenHarmony，不是华为手机上的鸿蒙系统。
-- OPPO `.ozip` 是加密包，只识别不解密；`super.img` 需要 `lpunpack`（未内置），会给出说明而不是假装成功。
+- OPPO `.ozip`：公开 key 覆盖有限，新版/未知 key 明确失败；`super.img` 内置解析，不依赖 `lpunpack`。
+- 16 KB page size：识别 boot 头页大小并传递 `androidboot.page_size=16384`；APK 内 native 库按 16 KB 不压缩对齐打包。
 - 虚拟机内是完整系统镜像，不是直接安装手机 APK。
 
 ## 构建
