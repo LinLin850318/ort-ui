@@ -11,6 +11,8 @@ enum class ImageKind(val label: String, val badge: String, val runnable: Boolean
     OPENHARMONY("开源鸿蒙 OpenHarmony", "H", false),
     VENDOR("厂商 ROM 包", "V", false),
     LINUX("Linux 镜像", "L", true),
+    WINDOWS("Windows PC 系统", "W", true),
+    PC("PC 系统镜像", "P", true),
     DEMO("演示镜像", "D", true),
     UNKNOWN("未识别", "?", false);
 

@@ -28,7 +28,7 @@ Android 上的系统镜像虚拟机前端：导入、识别、解包、管理各
 | 卡刷包 zip | `META-INF/com/google/android/updater-script`、`update-binary`、`payload.bin`、`system.new.dat(.br)` + `system.transfer.list`、`system.img` / `boot.img` |
 | 线刷包 | `.tgz` / `.tar` / `.tar.md5` / zip，内含 `flash-all.sh`/`bat`、`images/*.img`、`super.img`、`boot.img`、`vbmeta.img` 等 |
 | A/B OTA | `payload.bin` + `payload_properties.txt`，解析 manifest 并解出分区 |
-| 单文件镜像 | `.img` / `.bin` / `.qcow2` / `.iso` / `.raw` / `.vmdk` / `.vhd` |
+| 单文件镜像 | `.img` / `.bin` / `.qcow2` / `.iso` / `.raw` / `.vmdk` / `.vhd` / `.vhdx` / `.vdi` |
 | iOS | `.ipsw`：解析固件与设备档案，给出爱思助手（i4Tools）获取/导出步骤，**不做启动/虚拟化** |
 | OPPO 加密包 | `.ozip`：识别 `OPPOENCRYPT!` 头，用内置公开密钥做 AES-128-ECB 解密后继续解包；外层 zip 的逐文件加密打包会明确说明不支持 |
 
@@ -62,7 +62,8 @@ Android 上的系统镜像虚拟机前端：导入、识别、解包、管理各
 - 最低 **Android 12（API 31）**；APK `targetSdk 37`（Android 17），arm64-v8a。
 - 可运行：Linux、Windows（实验性）、Android 镜像（完整可引导的 AOSP / GSI / LineageOS）、完整磁盘镜像。
 - 厂商 ROM：卡刷包 / 线刷包可以识别、验证和解包；能否真正启动取决于镜像、内核、设备与 QEMU 支持。
-- **Windows：纯 TCG 软件模拟，速度很慢**，仅作体验。
+- **Windows：纯 TCG 软件模拟，速度很慢**，仅作体验；不内置微软镜像，请自备 Windows ISO（`.iso`）。VHD/VHDX 会先转成 qcow2。
+- **16 KB page size**：内置 QEMU 运行时的全部 ELF 均按 16 KB 对齐，运行时也会检测设备页大小；详见 [docs/16kb-page-size.md](docs/16kb-page-size.md)。
 - **iOS：只做 IPSW 解析与设备档案，不启动、不做虚拟化**。`.ipsw` 的获取/导出用爱思助手（i4Tools）。
 - **OpenHarmony**：支持开源鸿蒙标准系统镜像（`.img` / `.bin`），如 RK3568 / DAYU200 开发板镜像；这是 OpenHarmony，不是华为手机上的鸿蒙系统。
 - OPPO `.ozip`：支持 `OPPOENCRYPT!` 单文件格式（用公开密钥解密）；外层 zip、逐文件加密的打包方式不支持。`super.img` 会在应用内解析并拆分，不需要 `lpunpack`。
@@ -82,7 +83,7 @@ Android 上的系统镜像虚拟机前端：导入、识别、解包、管理各
 
 签名使用仓库根目录的 `MoYun.jks`（口令在 `app/build.gradle.kts` 的 signingConfig 中）。CI 在 GitHub Actions 的 `ubuntu-latest` 上安装 SDK 37.1 后构建，产物名 `ort-ui-apk`；`Android QEMU APK` 工作流另外验证 APK 内的 QEMU 二进制、固件与许可证。
 
-QEMU 运行时说明见 [docs/qemu-integration.md](docs/qemu-integration.md)、[docs/build-locally.md](docs/build-locally.md)、[third_party/qemu/README.md](third_party/qemu/README.md)。
+QEMU 运行时说明见 [docs/qemu-integration.md](docs/qemu-integration.md)、[docs/build-locally.md](docs/build-locally.md)、[third_party/qemu/README.md](third_party/qemu/README.md)；Windows / PC 系统见 [docs/windows-pc.md](docs/windows-pc.md)，16 KB 页见 [docs/16kb-page-size.md](docs/16kb-page-size.md)。
 
 ## 下载
 

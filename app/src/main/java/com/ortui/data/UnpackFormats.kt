@@ -11,6 +11,11 @@ enum class ImageFormat(val label: String, val mountable: Boolean, val bootable: 
     BOOT("Android boot", false, true),
     SPARSE("Android sparse", false, false),
     QCOW2("qcow2", false, true),
+    ISO("ISO 光盘镜像", false, true),
+    VHD("VHD 虚拟磁盘", false, true),
+    VHDX("VHDX 虚拟磁盘", false, true),
+    VMDK("VMDK 虚拟磁盘", false, true),
+    VDI("VDI 虚拟磁盘", false, true),
     RAW("raw", false, false),
     UNKNOWN("未知", false, false)
 }
@@ -34,6 +39,23 @@ object UnpackFormats {
             if (String(head, Charsets.ISO_8859_1).startsWith("ANDROID!")) return ImageFormat.BOOT
             if (String(head, Charsets.ISO_8859_1).startsWith("QFI\u00fb")) return ImageFormat.QCOW2
             if (leInt(head, 0) == SPARSE_MAGIC) return ImageFormat.SPARSE
+            if (String(head, 0, 8, Charsets.ISO_8859_1) == "vhdxfile") return ImageFormat.VHDX
+            if (String(head, 0, 4, Charsets.ISO_8859_1) == "KDMV") return ImageFormat.VMDK
+            if ((head[0].toInt() and 0xFF) == 0x7F && (head[1].toInt() and 0xFF) == 0x10 &&
+                (head[2].toInt() and 0xFF) == 0xDA && (head[3].toInt() and 0xFF) == 0xBE
+            ) return ImageFormat.VDI
+            if (file.length() >= 512) {
+                raf.seek(file.length() - 512)
+                val tail = ByteArray(8)
+                raf.readFully(tail)
+                if (String(tail, Charsets.ISO_8859_1) == "conectix") return ImageFormat.VHD
+            }
+            if (file.length() >= 0x8006L) {
+                raf.seek(0x8001L)
+                val isoMagic = ByteArray(5)
+                raf.readFully(isoMagic)
+                if (String(isoMagic, Charsets.ISO_8859_1) == "CD001") return ImageFormat.ISO
+            }
             if (file.length() >= 1024 + 4) {
                 raf.seek(1024)
                 val fsHead = ByteArray(4)

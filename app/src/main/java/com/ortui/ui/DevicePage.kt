@@ -78,6 +78,12 @@ fun DevicePage(
             }) {
                 Text(text = "QEMU 引擎", kind = CouiTextKind.ItemTitle)
             }
+            qemuReport?.let { report ->
+                Divider()
+                Item(summary = { Text(text = report.pageSizeSummary, kind = CouiTextKind.ItemSummary) }) {
+                    Text(text = "页大小 / 16 KB 兼容", kind = CouiTextKind.ItemTitle)
+                }
+            }
         }
 
         Group(

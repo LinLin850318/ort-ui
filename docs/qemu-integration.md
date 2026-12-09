@@ -86,16 +86,24 @@ Android 10 起 `targetSdk >= 29` 的应用只能从 native library 目录执行�
 
 ### PC 系统
 
-- 导入：`.iso/.img/.qcow2/.vhd`、`.raw/.vmdk`（v1.1 的解包流程负责识别；
-  `.vhd` 由 `QemuConfig` 用 `qemu-img` 转换，导入器本身对未知扩展名走通用磁盘路径）。
-- 建 VM：磁盘直接使用；`vmdk/vhd/vdi/qcow` 用随包 `qemu-img convert -O qcow2`
-  转换；只有 ISO 时用 `qemu-img create` 建 16 GiB qcow2 安装盘。
-- 启动：有 ISO 时 `-boot d`，否则从磁盘启动；`-cdrom` 挂载 ISO；
-  目录里有 `vmlinuz`/`bzImage` + initramfs 时用 `-kernel/-initrd/-append` 直接引导。
+- 导入：`.iso/.img/.qcow2/.vhd/.vhdx/.vmdk/.vdi/.raw`；单文件镜像保留原扩展名
+  （`unpacked/disk.<ext>`），压缩包内的 `.iso/.vhd/.vhdx` 也按镜像条目解出。
+- 建 VM：磁盘直接使用；`vhd/vhdx/vmdk/vdi/qcow` 用随包 `qemu-img convert -O qcow2`
+  转换；只有 ISO 时用 `qemu-img create -f qcow2` 建稀疏安装盘（Windows 32 GiB，
+  其它 16 GiB）。
+- ISO 识别：`IsoInspector` 解析 ISO9660 主卷描述符（卷标）与根目录 / `SOURCES`
+  目录特征（`SETUP.EXE`、`BOOTMGR`、`INSTALL.WIM/ESD/SWM`、`I386`、El Torito）。
+- 启动：x86_64 QEMU，机器 `pc`，CPU `max`，IDE 磁盘，`-cdrom` 挂 ISO，有 ISO 时
+  `-boot d`，`e1000` 网卡，`qemu-xhci` + `usb-tablet`，`-vga std`；Windows 额外
+  `-rtc base=localtime`。目录里有 `vmlinuz`/`bzImage` + initramfs 时用
+  `-kernel/-initrd/-append` 直接引导。
 - 入口：系统库/导入页在有 QEMU 时直接打开 `QemuVncActivity`（否则回退文本控制台）；
   设备页的引擎卡片显示自检结果（如 `QEMU 11.1.4 · 已就绪`）。
-- Windows：不内置任何微软镜像，用户自备 ISO；纯 TCG 很慢，标注为实验性。
+- Windows：不内置任何微软镜像，用户自备 ISO；界面标注
+  **实验性：纯 TCG 软件模拟，较慢**。真实 Windows 桌面安装未验证。
 - 启动后在 `QemuVncActivity` 中自动连接本地 VNC 端口并显示画面。
+
+详见 `docs/windows-pc.md`。
 
 ## 4. 显示（三条路径，自动降级）
 
@@ -145,10 +153,14 @@ python3 scripts/qemu/verify-apk.py app/build/outputs/apk/release/*.apk --abi arm
 
 `.github/workflows/android-qemu.yml`（push、PR 到 main、手动）：
 
-- `release-arm64`：单元测试 → 组装 QEMU → `assembleRelease` → 验证 APK → 上传。
+- `release-arm64`：单元测试 → 组装 QEMU → `assembleRelease` → 验证 APK →
+  `check-16kb.py`（ELF LOAD 对齐 / zip 对齐）→ 上传。
 - `emulator-x86_64`：组装 x86_64 QEMU → 构建 `emulator` 变体与 test APK →
   在 API 35 x86_64 模拟器（3 GiB data 分区、纯软件加速）上跑 instrumentation
-  （版本、固件、VNC 画面）→ 启动应用抓自检日志和截图 → 上传证据。
+  （版本、页大小 ELF 审计、VNC 画面、PC/Windows 管线）→ 启动应用抓自检日志和截图 → 上传证据。
+- `emulator-16kb`（main push 或手动）：在真正的 16 KB 页镜像
+  `system-images;android-35;google_apis_ps16k;x86_64` 上确认
+  `getconf PAGE_SIZE` 为 16384，并运行 `PageSizeTest` + QEMU 版本测试。
 
 arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明是静态的
 （`readelf`：AArch64 ELF64 DYN + `/system/bin/linker64`），x86_64 走完整的
@@ -193,12 +205,16 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
 
 ## 9. 风险与未验证项
 
-- **16 KB page size**：Termux 的库按 4 KB 对齐；开启 16 KB 页的设备可能无法
-  映射。模拟器（API 35，4 KB 页）不受影响。
+- **16 KB page size**：两个 ABI 的全部 72 个 ELF、219 个 `PT_LOAD` 都是 16 KB
+  对齐（`p_align=0x4000`）；APK 打包对齐由 CI 的 `check-16kb.py` 检查，真实
+  16 KB 页模拟器（`google_apis_ps16k`）的验证结果见第 8 节。运行时仍会检测
+  设备页大小，不兼容时给出明确错误而不是崩溃。详见 `docs/16kb-page-size.md`。
 - **从应用私有目录加载库**：W^X 限制针对 `execve`，普通 `dlopen` 仍被允许
   （模拟器实测为准）。若未来收紧，备选是把库放进 `jniLibs` 并原地改写
   `DT_NEEDED`（脚本公开，QEMU 源码不修改）。
-- **Windows 实验性**：纯 TCG 很慢；能引导到哪一步以模拟器实测为准。
+- **Windows 实验性**：纯 TCG 很慢；ISO 挂载、建盘、启动参数与 VNC 画面已在
+  CI 用可引导 ISO 验证，但真实 Windows 安装/桌面未验证（用户需自备 Windows ISO）。
+  详见 `docs/windows-pc.md`。
 - **iOS**：无法启动，只做解析与档案（`docs/ios.md`）。
 - **自研 WebView JS 客户端**：协议子集与原生一致，但没有 in-guest 验证；
   noVNC 作为兜底。

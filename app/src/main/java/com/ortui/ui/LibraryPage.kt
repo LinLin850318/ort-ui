@@ -25,6 +25,7 @@ import com.itos.coui.layout.Item
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
 import com.ortui.OrtApp
+import com.ortui.model.ImageKind
 import com.ortui.model.SystemImage
 import com.ortui.model.human
 
@@ -76,6 +77,12 @@ fun LibraryPage(app: OrtApp, onStart: (SystemImage) -> Unit) {
                 Divider()
                 Item(summary = { Text(text = image.bootDisk.ifBlank { "无" }, kind = CouiTextKind.ItemSummary) }) {
                     Text(text = "可启动镜像", kind = CouiTextKind.ItemTitle)
+                }
+                if (image.kind == ImageKind.WINDOWS) {
+                    Divider()
+                    Item(trailing = { Text(text = "实验性", kind = CouiTextKind.ItemValue) }) {
+                        Text(text = "纯 TCG 软件模拟，较慢", kind = CouiTextKind.ItemTitle)
+                    }
                 }
                 if (image.matchedDevice.isNotBlank()) {
                     Divider()

@@ -51,6 +51,28 @@ fun SupportPage(config: ConfigRepository.State) {
             Item(
                 summary = {
                     Text(
+                        text = "支持 .iso / .img / .qcow2 / .vhd / .vhdx 导入；Windows ISO 按卷标与 sources/install.wim 等目录特征自动识别。不内置任何微软镜像，请自备 ISO。",
+                        kind = CouiTextKind.ItemSummary
+                    )
+                }
+            ) {
+                Text(text = "Windows PC 系统（实验性）", kind = CouiTextKind.ItemTitle)
+            }
+            Divider()
+            Item(
+                summary = {
+                    Text(
+                        text = "纯 TCG 软件模拟，较慢；VHD/VHDX 会先用 qemu-img 转成 qcow2，只有 ISO 时自动创建安装磁盘。启动后自动连接 VNC 画面。",
+                        kind = CouiTextKind.ItemSummary
+                    )
+                }
+            ) {
+                Text(text = "实验性：纯 TCG 软件模拟，较慢", kind = CouiTextKind.ItemTitle)
+            }
+            Divider()
+            Item(
+                summary = {
+                    Text(
                         text = "卡刷包 / 线刷包会先解包并转成可启动镜像；纯卡刷包或加密包仍可能无法直接引导。",
                         kind = CouiTextKind.ItemSummary
                     )

@@ -137,7 +137,7 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
     ) {
         Group(
             title = "导入系统镜像",
-            footer = "支持卡刷 zip（payload.bin / system.new.dat / system.img）、线刷 .tgz/.tar/.tar.md5、.img/.bin、.ipsw 识别。加密 .ozip 只识别不解密。"
+            footer = "支持卡刷 zip（payload.bin / system.new.dat / system.img）、线刷 .tgz/.tar/.tar.md5、.img/.bin、.iso/.qcow2/.vhd/.vhdx、.ipsw 识别。Windows ISO 会自动识别并标注实验性；加密 .ozip 只识别不解密。"
         ) {
             Item(summary = {
                 Text(text = "选择文件后自动体检、解包并转成可启动镜像", kind = CouiTextKind.ItemSummary)
