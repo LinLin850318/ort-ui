@@ -30,8 +30,8 @@ android {
         applicationId = "com.ortui.vm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 14
-        versionName = "1.9.1"
+        versionCode = 15
+        versionName = "1.9.2"
         vectorDrawables.useSupportLibrary = true
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

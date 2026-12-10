@@ -83,6 +83,11 @@ class QemuVncActivity : ComponentActivity() {
         )
     }
 
+    /** Eight seconds of black is long enough to say why, without waiting for the fallback. */
+    private val slowHint = Runnable {
+        if (!nativeFrameSeen) status.value = guestHint()
+    }
+
     private val nativeTimeout = Runnable {
         if (!nativeFrameSeen) {
             status.value = guestHint()
@@ -216,6 +221,7 @@ class QemuVncActivity : ComponentActivity() {
                 runOnUiThread { status.value = text }
             }
         })
+        handler.postDelayed(slowHint, 8_000L)
         handler.postDelayed(nativeTimeout, NATIVE_TIMEOUT_MS)
     }
 

@@ -34,7 +34,12 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         val dst: List<Extent>
     )
     private data class Partition(val name: String, val size: Long, val ops: List<Operation>)
-    private data class Manifest(val partitions: List<Partition>, val blockSize: Int, val dataStart: Long)
+    private data class Manifest(
+        val partitions: List<Partition>,
+        val blockSize: Int,
+        val dataStart: Long,
+        val damaged: List<Pair<String, String>> = emptyList()
+    )
 
     fun listPartitions(): List<PartitionInfo> =
         parse().partitions.map { PartitionInfo(it.name, it.size) }
@@ -49,6 +54,10 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         val targets = manifest.partitions.filter { only == null || it.name in only }
         val results = mutableListOf<Extracted>()
         val totalBytes = targets.sumOf { it.size.coerceAtLeast(0) }.coerceAtLeast(1)
+        // A partition whose metadata is broken must not take the other nine with it.
+        manifest.damaged.forEach { (where, why) ->
+            results += Extracted("损坏分区@$where", null, 0, false, "元数据无法解析：$why")
+        }
         var doneBytes = 0L
 
         // A vendor ROM's system_ext is 2–4 GB; failing after ten minutes of writes because the
@@ -283,6 +292,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
             val dataStart = headerSize + manifestSize + sigSize
             if (dataStart > raf.length()) throw IOException("payload 数据区偏移越界（$dataStart）")
             val partitions = mutableListOf<Partition>()
+            val damaged = mutableListOf<Pair<String, String>>()
             var blockSize = 4096
             val proto = Proto(manifestBytes)
             while (proto.hasMore()) {
@@ -298,7 +308,15 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 try {
                     when {
                         field == 3 && wire == 0 -> blockSize = proto.varint().toInt()
-                        field == 13 && wire == 2 -> partitions += parsePartition(proto.bytes())
+                        field == 13 && wire == 2 -> {
+                            val where = proto.offset().toString()
+                            val bytes = proto.bytes()
+                            try {
+                                partitions += parsePartition(bytes)
+                            } catch (e: IOException) {
+                                damaged += where to (e.message ?: "未知错误")
+                            }
+                        }
                         else -> proto.skip(wire)
                     }
                 } catch (e: IOException) {
@@ -307,8 +325,14 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 }
             }
             if (blockSize !in 512..65536) throw ManifestException("payload 块大小异常：$blockSize")
-            if (partitions.isEmpty()) throw ManifestException("payload manifest 里没有任何分区")
-            return Manifest(partitions, blockSize, dataStart)
+            if (partitions.isEmpty()) {
+                val why = damaged.firstOrNull()?.second
+                throw ManifestException(
+                    if (why == null) "payload manifest 里没有任何分区"
+                    else "所有分区元数据都无法解析：$why"
+                )
+            }
+            return Manifest(partitions, blockSize, dataStart, damaged)
         }
     }
 

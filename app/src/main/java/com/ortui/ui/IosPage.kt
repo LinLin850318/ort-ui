@@ -174,13 +174,20 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
             }
         }
 
-        val installedAppleFirmware = remember { AppleFirmware.detect(java.io.File(context.filesDir, "firmware-apple")) }
+        var firmwareRefresh by remember { mutableStateOf(0) }
+        val installedAppleFirmware = remember(firmwareRefresh) {
+            AppleFirmware.detect(java.io.File(context.filesDir, "firmware-apple"))
+        }
+        val ipadInstalled = remember(firmwareRefresh) { IpadFirmware.installed(context) }
         val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             notice = "正在复制固件成员…（几 GB，请保持前台）"
             Thread {
                 val message = AppleFirmware.installFromDirectory(context, uri)
-                android.os.Handler(android.os.Looper.getMainLooper()).post { notice = message }
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    notice = message
+                    firmwareRefresh++
+                }
             }.start()
         }
 
@@ -208,6 +215,8 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
             BasicText(
                 if (installedAppleFirmware.installable)
                     "已就绪：${installedAppleFirmware.system} · 板号 ${installedAppleFirmware.board.ifBlank { "未知" }}"
+                else if (ipadInstalled)
+                    "固件已下载到 ${IpadFirmware.dir(context).path} · 已交给 fwprep"
                 else
                     "尚未导入 iPadOS 固件：可从 Apple 直接拉取，或选择一个已解包的目录",
                 style = TextStyle(color = if (installedAppleFirmware.installable) Jade else TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)

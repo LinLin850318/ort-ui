@@ -108,12 +108,20 @@ class RomUnpacker(private val context: Context) {
         notes: MutableList<String>,
         onProgress: (Int, String) -> Unit
     ) {
-        ZipFile(file).use { zip ->
+        ZipOpen.open(file).use { zip ->
             val entries = zip.entries().toList().filterNot { it.isDirectory }
             val lower = entries.map { it.name.lowercase(Locale.US) to it }
 
             val payload = lower.firstOrNull { it.first.endsWith("payload.bin") }?.second
-            if (payload != null) {
+            // The payload is copied out before it is parsed, so the package and its images
+            // exist at once. Saying so up front beats "No space left on device" halfway.
+            val free = workDir.usableSpace
+            val enough = payload == null || payload.size <= 0 || free <= 0 ||
+                free > payload.size + (512L shl 20)
+            if (payload != null && !enough) {
+                notes += "存储空间不足：" + StorageGuard.gb(payload.size + (512L shl 20)) +
+                    " 需要，" + StorageGuard.gb(free) + " 可用，已跳过 payload.bin"
+            } else if (payload != null) {
                 onProgress(12, "解出 payload.bin")
                 val payloadFile = File(workDir, "payload.bin")
                 zip.getInputStream(payload).use { input ->

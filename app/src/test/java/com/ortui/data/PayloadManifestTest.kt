@@ -146,6 +146,21 @@ class PayloadManifestTest {
         assertTrue(result.single().note.contains("数据区不完整"))
     }
 
+    @Test fun oneBrokenPartitionDoesNotTakeTheOthersWithIt() {
+        val body = ByteArrayOutputStream()
+        body.write(intField(3, 4096))
+        body.write(lenField(13, partition("system", 4096, listOf(operation(0, 0, data.size.toLong(), listOf(extent(0, 1)))))))
+        // A partition whose name length runs past its own bytes: parse fails, the rest must not.
+        body.write(lenField(13, byteArrayOf(0x0A, 0x7F, 0x01)))
+        val file = payload(2, body.toByteArray(), data)
+        val out = tmp.newFolder("out-broken")
+        val result = PayloadExtractor(file, out).extract()
+        val system = result.firstOrNull { it.name == "system" }
+        assertTrue(system != null && system.supported)
+        assertTrue(result.any { !it.supported && it.note.contains("元数据") })
+        assertTrue(data.contentEquals(File(out, "system.img").readBytes()))
+    }
+
     @Test fun readsVersion1HeaderWithoutSignatureSize() {
         val file = payload(1, manifest(data), data)
         val parts = PayloadExtractor(file, tmp.newFolder("out3")).listPartitions()

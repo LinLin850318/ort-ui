@@ -2,6 +2,7 @@ package com.ortui.qemu
 
 import com.ortui.model.ApplePlatform
 import java.io.File
+import com.ortui.data.ZipOpen
 import java.util.zip.ZipFile
 
 /**
@@ -29,7 +30,7 @@ object IpswParser {
 
     fun parse(file: File): IpswInfo {
         val notes = mutableListOf<String>()
-        ZipFile(file).use { zip ->
+        ZipOpen.open(file).use { zip ->
             val entries = zip.entries().asSequence().filter { !it.isDirectory }.toList()
             val names = entries.map { it.name }
 

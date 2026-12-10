@@ -231,7 +231,7 @@ class PackageInspector(private val context: Context) {
     }
 
     private fun inspectZip(file: File, displayName: String, size: Long): InspectedPackage {
-        ZipFile(file).use { zip ->
+        ZipOpen.open(file).use { zip ->
             val entries = zip.entries().toList().filterNot { it.isDirectory }
                 .map { EntryInfo(it.name, it.size.coerceAtLeast(0)) }
             val names = entries.map { it.name }
