@@ -124,11 +124,16 @@ final class Gpu {
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
     private static List<String> options(Context c) {
         List<String> o = new ArrayList<>();
+        // Icons on iOS 26 live in Assets.car as compressed CG images. With
+        // CA_DISABLE_COMPRESSED_CG_IMAGES=1 the guest cannot decode a single one, and every
+        // Home Screen icon falls back to SpringBoard's grey placeholder while text still
+        // draws. The compatibility set keeps that flag; the default no longer does.
+        boolean compat = new File(Kernel.home(c), "images-compat").exists();
         Collections.addAll(o, "--gpu", SOCKET, "--gpu-not", "cameracaptured",
                 "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
-                "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
                 "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1");
+        if (compat) Collections.addAll(o, "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
         // iPhone14,7 is a 60 Hz panel. Do not overdrive the guest to this phone's 120/144 Hz:
         // each extra frame is a full Core Animation/Metal pipeline pass and is the main source
         // of first-boot and scrolling latency on Adreno. A file `gpu.refresh` may override it.

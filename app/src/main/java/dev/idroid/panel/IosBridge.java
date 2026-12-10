@@ -53,6 +53,23 @@ public final class IosBridge {
             if (enabled) flag.delete();
             else if (!flag.exists()) flag.createNewFile();
         } catch (java.io.IOException ignored) { }
+        // The old snapshots were drawn by the other pipeline; left in place they would be
+        // reused and the screen would look unchanged after the switch.
+        clearIconCache(c);
+    }
+
+    /** Full image decoding: what makes Assets.car icons draw instead of grey squares. */
+    public static boolean imagesFullEnabled(Context c) {
+        return !new File(Kernel.home(c), "images-compat").exists();
+    }
+
+    public static void setImagesFull(Context c, boolean full) {
+        File flag = new File(Kernel.home(c), "images-compat");
+        try {
+            if (full) flag.delete();
+            else if (!flag.exists()) flag.createNewFile();
+        } catch (java.io.IOException ignored) { }
+        clearIconCache(c);
     }
 
     /**
@@ -94,7 +111,8 @@ public final class IosBridge {
     public static String iconRepairReport(Context c) {
         int cleared = clearIconCache(c);
         boolean gpu = gpuEnabled(c);
-        return "已清理 " + cleared + " 处快照缓存；当前渲染模式：" + (gpu ? "GPU" : "CPU 兼容")
+        return "已清理 " + cleared + " 处快照缓存；渲染：" + (gpu ? "GPU" : "CPU 兼容")
+                + "，图像解码：" + (imagesFullEnabled(c) ? "完整" : "兼容")
                 + "。重启后 SpringBoard 会重建图标快照"
                 + (gpu ? "。" : "；CPU 模式下部分图标仍可能保留占位，切回 GPU 可恢复。");
     }

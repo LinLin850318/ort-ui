@@ -334,7 +334,25 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
         SectionLabel("显示修复")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column {
+                var imagesFull by remember { mutableStateOf(IosBridge.imagesFullEnabled(context)) }
                 MetaRow("渲染", if (gpu) "GPU / Vulkan" else "CPU / 兼容", if (gpu) Jade else TextMuted)
+                MetaRow("图像解码", if (imagesFull) "完整（Assets.car 图标）" else "兼容（图标可能占位）", if (imagesFull) Jade else TextMuted)
+                Spacer(Modifier.height(10.dp))
+                ActionButton(
+                    text = if (imagesFull) "切到图像兼容模式" else "开启完整图像解码",
+                    modifier = Modifier.fillMaxWidth(),
+                    primary = false,
+                    onClick = {
+                        imagesFull = !imagesFull
+                        IosBridge.setImagesFull(context, imagesFull)
+                        Toast.makeText(
+                            context,
+                            if (imagesFull) "已开启完整解码，重启 iOS 生效" else "已切兼容模式，重启 iOS 生效",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        IosBridge.restart(context)
+                    }
+                )
                 Spacer(Modifier.height(10.dp))
                 ActionButton(
                     text = if (gpu) "切到 CPU 兼容渲染" else "切回 GPU 渲染",
@@ -360,7 +378,7 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                 )
                 Spacer(Modifier.height(8.dp))
                 BasicText(
-                    "灰色圆角方块是 SpringBoard 的占位图，不是缺图标文件：快照服务没渲染成功就不会自动重试。上面的重建会清掉 IconsCache、IconServices、SplashBoard 与 Widget 快照，重启后由 SpringBoard 重新生成。",
+                    "灰色圆角方块是 SpringBoard 的占位图：iOS 26 的图标是 Assets.car 里的压缩图像，解码被关掉时一个也画不出来，文字却正常。默认已开启完整解码；个别机型若因此闪退，再切兼容模式。重建缓存会清掉 IconsCache、IconServices、SplashBoard 与 Widget 快照，重启后由 SpringBoard 重新生成。",
                     style = TextStyle(color = TextMuted.copy(alpha = 0.74f), fontSize = 9.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace)
                 )
             }
