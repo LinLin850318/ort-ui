@@ -4,6 +4,8 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.ortui.OrtApp
 import com.ortui.data.AndroidBootPlanner
 import com.ortui.data.BootImageException
+import com.ortui.data.GsiRepair
 import com.ortui.data.RootBootExtractor
 import com.ortui.model.PackageType
 import com.ortui.model.SystemImage
@@ -150,6 +153,50 @@ class BootActivity : ComponentActivity() {
                     )
                 }
                 Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionButton(
+                        "自动补文件",
+                        Modifier.weight(1f),
+                        false,
+                        onClick = {
+                            notice = "正在补通用描述文件并查找可用 boot…"
+                            Thread {
+                                val latest = app.repo.byId(image.id) ?: image
+                                val result = GsiRepair.autoFill(app, latest, app.repo.images.value)
+                                runOnUiThread {
+                                    app.repo.upsert(result.image)
+                                    scanKey++
+                                    checked = result.image.bootable
+                                    notice = result.summary().ifBlank { "没有可补的内容" }
+                                    Toast.makeText(app, if (result.ok) "已补齐启动条件" else "仍有缺件，见页面说明", Toast.LENGTH_LONG).show()
+                                }
+                            }.start()
+                        }
+                    )
+                    val picker = rememberLauncherForActivityResult(
+                        ActivityResultContracts.OpenMultipleDocuments()
+                    ) { uris ->
+                        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+                        notice = "正在导入所选文件…"
+                        Thread {
+                            val latest = app.repo.byId(image.id) ?: image
+                            val result = GsiRepair.manual(app, latest, uris)
+                            runOnUiThread {
+                                app.repo.upsert(result.image)
+                                scanKey++
+                                checked = result.image.bootable
+                                notice = result.summary()
+                            }
+                        }.start()
+                    }
+                    ActionButton(
+                        "手动补文件",
+                        Modifier.weight(1f),
+                        false,
+                        onClick = { picker.launch(arrayOf("*/*")) }
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
                 ActionButton(
                     if (checked) "尝试启动（实验性）" else "检查并尝试修复",
                     Modifier.fillMaxWidth(),
@@ -169,7 +216,7 @@ class BootActivity : ComponentActivity() {
                 )
                 Spacer(Modifier.height(10.dp))
                 BasicText(
-                    "纯 Google GSI 只有 system.img，必须补 boot.img（可从有 Root 的本机提取）和匹配的 vendor/HAL。缺少任何一项都会明确报错，不会黑屏假启动。",
+                    "纯 Google GSI 只有 system.img：自动补文件会写入 fstab / 分区表 / cmdline / 最小 ramdisk，并从库内或 Root 提取可用的 boot.img；手动补文件可选你自己的 boot、vendor。缺少内核时启动会直接报错，不会黑屏。",
                     style = TextStyle(color = TextMuted.copy(alpha = 0.7f), fontSize = 10.sp, lineHeight = 16.sp)
                 )
             }

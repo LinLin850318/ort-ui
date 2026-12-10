@@ -39,7 +39,9 @@ fun DevicePage(
     config: ConfigRepository.State,
     selected: DeviceProfile?,
     onSelect: (DeviceProfile) -> Unit,
-    onStart: (DeviceProfile) -> Unit
+    onStart: (DeviceProfile) -> Unit,
+    themeMode: Int = 0,
+    onThemeMode: (Int) -> Unit = {}
 ) {
     val qemuReport by QemuSelfCheck.report.collectAsState()
     Column(
@@ -73,6 +75,40 @@ fun DevicePage(
                 label = "FREE DISK",
                 modifier = Modifier.weight(1f)
             )
+        }
+
+        SectionLabel("外观", if (themeMode == 0) "跟随系统" else if (themeMode == 1) "浅色" else "深色")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(TextMain.copy(alpha = 0.05f))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                listOf("跟随系统", "浅色", "深色").forEachIndexed { index, label ->
+                    val active = themeMode == index
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(if (active) Jade.copy(alpha = 0.18f) else androidx.compose.ui.graphics.Color.Transparent)
+                            .clickable { onThemeMode(index) }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(
+                            label,
+                            style = TextStyle(
+                                color = if (active) Jade else TextMuted,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal
+                            )
+                        )
+                    }
+                }
+            }
         }
 
         SectionLabel("本机", "${caps.manufacturer} ${caps.model}".trim())

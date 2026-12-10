@@ -36,12 +36,21 @@ import com.ortui.model.ImageKind
 import com.ortui.qemu.QemuLocator
 import com.ortui.qemu.QemuVncActivity
 
+/** 0 follows the system, 1 forces light, 2 forces dark. */
+fun themeOf(mode: Int): Boolean? = when (mode) {
+    1 -> false
+    2 -> true
+    else -> null
+}
+
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences("ort-ui", MODE_PRIVATE)
         setContent {
-            OrtTheme {
+            var themeMode by rememberSaveable { mutableIntStateOf(prefs.getInt("theme-mode", 0)) }
+            OrtTheme(darkTheme = themeOf(themeMode)) {
                 val app = application as OrtApp
                 var tabIndex by rememberSaveable { mutableIntStateOf(0) }
                 var selectedProfileId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -86,7 +95,7 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                         bottomBar = {
-                            FusionDock(tab) { chosen -> tabIndex = chosen.ordinal }
+                            LiquidDock(tab) { chosen -> tabIndex = chosen.ordinal }
                         }
                     ) { padding ->
                         AnimatedContent(
@@ -108,6 +117,11 @@ class MainActivity : ComponentActivity() {
                                     AppTab.DEVICE -> DevicePage(
                                         caps = app.caps,
                                         config = config,
+                                        themeMode = themeMode,
+                                        onThemeMode = { mode ->
+                                            themeMode = mode
+                                            prefs.edit().putInt("theme-mode", mode).apply()
+                                        },
                                         selected = selectedProfile,
                                         onSelect = { selectedProfileId = it.id },
                                         onStart = { profile ->

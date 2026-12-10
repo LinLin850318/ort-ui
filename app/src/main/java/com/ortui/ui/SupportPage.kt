@@ -24,12 +24,23 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.ortui.data.ConfigRepository
+import com.ortui.data.PlatformDoctor
 import com.ortui.model.PlatformSupport
 import com.ortui.model.SupportState
 
 @Composable
 fun SupportPage(config: ConfigRepository.State) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var expanded by remember { mutableStateOf<String?>(null) }
+    val checks = remember {
+        PlatformDoctor.platforms.map { (id, _) -> PlatformDoctor.check(context, id) }
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -42,44 +53,44 @@ fun SupportPage(config: ConfigRepository.State) {
             Column {
                 PlatformSupport.appleTargets.forEachIndexed { index, target ->
                     if (index > 0) SupportDivider()
-                    SupportRow(
-                        badge = target.platform.short,
-                        title = "${target.title} · ${target.minVersion}+",
-                        meta = target.engine,
-                        state = target.state
-                    )
+                    SupportRow(target.platform.short, "${target.title} · ${target.minVersion}+", target.engine, target.state)
                 }
             }
         }
 
-        SectionLabel("Android", "API 37")
+        SectionLabel("逐项检查", "点开看缺什么")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column {
-                SupportRow("AOSP", "Android 12–17 / LineageOS", "QEMU virtio · 分区直启", SupportState.READY)
-                SupportDivider()
-                SupportRow("GSI", "ARM64 + GMS · Android 17", "GKI 内核 · vendor / HWC 必需", SupportState.EXPERIMENTAL)
-                SupportDivider()
-                SupportRow("UML", "Andarium / 原生用户空间", "UML 内核 · 无 CPU 全系统模拟", SupportState.CATALOG)
-                SupportDivider()
-                SupportRow("ROM", "HyperOS / ColorOS / One UI", "boot + system / vendor 解包", SupportState.EXPERIMENTAL)
-            }
-        }
-
-        SectionLabel("Desktop")
-        GlassPanel(Modifier.fillMaxWidth()) {
-            Column {
-                SupportRow("Linux", "vmlinuz + initrd + rootfs", "QEMU · virtio", SupportState.READY)
-                SupportDivider()
-                SupportRow("PC", "Windows / Linux ISO", "x86_64 · qcow2 / vhd", SupportState.EXPERIMENTAL)
-                SupportDivider()
-                SupportRow("Harmony", "OpenHarmony 标准镜像", "开发板 .img / .bin", SupportState.CATALOG)
+                checks.forEachIndexed { index, check ->
+                    if (index > 0) SupportDivider()
+                    Column(Modifier.fillMaxWidth().clickable {
+                        expanded = if (expanded == check.id) null else check.id
+                    }) {
+                        SupportRow(check.id.take(4).uppercase(), check.title, check.engine, check.state)
+                        if (expanded == check.id) {
+                            Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                                check.requirements.forEach { req ->
+                                    MetaRow(req.label, req.detail, if (req.ok) Jade else Color(0xFFFFB86B))
+                                }
+                                if (check.refusal.isNotBlank()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    BasicText(
+                                        check.refusal,
+                                        style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
         SectionLabel("引擎")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column {
-                MetaRow("QEMU", "ARM64 / x86_64", Jade)
+                val qemu = com.ortui.qemu.QemuLocator.hasAny(context)
+                MetaRow("QEMU", if (qemu) "已打包" else "未打包（本包只做检查与准备）", if (qemu) Jade else Color(0xFFFFB86B))
                 MetaRow("iDroid", "arm64 原生用户空间", Jade)
                 MetaRow("UML", "需 Kernarium 运行时", TextMuted)
                 MetaRow("机型配置", "${config.profiles.size} 条 · ${config.source.label}", TextMuted)
@@ -88,7 +99,7 @@ fun SupportPage(config: ConfigRepository.State) {
 
         Spacer(Modifier.height(10.dp))
         BasicText(
-            "UML 与 macOS 仅在清单层开放；没有对应运行时或设备树时，启动会被明确拒绝。",
+            "状态来自本机实测：引擎缺失、分区缺失、架构不符都会逐条列出，不会用「支持」掩盖。",
             style = TextStyle(
                 color = TextMuted.copy(alpha = 0.72f),
                 fontSize = 10.sp,

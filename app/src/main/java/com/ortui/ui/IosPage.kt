@@ -2,6 +2,8 @@ package com.ortui.ui
 
 import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ortui.model.ApplePlatform
 import com.ortui.model.PlatformSupport
+import com.ortui.data.AppleFirmware
 import dev.idroid.panel.IosBridge
 import dev.idroid.panel.MainActivity
 
@@ -64,7 +67,7 @@ fun IosPage() {
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
-                .background(androidx.compose.ui.graphics.Color(0xFF12161A))
+                .background(InkRaised)
                 .padding(4.dp)
         ) {
             ApplePlatform.entries.forEachIndexed { index, item ->
@@ -160,22 +163,45 @@ fun IosPage() {
             }
         }
 
+        val installedAppleFirmware = remember { AppleFirmware.detect(java.io.File(context.filesDir, "firmware-apple")) }
+        val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            notice = "正在复制固件成员…（几 GB，请保持前台）"
+            Thread {
+                val message = AppleFirmware.installFromDirectory(context, uri)
+                android.os.Handler(android.os.Looper.getMainLooper()).post { notice = message }
+            }.start()
+        }
+
         Spacer(Modifier.height(12.dp))
         ActionButton(
             text = when {
                 platform == ApplePlatform.IOS && !firmware -> "打开 iDroid 向导"
                 platform == ApplePlatform.IOS -> "进入 iOS"
-                else -> "检查 ${target.platform.short} 支持"
+                platform == ApplePlatform.IPADOS -> "选择已解包的 iPadOS 固件目录"
+                else -> "选择 macOS 恢复镜像目录（会说明缺口）"
             },
             modifier = Modifier.fillMaxWidth(),
             onClick = {
-                if (platform == ApplePlatform.IOS) {
-                    context.startActivity(Intent(context, MainActivity::class.java))
-                } else {
-                    notice = PlatformSupport.refusal(target)
+                when (platform) {
+                    ApplePlatform.IOS -> context.startActivity(Intent(context, MainActivity::class.java))
+                    ApplePlatform.MACOS -> {
+                        notice = AppleFirmware.macRefusal()
+                    }
+                    ApplePlatform.IPADOS -> pickFolder.launch(null)
                 }
             }
         )
+        if (platform == ApplePlatform.IPADOS) {
+            Spacer(Modifier.height(8.dp))
+            BasicText(
+                if (installedAppleFirmware.installable)
+                    "已就绪：${installedAppleFirmware.system} · 板号 ${installedAppleFirmware.board.ifBlank { "未知" }}"
+                else
+                    "尚未导入 iPadOS 固件：选择一个解包后的目录（含 System .dmg.aea、cryptex 与 DeviceTree.*.im4p）",
+                style = TextStyle(color = if (installedAppleFirmware.installable) Jade else TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            )
+        }
 
         SectionLabel("能力")
         GlassPanel(Modifier.fillMaxWidth()) {

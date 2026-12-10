@@ -70,8 +70,30 @@ final class FirmwareInstall {
         if (p != null) p.destroy();
     }
 
+    /**
+     * A firmware whose members are not the built-in iPhone14,7 ones: iPadOS and Mac IPSWs
+     * name their images differently, and the device tree belongs to that board. The stock
+     * path passes null and keeps fwprep's defaults.
+     */
+    static final class Spec {
+        final String system, cryptex, deviceTree;  // member file names inside the firmware dir
+        final boolean noCryptex;
+
+        Spec(String system, String cryptex, String deviceTree, boolean noCryptex) {
+            this.system = system;
+            this.cryptex = cryptex;
+            this.deviceTree = deviceTree;
+            this.noCryptex = noCryptex;
+        }
+    }
+
     /** Runs the install to its end; returns whether the root is in place. */
     boolean run() {
+        return run(null, FirmwareDownload.dir(context));
+    }
+
+    /** Runs the install of `firmware` with `spec`; returns whether the root is in place. */
+    boolean run(Spec spec, File firmware) {
         status.phase = Phase.RUNNING;
         status.step = -1;
         status.done = 0;
@@ -81,10 +103,30 @@ final class FirmwareInstall {
         String libs = context.getApplicationInfo().nativeLibraryDir;
         String lastError = null;
         try {
-            ProcessBuilder b = new ProcessBuilder(libs + "/libfwprep.so", "install",
-                    "-firmware", FirmwareDownload.dir(context).getPath(),
-                    "-root", staging.getPath(),
-                    "-ikernel", libs + "/libikernel.so")
+            java.util.List<String> cmd = new java.util.ArrayList<>();
+            cmd.add(libs + "/libfwprep.so");
+            cmd.add("install");
+            cmd.add("-firmware");
+            cmd.add(firmware.getPath());
+            cmd.add("-root");
+            cmd.add(staging.getPath());
+            cmd.add("-ikernel");
+            cmd.add(libs + "/libikernel.so");
+            if (spec != null) {
+                cmd.add("-system");
+                cmd.add(spec.system);
+                if (spec.noCryptex) {
+                    cmd.add("-no-cryptex");
+                } else if (spec.cryptex != null) {
+                    cmd.add("-cryptex");
+                    cmd.add(spec.cryptex);
+                }
+                if (spec.deviceTree != null) {
+                    cmd.add("-devicetree");
+                    cmd.add(spec.deviceTree);
+                }
+            }
+            ProcessBuilder b = new ProcessBuilder(cmd)
                     .directory(home)
                     .redirectError(new File(home, "fwprep.log"));
             process = b.start();

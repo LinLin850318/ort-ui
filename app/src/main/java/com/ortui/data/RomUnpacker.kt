@@ -141,14 +141,23 @@ class RomUnpacker(private val context: Context) {
                 }
                 val ctx = coroutineContext
                 val extractor = PayloadExtractor(payloadFile, workDir)
-                val extracted = extractor.extract(
-                    onProgress = { message, pct -> onProgress(12 + pct * 55 / 100, message) },
-                    isActive = { ctx.isActive }
-                )
-                extracted.forEach {
-                    if (!it.supported) notes += "${it.name}：${it.note}"
+                try {
+                    val extracted = extractor.extract(
+                        onProgress = { message, pct -> onProgress(12 + pct * 55 / 100, message) },
+                        isActive = { ctx.isActive }
+                    )
+                    extracted.forEach {
+                        if (!it.supported) notes += "${it.name}：${it.note}"
+                    }
+                } catch (e: PayloadExtractor.ManifestException) {
+                    // A vendor payload whose metadata is not the public layout is reported
+                    // partition-level, and the other entries of the package still unpack.
+                    notes += "payload.bin 元数据无法解析：${e.message}"
+                } catch (e: java.io.IOException) {
+                    notes += "payload.bin 解包中断：${e.message}"
+                } finally {
+                    payloadFile.delete()
                 }
-                payloadFile.delete()
             }
 
             // system.new.dat(.br) + transfer.list（也覆盖 vendor/product 等同构分区）
