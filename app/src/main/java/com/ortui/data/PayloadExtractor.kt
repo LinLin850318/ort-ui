@@ -105,6 +105,10 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
 
         var unsupported = ""
         var written = 0L
+        // One buffer for the whole partition. Vendor payloads often split an image into
+        // hundreds of thousands of small operations; a fresh 8 MB array per operation turned
+        // "system" into an allocation storm that looked exactly like a hang.
+        val buffer = ByteArray(8 * 1024 * 1024)
         try {
             RandomAccessFile(target, "rw").use { out ->
                 out.setLength(expected)
@@ -115,16 +119,20 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                             throw IOException("payload 数据区不完整：" + part.name + " 的操作超出文件末尾")
                         when (op.type) {
                             0 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { data ->
-                                written += copyExtents(sink, op.dst, manifest.blockSize, data, op.dataLength, expected, written, onProgress)
+                                written += copyExtents(sink, op.dst, manifest.blockSize, data, op.dataLength, expected, written, buffer, onProgress)
                             }
                             1 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { raw ->
-                                BZip2CompressorInputStream(raw).use { data ->
-                                    written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, onProgress)
+                                java.io.BufferedInputStream(raw, 256 * 1024).use { buffered ->
+                                    BZip2CompressorInputStream(buffered).use { data ->
+                                        written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, onProgress)
+                                    }
                                 }
                             }
                             8 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { raw ->
-                                XZInputStream(raw).use { data ->
-                                    written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, onProgress)
+                                java.io.BufferedInputStream(raw, 256 * 1024).use { buffered ->
+                                    XZInputStream(buffered).use { data ->
+                                        written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, onProgress)
+                                    }
                                 }
                             }
                             6 -> {
@@ -165,12 +173,12 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         length: Long,
         partitionSize: Long,
         already: Long,
+        buffer: ByteArray,
         onProgress: (Long) -> Unit
     ): Long {
         var remaining = length
         var total = 0L
         var nextReport = 16L * 1024 * 1024
-        val buffer = ByteArray(8 * 1024 * 1024)
         val wrapped = java.nio.ByteBuffer.wrap(buffer)
         for (extent in dst) {
             var pos = extent.startBlock * blockSize

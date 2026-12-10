@@ -1,6 +1,7 @@
 package com.ortui.data
 
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -29,58 +30,92 @@ object IpadFirmware {
 
     data class Member(val name: String, val size: Long, val compressed: Long, val offset: Long, val method: Int)
 
-    private const val INDEX_IPAD = "https://api.ipsw.me/v4/ipad?type=ipsw"
+    private const val DEVICE = "https://api.ipsw.me/v4/device"
+    private const val DEVICES = "https://api.ipsw.me/v4/devices"
 
-    /** The iPads this can prepare: identifier → board config used for the device tree name. */
-    val devices: Map<String, String> = mapOf(
-        "iPad14,3" to "t8020ap",
-        "iPad14,4" to "t8020ap",
-        "iPad14,5" to "t8130ap",
-        "iPad14,6" to "t8130ap",
-        "iPad16,3" to "t8130ap",
-        "iPad16,4" to "t8130ap",
-        "iPad13,18" to "t8103ap",
-        "iPad13,19" to "t8103ap"
-    )
+    data class Model(val identifier: String, val name: String, val board: String) {
+        val display: String get() = if (name.isBlank()) identifier else "$name · $identifier"
+    }
 
     fun installed(context: android.content.Context): Boolean {
-        val dir = File(context.filesDir, "firmware-ipad")
+        val dir = dir(context)
         return dir.isDirectory && dir.listFiles()?.any { it.name.endsWith(".dmg.aea") } == true
     }
 
     fun dir(context: android.content.Context): File =
         File(context.filesDir, "firmware-ipad").apply { mkdirs() }
 
-    /** Current releases, newest first; empty with the reason when the index is unreachable. */
-    fun latest(limit: Int = 12): Pair<List<Release>, String?> {
-        val text = runCatching { http(INDEX_IPAD) }.getOrElse { return emptyList<Release>() to "无法连接更新索引：${it.message}" }
-        val list = runCatching { parse(text) }.getOrElse { return emptyList<Release>() to "索引格式无法解析：${it.message}" }
-        if (list.isEmpty()) return emptyList<Release>() to "索引里没有 iPadOS 版本"
+    /**
+     * The iPads the index knows about, newest generation first. Uses the device list and then
+     * the per-device firmware list, which are the two endpoints ipsw.me actually serves —
+     * `/v4/ipad` does not exist and answers plain text, which used to surface as
+     * "Value … of type java.lang.String cannot be converted to JSONArray".
+     */
+    fun models(limit: Int = 6): Pair<List<Model>, String?> {
+        val text = runCatching { http(DEVICES) }.getOrElse {
+            return emptyList<Model>() to "无法连接更新索引：${it.message}"
+        }
+        val list = runCatching { parseDevices(text) }.getOrElse {
+            return emptyList<Model>() to "索引格式无法解析：${it.message}"
+        }
+        if (list.isEmpty()) return emptyList<Model>() to "索引里没有 iPad"
+        return list.sortedByDescending { generation(it.identifier) }.take(limit) to null
+    }
+
+    /** The current releases of one iPad, newest version first. */
+    fun releases(model: Model, limit: Int = 3): Pair<List<Release>, String?> {
+        val text = runCatching { http("$DEVICE/${model.identifier}?type=ipsw") }.getOrElse {
+            return emptyList<Release>() to "无法读取 ${model.identifier}：${it.message}"
+        }
+        val list = runCatching { parseFirmwares(text, model) }.getOrElse {
+            return emptyList<Release>() to "版本列表无法解析：${it.message}"
+        }
+        if (list.isEmpty()) return emptyList<Release>() to "${model.identifier} 没有可用的固件"
         val newest = list.groupBy { it.version }.toSortedMap(compareByDescending { it }).values
             .mapNotNull { group -> group.maxByOrNull { it.size } }
         return newest.take(limit) to null
     }
 
-    internal fun parse(json: String): List<Release> {
-        val array = JSONArray(json)
-        val out = mutableListOf<Release>()
+    internal fun parseDevices(json: String): List<Model> {
+        val array = JSONArray(json.trim())
+        val out = mutableListOf<Model>()
         for (i in 0 until array.length()) {
             val o = array.optJSONObject(i) ?: continue
-            val url = o.optString("url")
-            if (!url.contains("apple.com")) continue
             val identifier = o.optString("identifier")
-            out += Release(
+            if (!identifier.startsWith("iPad")) continue
+            out += Model(
                 identifier = identifier,
                 name = o.optString("name"),
-                version = o.optString("version"),
-                build = o.optString("buildid"),
-                url = url,
-                size = o.optLong("size"),
-                board = devices[identifier] ?: ""
+                board = o.optString("boardconfig").lowercase(java.util.Locale.US)
             )
         }
         return out
     }
+
+    internal fun parseFirmwares(json: String, model: Model): List<Release> {
+        val root = JSONObject(json.trim())
+        val firmwares = root.optJSONArray("firmwares") ?: JSONArray()
+        val out = mutableListOf<Release>()
+        for (i in 0 until firmwares.length()) {
+            val o = firmwares.optJSONObject(i) ?: continue
+            val url = o.optString("url")
+            if (!url.contains("apple.com")) continue
+            out += Release(
+                identifier = model.identifier,
+                name = model.name,
+                version = o.optString("version"),
+                build = o.optString("buildid"),
+                url = url,
+                size = o.optLong("size"),
+                board = model.board
+            )
+        }
+        return out
+    }
+
+    /** iPad14,3 → 14.3; used only to order models, never to claim support. */
+    internal fun generation(identifier: String): Double =
+        identifier.removePrefix("iPad").replace(',', '.').toDoubleOrNull() ?: 0.0
 
     /**
      * Downloads the three members fwprep installs. Progress is (label, 0..100); the caller
@@ -93,7 +128,10 @@ object IpadFirmware {
         isActive: () -> Boolean = { true }
     ): String {
         into.mkdirs()
-        val total = release.size
+        // The index does not always carry the size; Apple's Content-Range does.
+        val total = release.size.takeIf { it > 1024 * 1024 }
+            ?: fetch(release.url, 0, 0)?.second?.takeIf { it > 1024 * 1024 }
+            ?: return "无法读取固件大小"
         val tailStart = (total - 1 - 128 * 1024).coerceAtLeast(0)
         val tail = fetch(release.url, tailStart, total - 1) ?: return "无法读取固件目录"
         val directory = runCatching { ZipDirectory.read(tail.first, tailStart) }

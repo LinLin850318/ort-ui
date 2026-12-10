@@ -212,65 +212,91 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                     "尚未导入 iPadOS 固件：可从 Apple 直接拉取，或选择一个已解包的目录",
                 style = TextStyle(color = if (installedAppleFirmware.installable) Jade else TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             )
+            var models by remember { mutableStateOf<List<IpadFirmware.Model>>(emptyList()) }
+            var chosen by remember { mutableStateOf<IpadFirmware.Model?>(null) }
             var releases by remember { mutableStateOf<List<IpadFirmware.Release>>(emptyList()) }
             var busy by remember { mutableStateOf(false) }
             var line by remember { mutableStateOf("") }
             val handler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+            LaunchedEffect(Unit) {
+                if (models.isEmpty()) {
+                    Thread {
+                        val (list, error) = IpadFirmware.models()
+                        handler.post {
+                            models = list
+                            chosen = chosen ?: list.firstOrNull()
+                            if (error != null) line = error
+                        }
+                    }.start()
+                }
+            }
             Spacer(Modifier.height(10.dp))
+            models.forEach { model ->
+                val active = model == chosen
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (active) Jade.copy(alpha = 0.12f) else androidx.compose.ui.graphics.Color.Transparent)
+                        .clickable { chosen = model }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicText(
+                        model.display,
+                        style = TextStyle(
+                            color = if (active) Jade else TextMain,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             ActionButton(
                 text = when {
                     busy -> line.ifBlank { "准备中…" }
+                    chosen == null -> "读取机型列表…"
                     else -> "从 Apple 拉取最新 iPadOS"
                 },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !busy,
+                enabled = !busy && chosen != null,
                 onClick = {
-                    if (!busy) {
-                        busy = true
-                        line = "查询最新版本…"
-                        Thread {
-                            val (list, error) = IpadFirmware.latest()
-                            handler.post { releases = list }
-                            if (error != null) {
-                                handler.post {
-                                    busy = false
-                                    line = error
-                                }
-                            } else {
-                                val release = list.firstOrNull()
-                                if (release == null) {
-                                    handler.post {
-                                        busy = false
-                                        line = "索引里没有可用的 iPadOS"
-                                    }
-                                } else {
-                                    val failure = IpadFirmware.download(
-                                        release = release,
-                                        into = IpadFirmware.dir(context),
-                                        onProgress = { label, percent ->
-                                            handler.post { line = "$label $percent%" }
-                                        }
-                                    )
-                                    if (failure.isNotEmpty()) {
-                                        handler.post {
-                                            busy = false
-                                            line = failure
-                                        }
-                                    } else {
-                                        handler.post { line = "下载完成，正在安装…" }
-                                        val installed = AppleFirmware.installDownloaded(context, IpadFirmware.dir(context))
-                                        handler.post {
-                                            busy = false
-                                            line = installed
-                                        }
-                                    }
-                                }
+                    val model = chosen ?: return@ActionButton
+                    if (busy) return@ActionButton
+                    busy = true
+                    line = "查询 ${model.identifier} 的最新版本…"
+                    Thread {
+                        val (list, error) = IpadFirmware.releases(model)
+                        if (error != null) {
+                            handler.post {
+                                busy = false
+                                line = error
                             }
-                        }.start()
-                    }
+                            return@Thread
+                        }
+                        handler.post { releases = list }
+                        val release = list.firstOrNull()
+                        if (release == null) {
+                            handler.post { busy = false; line = "没有可用的固件" }
+                            return@Thread
+                        }
+                        val failure = IpadFirmware.download(
+                            release = release,
+                            into = IpadFirmware.dir(context),
+                            onProgress = { label, percent -> handler.post { line = "$label $percent%" } }
+                        )
+                        if (failure.isNotEmpty()) {
+                            handler.post { busy = false; line = failure }
+                        } else {
+                            handler.post { line = "下载完成，正在安装…" }
+                            val installed = AppleFirmware.installDownloaded(context, IpadFirmware.dir(context))
+                            handler.post { busy = false; line = installed }
+                        }
+                    }.start()
                 }
             )
-            releases.take(2).forEach { release ->
+            releases.take(1).forEach { release ->
                 Spacer(Modifier.height(6.dp))
                 BasicText(
                     release.display + " · " + printfGb(release.size),

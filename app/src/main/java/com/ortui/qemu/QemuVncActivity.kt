@@ -59,6 +59,7 @@ class QemuVncActivity : ComponentActivity() {
     private val modeReason = mutableStateOf(fallback.reason)
     private val webUrl = mutableStateOf("")
     private var qemu: QemuProcess.Handle? = null
+    private var serialLog: java.io.File? = null
     private var client: RfbClient? = null
     private var bridge: VncWebSocketBridge? = null
     private var fullscreen = false
@@ -84,6 +85,7 @@ class QemuVncActivity : ComponentActivity() {
 
     private val nativeTimeout = Runnable {
         if (!nativeFrameSeen) {
+            status.value = guestHint()
             fallbackToWeb("原生 RFB ${NATIVE_TIMEOUT_MS / 1000}s 内没有收到像素")
         } else if (frame.brightPixels() == 0) {
             fallbackToWeb("原生 RFB 收到画面但全黑，自动切换 WebView RFB")
@@ -146,6 +148,7 @@ class QemuVncActivity : ComponentActivity() {
             try {
                 val config = QemuConfig.fromImage(this@QemuVncActivity, image)
                     .copy(dataDir = QemuLocator.dataDir(this@QemuVncActivity))
+                serialLog = config.serialLog
                 withContext(Dispatchers.Main) {
                     status.value = config.experimentalNote ?: "启动 QEMU…"
                 }
@@ -214,6 +217,14 @@ class QemuVncActivity : ComponentActivity() {
             }
         })
         handler.postDelayed(nativeTimeout, NATIVE_TIMEOUT_MS)
+    }
+
+    /** Why a started VM shows nothing: the serial log says more than a black rectangle. */
+    private fun guestHint(): String {
+        val log = serialLog ?: return "QEMU 已启动，客户机尚未输出画面"
+        val tail = runCatching { log.readLines().takeLast(3).joinToString(" · ") }.getOrDefault("")
+        return if (tail.isBlank()) "QEMU 已启动，客户机尚未输出画面（串口无输出）"
+        else "客户机尚未输出画面 · 串口：$tail"
     }
 
     private fun fallbackToWeb(reason: String) {
