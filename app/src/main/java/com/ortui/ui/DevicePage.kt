@@ -124,6 +124,10 @@ fun DevicePage(
                     if (qemuReport?.ok == true || (qemuReport == null && caps.engineReady)) Jade else TextMuted
                 )
             }
+            qemuReport?.let { report ->
+                HLine()
+                MetaRow("页大小 / 16 KB 兼容", report.pageSizeSummary)
+            }
         }
 
         SectionLabel("启动机型", "${config.profiles.size} · ${config.source.label}")

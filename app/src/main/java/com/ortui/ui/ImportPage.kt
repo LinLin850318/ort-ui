@@ -162,7 +162,7 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                 )
                 Spacer(Modifier.height(4.dp))
                 BasicText(
-                    "ZIP · IMG · TAR · IPSW · OZIP",
+                    "ZIP · IMG · TAR · ISO · QCOW2 · VHD · IPSW · OZIP",
                     style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 0.7.sp)
                 )
                 Spacer(Modifier.height(16.dp))

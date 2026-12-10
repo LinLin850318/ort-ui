@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import com.itos.coui.dialog.CouiDialogAction
 import com.itos.coui.dialog.Dialog
 import com.ortui.OrtApp
+import com.ortui.model.ImageKind
 import com.ortui.model.SystemImage
 import com.ortui.model.human
 
@@ -121,6 +122,14 @@ fun LibraryPage(app: OrtApp, onStart: (SystemImage) -> Unit, onDetails: (SystemI
                         MetaPill("ARCH", image.arch.ifBlank { "*" })
                         MetaPill("BOOT", image.bootDisk.ifBlank { "-" }.substringAfterLast('/'))
                         if (image.matchedDevice.isNotBlank()) MetaPill("DEV", image.matchedDevice)
+                    }
+
+                    if (image.kind == ImageKind.WINDOWS) {
+                        Spacer(Modifier.height(8.dp))
+                        BasicText(
+                            "Windows：纯 TCG 软件模拟，较慢（实验性）",
+                            style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        )
                     }
 
                     Spacer(Modifier.height(14.dp))

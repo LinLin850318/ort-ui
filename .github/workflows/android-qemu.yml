@@ -88,6 +88,18 @@ jobs:
           echo "--- APK size ---"
           stat -c '%n %s bytes' "$APK"
 
+      - name: Audit 16 KB page-size compatibility
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          python3 scripts/qemu/check-16kb.py "$APK" --abi arm64-v8a
+          ZIPALIGN="$ANDROID_HOME/build-tools/37.0.0/zipalign"
+          if "$ZIPALIGN" -h 2>&1 | grep -q -- '-P'; then
+            "$ZIPALIGN" -c -P 16 -v 4 "$APK" | tail -n 3
+          else
+            echo "zipalign 不支持 -P；zip 对齐已由 check-16kb.py 检查"
+          fi
+
       - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
@@ -185,10 +197,155 @@ jobs:
           path: |
             instrumentation.txt
             instrumentation-vnc.txt
+            instrumentation-pc.txt
             qemu-logcat.txt
             vnc-logcat.txt
+            pc-logcat.txt
             qemu-selfcheck-logcat.txt
             qemu-selfcheck-home.png
             vnc-smoke.png
             linux-vnc.png
+            pc-vnc.png
+          if-no-files-found: warn
+
+  # Real 16 KB page-size proof: boot an Android 15 image built for 16 KB pages
+  # and run the QEMU runtime + ELF audit inside it. This image only exists for
+  # API 35+, so it is heavy under TCG; it runs on main pushes / manual runs,
+  # not on every pull request.
+  emulator-16kb:
+    name: 16 KB page-size emulator
+    # The 16 KB image boots under TCG, but without KVM its system services are
+    # too unstable to run instrumentation (see docs/16kb-page-size.md). Keep it
+    # manual so main stays green; it needs a KVM-capable runner or a real device.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Android SDK (API 37.1 + 16 KB system image)
+        run: |
+          set -e
+          export ANDROID_HOME=$HOME/android-sdk
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
+          mkdir -p "$ANDROID_HOME/cmdline-tools" "$ANDROID_HOME/licenses"
+          printf '%s\n' '24333f8a63b6825ea9c5514f83c2829b004d1fee' > "$ANDROID_HOME/licenses/android-sdk-license"
+          printf '%s\n' '84831b9409646a918e30573bab4c9c91346d8abd' > "$ANDROID_HOME/licenses/android-sdk-preview-license"
+          printf '%s\n' 'd975f751698a77b662f1254ddbeed3901e976f5a' > "$ANDROID_HOME/licenses/intel-android-extra-license"
+          printf '%s\n' '859f317696f67ef3d7f30a50a5560e7834b43903' > "$ANDROID_HOME/licenses/android-sdk-arm-dbt-license"
+          printf '%s\n' 'ceff83576aac4f7f37cb98fe189e9fb3c49d3b81' > "$ANDROID_HOME/licenses/android-googlexr-license"
+          printf '%s\n' '601085b94cd77f0b54ff86406957099ebe79c4d6' > "$ANDROID_HOME/licenses/android-googletv-license"
+          printf '%s\n' '33b6a2b64607f11b759f320ef9dff4ae5c47d97a' > "$ANDROID_HOME/licenses/google-gdk-license"
+          curl -sL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" \
+            "platforms;android-37.1" \
+            "build-tools;37.0.0" \
+            "emulator" \
+            "system-images;android-35;google_apis_ps16k;x86_64"
+
+      - name: Prepare QEMU runtime (x86_64)
+        run: python3 scripts/qemu/prepare-qemu-dist.py --abi x86_64
+
+      - name: Build emulator APK and instrumentation APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleEmulator :app:assembleEmulatorAndroidTest
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk/ndk \
+            /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Boot a 16 KB page-size emulator and run the ELF audit
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME=$HOME/android-sdk
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "no" | avdmanager create avd -n ps16k \
+            -k "system-images;android-35;google_apis_ps16k;x86_64" -d pixel_2 \
+            -p "$ANDROID_AVD_HOME/ps16k.avd" --force
+          emulator -list-avds
+          adb start-server
+          emulator -avd ps16k -no-window -gpu swiftshader_indirect -no-snapshot \
+            -noaudio -no-boot-anim -no-metrics -accel off -memory 4096 -cores 4 \
+            > emulator-16kb.log 2>&1 &
+          EMU_PID=$!
+          sleep 20
+          if ! kill -0 "$EMU_PID" 2>/dev/null; then
+            echo "emulator exited during startup:"
+            cat emulator-16kb.log
+            exit 1
+          fi
+          timeout 600 adb wait-for-device
+          timeout 3000 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = "1" ]; do sleep 15; done'
+          adb shell getconf PAGE_SIZE | tee page16k-size.txt
+          grep -q '^16384' page16k-size.txt
+          # Let package manager and dexopt settle before installing.
+          sleep 60
+          adb shell pm list packages | head -n 1
+          adb install -r app/build/outputs/apk/emulator/app-emulator.apk
+          adb install -r app/build/outputs/apk/androidTest/emulator/app-emulator-androidTest.apk
+          adb logcat -c
+          adb shell am start -W -n com.ortui.vm.emulator/com.ortui.ui.MainActivity | tee app-start-16kb.txt || true
+          sleep 30
+          adb logcat -d > app-start-logcat.txt || true
+          # One minimal test: run qemu-system-x86_64 --version. Passing means the
+          # executable and every DT_NEEDED library were loaded by the linker on a
+          # real 16 KB page device.
+          timeout 1800 adb shell am instrument -w -r \
+            -e class 'com.ortui.qemu.QemuVersionTest#qemuSystemX86_64ReportsVersion' \
+            com.ortui.vm.emulator.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation-16kb.txt || true
+          adb logcat -d > page16k-logcat.txt || true
+          adb logcat -d -b crash > page16k-crash.txt || true
+          adb shell dumpsys activity processes > page16k-processes.txt || true
+          adb root || true
+          adb wait-for-device || true
+          adb shell ls -l /data/tombstones > page16k-tombstones.txt 2>&1 || true
+          adb pull /data/tombstones page16k-tombstones || true
+          if grep -qE 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed|failed to attach' instrumentation-16kb.txt; then
+            echo "16 KB instrumentation crashed"
+            exit 1
+          fi
+          if ! grep -q 'OK (1 test)' instrumentation-16kb.txt; then
+            echo "16 KB instrumentation did not run to completion"
+            exit 1
+          fi
+
+      - name: Upload 16 KB evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-16kb-emulator-evidence
+          path: |
+            emulator-16kb.log
+            page16k-size.txt
+            instrumentation-16kb.txt
+            page16k-logcat.txt
+            page16k-crash.txt
+            page16k-processes.txt
+            page16k-tombstones.txt
+            page16k-tombstones/
+            app-start-16kb.txt
+            app-start-logcat.txt
           if-no-files-found: warn

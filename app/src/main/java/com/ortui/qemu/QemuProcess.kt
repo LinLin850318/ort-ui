@@ -34,6 +34,7 @@ class QemuProcess(private val context: Context) {
             )
         }
         val libs = QemuLocator.libraries(context)
+        QemuRuntime.requirePageSizeCompatible(context, libs)
         val command = listOf(exe.absolutePath) + config.args()
         val builder = ProcessBuilder(command).redirectErrorStream(true)
         builder.environment()["LD_LIBRARY_PATH"] = libs.absolutePath

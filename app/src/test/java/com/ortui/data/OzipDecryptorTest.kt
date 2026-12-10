@@ -40,13 +40,13 @@ class OzipDecryptorTest {
 
         val out = temp.newFile("test.zip")
         val result = OzipDecryptor.decrypt(file, out)
-        assertTrue(result.keyName.isNotBlank())
+        assertTrue(result.zip)
         assertEquals(48L, result.output.length())
         assertEquals('P'.code.toByte(), result.output.readBytes()[0])
         assertEquals('K'.code.toByte(), result.output.readBytes()[1])
     }
 
-    @Test(expected = OzipException::class)
+    @Test(expected = OzipDecryptor.OzipException::class)
     fun unknownKeyFailsExplicitly() {
         val file = temp.newFile("unknown.ozip")
         RandomAccessFile(file, "rw").use { raf ->

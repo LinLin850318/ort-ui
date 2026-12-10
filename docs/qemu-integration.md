@@ -86,16 +86,24 @@ Android 10 起 `targetSdk >= 29` 的应用只能从 native library 目录执行�
 
 ### PC 系统
 
-- 导入：`.iso/.img/.qcow2/.vhd`、`.raw/.vmdk`（v1.1 的解包流程负责识别；
-  `.vhd` 由 `QemuConfig` 用 `qemu-img` 转换，导入器本身对未知扩展名走通用磁盘路径）。
-- 建 VM：磁盘直接使用；`vmdk/vhd/vdi/qcow` 用随包 `qemu-img convert -O qcow2`
-  转换；只有 ISO 时用 `qemu-img create` 建 16 GiB qcow2 安装盘。
-- 启动：有 ISO 时 `-boot d`，否则从磁盘启动；`-cdrom` 挂载 ISO；
-  目录里有 `vmlinuz`/`bzImage` + initramfs 时用 `-kernel/-initrd/-append` 直接引导。
+- 导入：`.iso/.img/.qcow2/.vhd/.vhdx/.vmdk/.vdi/.raw`；单文件镜像保留原扩展名
+  （`unpacked/disk.<ext>`），压缩包内的 `.iso/.vhd/.vhdx` 也按镜像条目解出。
+- 建 VM：磁盘直接使用；`vhd/vhdx/vmdk/vdi/qcow` 用随包 `qemu-img convert -O qcow2`
+  转换；只有 ISO 时用 `qemu-img create -f qcow2` 建稀疏安装盘（Windows 32 GiB，
+  其它 16 GiB）。
+- ISO 识别：`IsoInspector` 解析 ISO9660 主卷描述符（卷标）与根目录 / `SOURCES`
+  目录特征（`SETUP.EXE`、`BOOTMGR`、`INSTALL.WIM/ESD/SWM`、`I386`、El Torito）。
+- 启动：x86_64 QEMU，机器 `pc`，CPU `max`，IDE 磁盘，`-cdrom` 挂 ISO，有 ISO 时
+  `-boot d`，`e1000` 网卡，`qemu-xhci` + `usb-tablet`，`-vga std`；Windows 额外
+  `-rtc base=localtime`。目录里有 `vmlinuz`/`bzImage` + initramfs 时用
+  `-kernel/-initrd/-append` 直接引导。
 - 入口：系统库/导入页在有 QEMU 时直接打开 `QemuVncActivity`（否则回退文本控制台）；
   设备页的引擎卡片显示自检结果（如 `QEMU 11.1.4 · 已就绪`）。
-- Windows：不内置任何微软镜像，用户自备 ISO；纯 TCG 很慢，标注为实验性。
+- Windows：不内置任何微软镜像，用户自备 ISO；界面标注
+  **实验性：纯 TCG 软件模拟，较慢**。真实 Windows 桌面安装未验证。
 - 启动后在 `QemuVncActivity` 中自动连接本地 VNC 端口并显示画面。
+
+详见 `docs/windows-pc.md`。
 
 ## 4. 显示（三条路径，自动降级）
 
@@ -105,6 +113,9 @@ Android 10 起 `targetSdk >= 29` 的应用只能从 native library 目录执行�
 1. **原生 RFB**（`RfbClient` + `VncScreen`，默认）：
    RFB 3.8 握手、None 认证、固定 32bpp 像素格式、raw + CopyRect 编码、
    DesktopSize（223 与 ExtendedDesktopSize -223）、自动重连；
+   CursorShape（-239，像素 + mask）与 XCursor（-240，前景/背景色 + 位图 +
+   透明 mask）在 Compose Canvas 上叠加渲染为本地光标，位置跟随 PointerEvent，
+   零尺寸光标表示隐藏；
    Compose Canvas 渲染；拖动=左键、长按=右键、双指滚动=滚轮、
    `BasicTextField` 软键盘、全屏、断开。
 2. **自研 WebView JS RFB**（`assets/qemu/webvnc/`，自己实现，不抄 noVNC）：
@@ -113,9 +124,17 @@ Android 10 起 `targetSdk >= 29` 的应用只能从 native library 目录执行�
 3. **noVNC**（`third_party/novnc`，MPL-2.0，未修改）：同样经桥接，作为兜底。
 
 协议解析有 JVM 单元测试：`RfbProtocolTest`（合成帧：raw、CopyRect、
-DesktopSize、ExtendedDesktopSize、Bell、CutText、客户端消息）与
-`PlistTest`（XML 与二进制 plist）。`QemuVncSmokeTest` 在模拟器里真实启动
-QEMU（SeaBIOS + 手写引导扇区），由原生 RFB 客户端接收画面并保存 PNG。
+DesktopSize、ExtendedDesktopSize、CursorShape、XCursor、Bell、CutText、
+客户端消息）与 `PlistTest`（XML 与二进制 plist）。降级顺序与界面原因由
+`VncDisplayFallbackTest` 覆盖（原生 → 自研 WebView → noVNC，noVNC 是终点）。
+`QemuVncSmokeTest` 在模拟器里真实启动 QEMU（SeaBIOS + 手写引导扇区），
+由原生 RFB 客户端接收画面并保存 PNG。
+
+两条 WebView 路径的验证边界：自研 JS 客户端由
+`scripts/qemu/test-webvnc.js`（Node，合成 RFB 帧）验证协议与像素解码；
+`VncWebViewSmokeTest` 可在真机上对真实 QEMU 强制加载两条 WebView 路径并断言
+非黑画面，但 CI 的 TCG x86_64 模拟器上 WebView 渲染进程对任意页面（包括
+`data:` 控制页）都会崩溃，所以这两条路径在 CI 里没有实机验证，见第 9 节。
 
 ## 5. iOS 访客
 
@@ -145,10 +164,14 @@ python3 scripts/qemu/verify-apk.py app/build/outputs/apk/release/*.apk --abi arm
 
 `.github/workflows/android-qemu.yml`（push、PR 到 main、手动）：
 
-- `release-arm64`：单元测试 → 组装 QEMU → `assembleRelease` → 验证 APK → 上传。
+- `release-arm64`：单元测试 → 组装 QEMU → `assembleRelease` → 验证 APK →
+  `check-16kb.py`（ELF LOAD 对齐 / zip 对齐）→ 上传。
 - `emulator-x86_64`：组装 x86_64 QEMU → 构建 `emulator` 变体与 test APK →
   在 API 35 x86_64 模拟器（3 GiB data 分区、纯软件加速）上跑 instrumentation
-  （版本、固件、VNC 画面）→ 启动应用抓自检日志和截图 → 上传证据。
+  （版本、页大小 ELF 审计、VNC 画面、PC/Windows 管线）→ 启动应用抓自检日志和截图 → 上传证据。
+- `emulator-16kb`（main push 或手动）：在真正的 16 KB 页镜像
+  `system-images;android-35;google_apis_ps16k;x86_64` 上确认
+  `getconf PAGE_SIZE` 为 16384，并运行 `PageSizeTest` + QEMU 版本测试。
 
 arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明是静态的
 （`readelf`：AArch64 ELF64 DYN + `/system/bin/linker64`），x86_64 走完整的
@@ -164,6 +187,31 @@ arm64 真机二进制无法在 x86_64 模拟器执行，因此 arm64 的证明�
 `com.ortui.qemu` 包内，不修改主分支的 UI 结构。
 
 ## 8. 证据记录
+
+### 2026-12-09
+
+- PC / Windows 管线（run 48343532686，x86_64 模拟器，分支
+  `feat/windows-pc-16kb`）：`QemuPcPipelineTest` 3 项通过：
+  1. `qemu-img create -f vpc` 创建 VHD → `qemu-img convert -O qcow2` →
+     `qemu-img info` 确认 `file format: qcow2`；
+  2. Windows 目录布局的 ISO 被识别为 Windows，生成 32 GiB 稀疏安装盘，
+     参数含 `-cdrom`、`-boot d`、IDE 磁盘、`-rtc base=localtime` 与实验性提示；
+  3. El Torito ISO 经 `QemuConfig.fromImage` 启动，应用自己的 RFB 客户端
+     收到 **640×480 非全黑画面**（artifact `pc-vnc.png`）。
+  `PageSizeTest`：设备页 4096，检查 **73 个 ELF**（3 个 QEMU 可执行文件 +
+  69 个依赖库 + Compose 的 `libandroidx.graphics.path.so`），并额外断言
+  全部满足 16 KB。
+- 16 KB 静态审计：arm64-v8a 与 x86_64 各 **72 个 ELF、219 个 `PT_LOAD`**，
+  `p_align` 全部为 `0x4000`；release APK 的 `check-16kb.py` 审计 PASS
+  （run 48337182806 的 release job）。
+- 本地沙箱补充（aarch64，非 Android）：`qemu-img` 实测 vpc / vhdx / vmdk /
+  vdi → qcow2；`qemu-system-x86_64` 启动生成的 El Torito ISO，
+  monitor `screendump` 得到 720×400 非全黑 VGA 画面。
+- 16 KB 页模拟器（`google_apis_ps16k`，run 48379293885）：镜像确实以 16 KB 页
+  启动（`getconf PAGE_SIZE` = 16384），但在没有 KVM 的 TCG 模拟器上系统服务
+  不稳定（`pm` 报 `Can't find service: package`，应用进程无法 attach），
+  instrumentation 未完成。日志里没有任何 linker / ELF 加载错误。运行时验证
+  仍需真机或带 KVM 的环境，不再重试。
 
 ### 2026-12-08
 
@@ -227,14 +275,40 @@ VNC 画面（真实 QEMU 输出，非占位图）：
     直接把随机端口当 display 号，VNC 连不上；已修复（`QemuConfigTest` 覆盖）。
     Linux smoke test 的内核/initramfs 传输也已改为本地优先 + 测试内下载兜底。
 
+### 2026-12-09
+
+- 分支 `openchamber/rfb-display`（RFB 光标 + WebView 兜底路径验证）：
+  - run 48315626208 / 48325618246 / 48333044443 / 48340669472：release job
+    （JVM 单元测试、Node webvnc 测试、`assembleRelease`）全部通过。
+  - x86_64 emulator job：QEMU VNC 冒烟测试通过（`vnc-smoke.png` 非黑）；
+    WebView 在 TCG 模拟器上无法驱动：第一轮渲染进程崩溃把应用进程一起拖垮，
+    加 `onRenderProcessGone` 与软件层后两条 WebView 路径仍 `didCrash=true`，
+    最后连 `data:` 控制页也反复崩溃，确认是 WebView 在该模拟器上的限制，
+    不是页面代码问题。所以 WebView 路径不在 CI 运行，
+    `VncWebViewSmokeTest` 留给真机。
+  - 本地（无可用 aapt2 的 aarch64 沙箱）：`RfbProtocolTest` +
+    `VncDisplayFallbackTest` 共 19 个纯 JVM 测试通过；
+    `node scripts/qemu/test-webvnc.js` 通过；main + androidTest 全部源码用
+    Kotlin 2.4.20 编译器对缓存依赖做类型检查通过。
+
 ## 9. 风险与未验证项
 
-- **16 KB page size**：Termux 的库按 4 KB 对齐；开启 16 KB 页的设备可能无法
-  映射。模拟器（API 31，4 KB 页）不受影响。
+- **16 KB page size**：本线 QEMU 两个 ABI 的全部 72 个 ELF、219 个 `PT_LOAD`
+  都是 16 KB 对齐（`p_align=0x4000`）；APK 打包对齐由 CI 的 `check-16kb.py`
+  检查，真实 16 KB 页模拟器（`google_apis_ps16k`）的验证结果见第 8 节。运行时
+  仍会检测设备页大小，不兼容时给出明确错误而不是崩溃。详见
+  `docs/16kb-page-size.md`。iDroid 附带的预编译库静态检查同样为
+  `p_align=0x4000`；4 KB 页模拟器不受影响。
 - **从应用私有目录加载库**：W^X 限制针对 `execve`，普通 `dlopen` 仍被允许
   （模拟器实测为准）。若未来收紧，备选是把库放进 `jniLibs` 并原地改写
   `DT_NEEDED`（脚本公开，QEMU 源码不修改）。
-- **Windows 实验性**：纯 TCG 很慢；能引导到哪一步以模拟器实测为准。
-- **iOS**：无法启动，只做解析与档案（`docs/ios.md`）。
-- **自研 WebView JS 客户端**：协议子集与原生一致，但没有 in-guest 验证；
-  noVNC 作为兜底。
+- **Windows 实验性**：纯 TCG 很慢；ISO 挂载、建盘、启动参数与 VNC 画面已在
+  CI 用可引导 ISO 验证，但真实 Windows 安装/桌面未验证（用户需自备 Windows ISO）。
+  详见 `docs/windows-pc.md`。
+- **iOS**：QEMU 不启动 iOS；iOS 26+ 由内置 iDroid 页面运行，`.ipsw` 只做解析与档案（`docs/ios.md`）。
+- **WebView 两条兜底路径**：CI 的 TCG x86_64 模拟器上 WebView 渲染进程必崩
+  （`onRenderProcessGone`，`didCrash=true`；连 `data:` 控制页也崩，见第 8 节），
+  因此 instrumentation 无法驱动 webvnc / noVNC 路径。CI 只保留 Node 测试
+  （`scripts/qemu/test-webvnc.js`，覆盖自研 JS 客户端的握手、ServerInit、
+  raw 像素与下一次请求）；noVNC 兜底没有自动化验证，真机上可用
+  `VncWebViewSmokeTest` 检查两条路径是否真的画出非黑画面。

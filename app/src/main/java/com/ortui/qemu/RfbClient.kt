@@ -25,8 +25,9 @@ class RfbClient(
         fun onDesktopSize(width: Int, height: Int)
         fun onDisconnected(reason: String)
         fun onStatus(text: String) {}
-        /** -239/-240 光标形状；不实现时服务端通常回退为在帧缓冲内绘制光标。 */
-        fun onCursor(cursor: RfbProtocol.Rect.Cursor) {}
+
+        /** Local cursor shape; width or height 0 hides it. */
+        fun onCursor(hotX: Int, hotY: Int, width: Int, height: Int, argb: IntArray) {}
     }
 
     @Volatile
@@ -147,11 +148,8 @@ class RfbClient(
         out.write(
             RfbProtocol.setEncodingsMessage(
                 intArrayOf(
-                    RfbProtocol.ENCODING_RAW,
-                    RfbProtocol.ENCODING_COPY_RECT,
-                    RfbProtocol.ENCODING_DESKTOP_SIZE,
-                    RfbProtocol.ENCODING_RICH_CURSOR,
-                    RfbProtocol.ENCODING_X_CURSOR
+                    0, 1, -223,
+                    RfbProtocol.ENCODING_CURSOR_SHAPE, RfbProtocol.ENCODING_XCURSOR
                 )
             )
         )
@@ -179,7 +177,9 @@ class RfbClient(
                                 height = rect.height
                                 listener.onDesktopSize(rect.width, rect.height)
                             }
-                            is RfbProtocol.Rect.Cursor -> listener.onCursor(rect)
+                            is RfbProtocol.Rect.Cursor -> listener.onCursor(
+                                rect.hotX, rect.hotY, rect.width, rect.height, rect.argb
+                            )
                         }
                     }
                     requestUpdate(out, incremental = true)

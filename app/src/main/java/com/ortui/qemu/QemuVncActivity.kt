@@ -38,8 +38,6 @@ import kotlinx.coroutines.withContext
  */
 class QemuVncActivity : ComponentActivity() {
 
-    private enum class DisplayMode { NATIVE, WEB_CUSTOM, NOVNC }
-
     companion object {
         private const val TAG = "QemuVnc"
         private const val EXTRA_IMAGE = "image"
@@ -55,9 +53,10 @@ class QemuVncActivity : ComponentActivity() {
     }
 
     private val frame = FrameBuffer()
+    private val fallback = VncDisplayFallback()
     private val status = mutableStateOf("准备启动 QEMU…")
-    private val mode = mutableStateOf(DisplayMode.NATIVE)
-    private val modeReason = mutableStateOf("")
+    private val mode = mutableStateOf(fallback.path)
+    private val modeReason = mutableStateOf(fallback.reason)
     private val webUrl = mutableStateOf("")
     private var qemu: QemuProcess.Handle? = null
     private var client: RfbClient? = null
@@ -71,7 +70,8 @@ class QemuVncActivity : ComponentActivity() {
             readyCallback = {
                 runOnUiThread {
                     handler.removeCallbacksAndMessages(null)
-                    modeReason.value = "自研 WebView RFB 已连接"
+                    fallback.webConnected()
+                    modeReason.value = fallback.reason
                 }
                 Unit
             },
@@ -100,7 +100,7 @@ class QemuVncActivity : ComponentActivity() {
                     .background(Color.Black)
             ) {
                 when (mode.value) {
-                    DisplayMode.NATIVE -> VncScreen(
+                    VncDisplayFallback.Path.NATIVE -> VncScreen(
                         frame = frame,
                         status = status.value,
                         onPointer = { x, y, buttons -> client?.sendPointer(x, y, buttons) },
@@ -112,15 +112,16 @@ class QemuVncActivity : ComponentActivity() {
                         url = webUrl.value,
                         jsInterface = webJs,
                         onPageError = { error ->
-                            if (mode.value == DisplayMode.NOVNC) {
-                                modeReason.value = "noVNC 加载失败：$error"
+                            if (mode.value == VncDisplayFallback.Path.NOVNC) {
+                                fallback.noVncFailed("noVNC 加载失败：$error")
+                                modeReason.value = fallback.reason
                             } else {
                                 fallbackToNoVnc("自研 WebView 加载失败：$error")
                             }
                         }
                     )
                 }
-                if (mode.value != DisplayMode.NATIVE) {
+                if (mode.value != VncDisplayFallback.Path.NATIVE) {
                     BasicText(
                         modeReason.value,
                         style = TextStyle(color = Color.White, fontSize = 12.sp),
@@ -145,7 +146,9 @@ class QemuVncActivity : ComponentActivity() {
             try {
                 val config = QemuConfig.fromImage(this@QemuVncActivity, image)
                     .copy(dataDir = QemuLocator.dataDir(this@QemuVncActivity))
-                withContext(Dispatchers.Main) { status.value = "启动 QEMU…" }
+                withContext(Dispatchers.Main) {
+                    status.value = config.experimentalNote ?: "启动 QEMU…"
+                }
                 val handle = QemuProcess(this@QemuVncActivity).start(
                     config,
                     object : QemuProcess.Listener {
@@ -196,8 +199,10 @@ class QemuVncActivity : ComponentActivity() {
                 frame.resize(width, height)
             }
 
-            override fun onCursor(cursor: RfbProtocol.Rect.Cursor) {
-                frame.setCursor(cursor)
+            override fun onCursor(
+                hotX: Int, hotY: Int, width: Int, height: Int, argb: IntArray
+            ) {
+                frame.setCursor(hotX, hotY, width, height, argb)
             }
 
             override fun onDisconnected(reason: String) {
@@ -212,42 +217,47 @@ class QemuVncActivity : ComponentActivity() {
     }
 
     private fun fallbackToWeb(reason: String) {
-        if (mode.value != DisplayMode.NATIVE) return
-        modeReason.value = reason
+        if (fallback.path != VncDisplayFallback.Path.NATIVE) return
+        fallback.nativeFailed(reason)
+        modeReason.value = fallback.reason
         client?.stop()
         client = null
-        switchWeb(DisplayMode.WEB_CUSTOM)
+        switchWeb(VncDisplayFallback.Path.WEB_CUSTOM)
     }
 
     private fun fallbackToNoVnc(reason: String) {
-        if (mode.value == DisplayMode.NOVNC) {
-            modeReason.value = reason
-            return
+        if (fallback.path == VncDisplayFallback.Path.NATIVE) {
+            fallback.nativeFailed(reason)
         }
-        modeReason.value = reason
-        switchWeb(DisplayMode.NOVNC)
+        val alreadyNoVnc = mode.value == VncDisplayFallback.Path.NOVNC
+        fallback.webFailed(reason)
+        modeReason.value = fallback.reason
+        if (alreadyNoVnc) return
+        switchWeb(VncDisplayFallback.Path.NOVNC)
     }
 
-    private fun switchWeb(next: DisplayMode) {
+    private fun switchWeb(next: VncDisplayFallback.Path) {
         val port = qemu?.port ?: return
         handler.removeCallbacksAndMessages(null)
         bridge?.stop()
         val newBridge = VncWebSocketBridge("127.0.0.1", port)
         val bridgePort = newBridge.start()
         bridge = newBridge
-        webUrl.value = if (next == DisplayMode.WEB_CUSTOM) {
+        webUrl.value = if (next == VncDisplayFallback.Path.WEB_CUSTOM) {
             "file:///android_asset/qemu/webvnc/index.html?port=$bridgePort"
         } else {
             "file:///android_asset/novnc/vnc.html?host=127.0.0.1&port=$bridgePort" +
                 "&autoconnect=true&resize=scale&reconnect=true"
         }
         mode.value = next
-        if (next == DisplayMode.WEB_CUSTOM) {
+        if (next == VncDisplayFallback.Path.WEB_CUSTOM) {
             handler.postDelayed({
-                if (mode.value == DisplayMode.WEB_CUSTOM &&
-                    modeReason.value != "自研 WebView RFB 已连接"
-                ) {
-                    fallbackToNoVnc("自研 WebView RFB 20s 内没有画面")
+                if (mode.value == VncDisplayFallback.Path.WEB_CUSTOM) {
+                    fallback.webTimedOut()
+                    if (fallback.path == VncDisplayFallback.Path.NOVNC) {
+                        modeReason.value = fallback.reason
+                        switchWeb(VncDisplayFallback.Path.NOVNC)
+                    }
                 }
             }, WEB_TIMEOUT_MS)
         }

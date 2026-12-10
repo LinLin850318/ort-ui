@@ -85,6 +85,17 @@ fun SupportPage(config: ConfigRepository.State) {
                 }
             }
         }
+        Spacer(Modifier.height(6.dp))
+        BasicText(
+            "Windows ISO 按卷标与 sources/install.wim 等目录特征识别；VHD/VHDX 启动前转 qcow2，" +
+                "只有 ISO 时自动创建安装盘。不内置微软镜像，请自备原版 ISO。",
+            style = TextStyle(
+                color = TextMuted.copy(alpha = 0.72f),
+                fontSize = 10.sp,
+                lineHeight = 15.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        )
 
         SectionLabel("引擎")
         GlassPanel(Modifier.fillMaxWidth()) {

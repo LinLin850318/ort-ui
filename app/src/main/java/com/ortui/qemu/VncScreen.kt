@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -44,9 +45,12 @@ class FrameBuffer {
     var height by mutableIntStateOf(0)
     var version by mutableIntStateOf(0)
     var bitmap by mutableStateOf<Bitmap?>(null)
-    var cursorBitmap by mutableStateOf<Bitmap?>(null)
-    var cursorHotspotX by mutableIntStateOf(0)
-    var cursorHotspotY by mutableIntStateOf(0)
+
+    /** Cursor drawn by the client itself; null hides it. */
+    var cursor by mutableStateOf<CursorImage?>(null)
+        private set
+
+    data class CursorImage(val bitmap: ImageBitmap, val hotX: Int, val hotY: Int)
 
     private var pixels = IntArray(0)
 
@@ -77,23 +81,6 @@ class FrameBuffer {
         }
         bmp.setPixels(pixels, top * fbWidth + left, fbWidth, left, top, copyWidth, bottom - top)
         version++
-    }
-
-    /** -239/-240 光标形状，由 Compose 叠加绘制；不写进远端帧缓冲。 */
-    fun setCursor(cursor: RfbProtocol.Rect.Cursor) {
-        if (cursor.width <= 0 || cursor.height <= 0) {
-            cursorBitmap = null
-            return
-        }
-        cursorBitmap = Bitmap.createBitmap(
-            cursor.argb, cursor.width, cursor.height, Bitmap.Config.ARGB_8888
-        )
-        cursorHotspotX = cursor.hotspotX
-        cursorHotspotY = cursor.hotspotY
-    }
-
-    fun clearCursor() {
-        cursorBitmap = null
     }
 
     /** 亮度超过 [threshold] 的像素数，用于验证 VNC 画面不是全黑。 */
@@ -129,6 +116,22 @@ class FrameBuffer {
         bmp.setPixels(pixels, top * fbWidth + left, fbWidth, left, top, copyWidth, bottom - top)
         version++
     }
+
+    /**
+     * Replaces the locally drawn cursor. A zero-sized cursor (the RFB way of
+     * saying "hide it") clears it.
+     */
+    fun setCursor(hotX: Int, hotY: Int, w: Int, h: Int, argb: IntArray) {
+        cursor = if (w <= 0 || h <= 0 || argb.size < w * h) {
+            null
+        } else {
+            CursorImage(
+                Bitmap.createBitmap(argb, w, h, Bitmap.Config.ARGB_8888).asImageBitmap(),
+                hotX,
+                hotY
+            )
+        }
+    }
 }
 
 @Composable
@@ -141,6 +144,7 @@ fun VncScreen(
     onFullscreen: () -> Unit
 ) {
     var lastPosition by remember { mutableStateOf(Offset.Zero) }
+    var pointerSeen by remember { mutableStateOf(false) }
     var keyboardText by remember { mutableStateOf("") }
     var showKeyboard by remember { mutableStateOf(false) }
 
@@ -173,7 +177,7 @@ fun VncScreen(
         }
 
         val bitmap = frame.bitmap
-        val cursor = frame.cursorBitmap
+        val cursorImage = frame.cursor
         @Suppress("UNUSED_VARIABLE")
         val version = frame.version
 
@@ -184,12 +188,14 @@ fun VncScreen(
                     detectDragGestures(
                         onDragStart = { position ->
                             lastPosition = position
+                            pointerSeen = true
                             val (x, y) = map(position)
                             onPointer(x, y, 1)
                         },
                         onDrag = { change, _ ->
                             change.consume()
                             lastPosition = change.position
+                            pointerSeen = true
                             val (x, y) = map(change.position)
                             onPointer(x, y, 1)
                         },
@@ -207,12 +213,14 @@ fun VncScreen(
                     detectTapGestures(
                         onTap = { position ->
                             lastPosition = position
+                            pointerSeen = true
                             val (x, y) = map(position)
                             onPointer(x, y, 1)
                             onPointer(x, y, 0)
                         },
                         onLongPress = { position ->
                             lastPosition = position
+                            pointerSeen = true
                             val (x, y) = map(position)
                             onPointer(x, y, 4) // right button
                             onPointer(x, y, 0)
@@ -224,7 +232,12 @@ fun VncScreen(
                         while (true) {
                             val event = awaitPointerEvent()
                             if (event.type == PointerEventType.Scroll) {
-                                val delta = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                val change = event.changes.firstOrNull()
+                                val delta = change?.scrollDelta?.y ?: 0f
+                                if (change != null) {
+                                    lastPosition = change.position
+                                    pointerSeen = true
+                                }
                                 if (delta != 0f) {
                                     val (x, y) = map(lastPosition)
                                     val wheel = if (delta > 0) 8 else 16
@@ -244,22 +257,16 @@ fun VncScreen(
                     dstSize = IntSize(shownWidth.roundToInt(), shownHeight.roundToInt())
                 )
             }
-            if (cursor != null) {
-                // 服务端光标形状叠加在帧缓冲上；hotspot 与画面缩放一致。
-                val anchorX = if (lastPosition.x < left || lastPosition.x > left + shownWidth) {
-                    left + shownWidth / 2f
-                } else lastPosition.x
-                val anchorY = if (lastPosition.y < top || lastPosition.y > top + shownHeight) {
-                    top + shownHeight / 2f
-                } else lastPosition.y
-                val cursorX = anchorX - frame.cursorHotspotX * scale
-                val cursorY = anchorY - frame.cursorHotspotY * scale
+            if (cursorImage != null && pointerSeen) {
                 drawImage(
-                    cursor.asImageBitmap(),
-                    dstOffset = IntOffset(cursorX.roundToInt(), cursorY.roundToInt()),
+                    cursorImage.bitmap,
+                    dstOffset = IntOffset(
+                        (lastPosition.x - cursorImage.hotX * scale).roundToInt(),
+                        (lastPosition.y - cursorImage.hotY * scale).roundToInt()
+                    ),
                     dstSize = IntSize(
-                        (cursor.width * scale).roundToInt().coerceAtLeast(1),
-                        (cursor.height * scale).roundToInt().coerceAtLeast(1)
+                        (cursorImage.bitmap.width * scale).roundToInt().coerceAtLeast(1),
+                        (cursorImage.bitmap.height * scale).roundToInt().coerceAtLeast(1)
                     )
                 )
             }
