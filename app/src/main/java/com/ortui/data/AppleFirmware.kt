@@ -74,9 +74,31 @@ object AppleFirmware {
         }
     }
 
+    /**
+     * Installs an iPadOS firmware that was downloaded by [IpadFirmware] into [dir]. The member
+     * names are whatever Apple shipped, so they are chosen by shape, not by the iPhone names.
+     */
+    fun installDownloaded(context: Context, dir: File): String {
+        if (!dir.isDirectory) return "固件目录不存在"
+        val files = dir.listFiles()?.filter { it.isFile }.orEmpty()
+        val dmgs = files.filter { it.name.endsWith(".dmg.aea") }.sortedByDescending { it.length() }
+        val tree = files.firstOrNull { it.name.contains("DeviceTree") && it.name.endsWith(".im4p") }
+            ?: files.firstOrNull { it.name.endsWith(".im4p") }
+        if (dmgs.isEmpty()) return "缺少系统卷镜像（System .dmg.aea）"
+        if (tree == null) return "缺少该机型的 DeviceTree（.im4p），无法生成 IOKit 注册表"
+        val system = dmgs.first().name
+        val cryptex = dmgs.getOrNull(1)?.name
+        val result = AppleInstall.install(context, dir, system, cryptex, tree.name, cryptex == null)
+        return buildString {
+            append(result.message)
+            if (result.ok) append("\n设备树 ").append(tree.name)
+        }
+    }
+
     fun macRefusal(): String =
         "macOS 需要 Apple Silicon 恢复镜像 + XNU 的 macOS 配置 + DriverKit/SEP，本包的 iDroid 只实现 iOS 用户空间（SpringBoard/backboardd/launchd），" +
-            "因此拒绝安装而不是装出一个不能启动的根目录。iPadOS 走同一套 fwprep，只需对应的 iPad 设备树。"
+            "因此拒绝安装而不是装出一个不能启动的根目录。iPadOS 走同一套 fwprep，只需对应的 iPad 设备树；" +
+            "macOS 程序可走 Darling 兼容层，在自研 Linux 用户空间里运行，不依赖 DriverKit/SEP。"
 
     /** Copies the picked folder's members; a plain DocumentsContract walk, no extra library. */
     private object Export {

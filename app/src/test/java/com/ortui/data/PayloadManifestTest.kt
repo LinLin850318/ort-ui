@@ -109,6 +109,43 @@ class PayloadManifestTest {
         assertTrue(data.contentEquals(File(out, "system.img").readBytes()))
     }
 
+    @Test fun zeroOperationsBecomeHolesInsteadOfGigabytesOfWrites() {
+        val ops = listOf(
+            operation(0, 0, data.size.toLong(), listOf(extent(0, 1))),
+            // system_ext in the wild is mostly this: blocks the payload never carries.
+            operation(6, 0, 0, listOf(extent(1, 4096)))
+        )
+        val body = ByteArrayOutputStream()
+        body.write(intField(3, 4096))
+        body.write(lenField(13, partition("system_ext", 4097L * 4096, ops)))
+        val file = payload(2, body.toByteArray(), data)
+        val out = tmp.newFolder("out-zero")
+        val result = PayloadExtractor(file, out).extract()
+        assertTrue(result.single().supported)
+        val image = File(out, "system_ext.img")
+        assertEquals(4097L * 4096, image.length())
+        image.inputStream().use { input ->
+            val head = ByteArray(4096)
+            input.read(head)
+            assertTrue(data.contentEquals(head))
+            val tail = ByteArray(16)
+            input.skip(4096L * 4095)
+            input.read(tail)
+            assertTrue(tail.all { it == 0.toByte() })
+        }
+    }
+
+    @Test fun anOperationPastTheEndOfThePayloadIsReportedNotHang() {
+        val ops = listOf(operation(0, 0, 65536, listOf(extent(0, 16))))
+        val body = ByteArrayOutputStream()
+        body.write(intField(3, 4096))
+        body.write(lenField(13, partition("system_ext", 65536, ops)))
+        val file = payload(2, body.toByteArray(), data)
+        val result = PayloadExtractor(file, tmp.newFolder("out-cut")).extract()
+        assertTrue(!result.single().supported)
+        assertTrue(result.single().note.contains("数据区不完整"))
+    }
+
     @Test fun readsVersion1HeaderWithoutSignatureSize() {
         val file = payload(1, manifest(data), data)
         val parts = PayloadExtractor(file, tmp.newFolder("out3")).listPartitions()

@@ -40,6 +40,7 @@ import com.ortui.model.PlatformSupport
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.Color
 import com.ortui.data.AppleFirmware
+import com.ortui.data.IpadFirmware
 import com.ortui.data.StorageGuard
 import dev.idroid.panel.IosBridge
 import dev.idroid.panel.MainActivity
@@ -208,9 +209,81 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                 if (installedAppleFirmware.installable)
                     "已就绪：${installedAppleFirmware.system} · 板号 ${installedAppleFirmware.board.ifBlank { "未知" }}"
                 else
-                    "尚未导入 iPadOS 固件：选择一个解包后的目录（含 System .dmg.aea、cryptex 与 DeviceTree.*.im4p）",
+                    "尚未导入 iPadOS 固件：可从 Apple 直接拉取，或选择一个已解包的目录",
                 style = TextStyle(color = if (installedAppleFirmware.installable) Jade else TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             )
+            var releases by remember { mutableStateOf<List<IpadFirmware.Release>>(emptyList()) }
+            var busy by remember { mutableStateOf(false) }
+            var line by remember { mutableStateOf("") }
+            val handler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+            Spacer(Modifier.height(10.dp))
+            ActionButton(
+                text = when {
+                    busy -> line.ifBlank { "准备中…" }
+                    else -> "从 Apple 拉取最新 iPadOS"
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !busy,
+                onClick = {
+                    if (!busy) {
+                        busy = true
+                        line = "查询最新版本…"
+                        Thread {
+                            val (list, error) = IpadFirmware.latest()
+                            handler.post { releases = list }
+                            if (error != null) {
+                                handler.post {
+                                    busy = false
+                                    line = error
+                                }
+                            } else {
+                                val release = list.firstOrNull()
+                                if (release == null) {
+                                    handler.post {
+                                        busy = false
+                                        line = "索引里没有可用的 iPadOS"
+                                    }
+                                } else {
+                                    val failure = IpadFirmware.download(
+                                        release = release,
+                                        into = IpadFirmware.dir(context),
+                                        onProgress = { label, percent ->
+                                            handler.post { line = "$label $percent%" }
+                                        }
+                                    )
+                                    if (failure.isNotEmpty()) {
+                                        handler.post {
+                                            busy = false
+                                            line = failure
+                                        }
+                                    } else {
+                                        handler.post { line = "下载完成，正在安装…" }
+                                        val installed = AppleFirmware.installDownloaded(context, IpadFirmware.dir(context))
+                                        handler.post {
+                                            busy = false
+                                            line = installed
+                                        }
+                                    }
+                                }
+                            }
+                        }.start()
+                    }
+                }
+            )
+            releases.take(2).forEach { release ->
+                Spacer(Modifier.height(6.dp))
+                BasicText(
+                    release.display + " · " + printfGb(release.size),
+                    style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                )
+            }
+            if (line.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                BasicText(
+                    line,
+                    style = TextStyle(color = if (line.startsWith("固件已安装") || line.contains("已就绪")) Jade else TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                )
+            }
         }
 
         SectionLabel("能力")
@@ -301,3 +374,6 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
         }
     }
 }
+
+private fun printfGb(bytes: Long): String =
+    if (bytes <= 0) "" else String.format(java.util.Locale.US, "%.1f GB", bytes / 1073741824.0)

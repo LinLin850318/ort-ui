@@ -20,6 +20,86 @@ import java.util.Locale
  */
 object MacRuntime {
 
+    /** How a macOS program could be run, and whether this build can do it. */
+    enum class Route(val label: String) {
+        NATIVE("原生 macOS"),
+        DARLING("Darling 兼容层")
+    }
+
+    /**
+     * `ok` is the honest answer: the native route never is, because the kernel lacks the macOS
+     * user space; the Darling route is when our own user space carries a Darling prefix.
+     */
+    data class Plan(
+        val route: Route,
+        val ok: Boolean,
+        val steps: List<String>,
+        val missing: List<String>,
+        val note: String
+    )
+
+    fun plans(context: android.content.Context, firmware: File?): List<Plan> {
+        val contents = firmware?.let { inspect(it) }
+        val nativeMissing = buildList {
+            if (contents?.kernelCache == null) add("kernelcache")
+            if (contents?.sep == null) add("SEP 固件")
+            if (contents?.hasDriverKit != true) add("DriverKit dext")
+            add("XNU macOS 配置与 launchd 用户态")
+            add("SEP 度量通道")
+        }
+        val native = Plan(
+            Route.NATIVE, false,
+            listOf("解包恢复镜像", "取出 kernelcache / SEP / dext", "按 macOS 配置引导 XNU", "拉起 launchd"),
+            nativeMissing, MacRefusal.text
+        )
+
+        val root = Userland.rootfs(context)
+        val prefix = File(root, "usr/libexec/darling")
+        val hasPrefix = prefix.isDirectory && File(prefix, "bin/darling").isFile
+        val missing = buildList {
+            if (!Userland.probe(context).kernel) add("aarch64 UML 内核")
+            if (!File(root, "init").isFile) add("自研用户空间（先生成根文件系统）")
+            if (!hasPrefix) add("Darling 前缀（含 usr/libexec/darling/bin/darling）")
+        }
+        val darling = Plan(
+            Route.DARLING, missing.isEmpty(),
+            listOf(
+                "启动自研用户空间（UML + /init）",
+                "在 /usr/libexec/darling 放置 Darling 前缀",
+                "darling shell 里运行 macOS 程序（Mach-O 由 Darling 的 loader 装载）"
+            ),
+            missing,
+            if (missing.isEmpty())
+                "可用：Darling 把 Mach-O 的调用翻译成 Linux 系统调用；它不提供 Apple 图形栈与 SEP，依赖 Metal/DriverKit 的程序仍会失败"
+            else "缺：" + missing.joinToString("、")
+        )
+        return listOf(native, darling)
+    }
+
+    /**
+     * Places a Darling tree into our user space. The tree must carry the `darling` launcher;
+     * anything else is refused rather than half-copied.
+     */
+    fun installDarling(context: android.content.Context, source: File): Verdict {
+        val launcher = File(source, "bin/darling")
+        if (!launcher.isFile) return Verdict(false, emptyList(), listOf("bin/darling"), "所选目录不是 Darling 前缀")
+        val root = Userland.build(context)
+        val target = File(root, "usr/libexec/darling").apply { mkdirs() }
+        val staged = mutableListOf<String>()
+        source.walkTopDown().forEach { file ->
+            val rel = file.relativeTo(source).path
+            val dest = File(target, rel)
+            if (file.isDirectory) dest.mkdirs() else {
+                dest.parentFile?.mkdirs()
+                runCatching {
+                    if (!dest.exists()) file.copyTo(dest, overwrite = false)
+                    staged += rel
+                }
+            }
+        }
+        return Verdict(true, staged.take(50), emptyList(), "Darling 前缀已放入自研用户空间（${staged.size} 个文件）")
+    }
+
     data class Contents(
         val kernelCache: File?,
         val sep: File?,

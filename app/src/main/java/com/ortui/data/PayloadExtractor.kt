@@ -51,6 +51,19 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         val totalBytes = targets.sumOf { it.size.coerceAtLeast(0) }.coerceAtLeast(1)
         var doneBytes = 0L
 
+        // A vendor ROM's system_ext is 2–4 GB; failing after ten minutes of writes because the
+        // disk filled is worse than saying so now.
+        val needed = targets.sumOf { part ->
+            val existing = File(outDir, "${part.name}.img").length()
+            (part.size.coerceAtLeast(0) - existing).coerceAtLeast(0)
+        }
+        val free = outDir.usableSpace
+        if (needed > 0 && free in 1 until needed) {
+            val message = "存储空间不足：" + gb(needed) + " 需要，" + gb(free) + " 可用"
+            onProgress(message, 0)
+            return targets.map { Extracted(it.name, null, it.size, false, message) }
+        }
+
         RandomAccessFile(payload, "r").use { source ->
             targets.forEach { part ->
                 if (!isActive()) throw IOException("已取消")
@@ -68,8 +81,10 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
 
     /**
      * One partition. Writes go through a channel positioned per extent instead of
-     * seek+write per megabyte, and progress is reported while the bytes move: vendor is
-     * 2–3 GB, and a page that only said "解包 vendor" looked hung for minutes.
+     * seek+write per megabyte, progress is reported while the bytes move, and ZERO
+     * operations write nothing at all: the file was extended with setLength, so those
+     * blocks are already holes that read back as zeros. system_ext carries gigabytes of
+     * them, and writing zeros was what made the page look hung.
      */
     private fun extractPartition(
         source: RandomAccessFile,
@@ -79,6 +94,12 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         onProgress: (Long) -> Unit
     ): Extracted {
         val target = File(outDir, "${part.name}.img")
+        val done = File(outDir, "${part.name}.img.done")
+        if (done.isFile && target.isFile && target.length() == expectedSizeOf(part, manifest)) {
+            onProgress(expectedSizeOf(part, manifest))
+            return Extracted(part.name, target, target.length(), true, "已解出（跳过）")
+        }
+        done.delete()
         val totalBlocks = part.ops.sumOf { op -> op.dst.sumOf { it.numBlocks } }
         val expected = if (part.size > 0) part.size else totalBlocks * manifest.blockSize
 
@@ -90,6 +111,8 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 out.channel.use { sink ->
                     for (op in part.ops) {
                         if (!isActive()) throw IOException("已取消")
+                        if (op.dataLength > 0 && manifest.dataStart + op.dataOffset + op.dataLength > payload.length())
+                            throw IOException("payload 数据区不完整：" + part.name + " 的操作超出文件末尾")
                         when (op.type) {
                             0 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { data ->
                                 written += copyExtents(sink, op.dst, manifest.blockSize, data, op.dataLength, expected, written, onProgress)
@@ -104,7 +127,12 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                                     written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, onProgress)
                                 }
                             }
-                            6 -> written += writeZeros(sink, op.dst, manifest.blockSize, expected, written, onProgress)
+                            6 -> {
+                                val zeroed = blocksOf(op.dst, manifest.blockSize, expected)
+                                written += zeroed
+                                // Nothing to write: the hole left by setLength is already zero.
+                                onProgress(written)
+                            }
                             else -> unsupported = "操作类型 ${op.type} 需要旧分区数据，无法离线解包"
                         }
                         if (unsupported.isNotEmpty()) break
@@ -119,6 +147,9 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
             target.delete()
             return Extracted(part.name, null, expected, false, unsupported)
         }
+        // A marker only after the whole partition is on disk: a retry then skips what is
+        // already done instead of writing gigabytes again.
+        done.writeText(expected.toString())
         return Extracted(part.name, target, target.length(), true, "已解出 raw 镜像")
     }
 
@@ -138,8 +169,8 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
     ): Long {
         var remaining = length
         var total = 0L
-        var nextReport = 64L * 1024 * 1024
-        val buffer = ByteArray(4 * 1024 * 1024)
+        var nextReport = 16L * 1024 * 1024
+        val buffer = ByteArray(8 * 1024 * 1024)
         val wrapped = java.nio.ByteBuffer.wrap(buffer)
         for (extent in dst) {
             var pos = extent.startBlock * blockSize
@@ -159,7 +190,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 remaining -= read
                 total += read
                 if (already + total >= nextReport) {
-                    nextReport = already + total + 64L * 1024 * 1024
+                    nextReport = already + total + 16L * 1024 * 1024
                     onProgress(total)
                 }
             }
@@ -169,32 +200,18 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         return total
     }
 
-    private fun writeZeros(
-        sink: java.nio.channels.FileChannel,
-        dst: List<Extent>,
-        blockSize: Int,
-        partitionSize: Long,
-        already: Long,
-        onProgress: (Long) -> Unit
-    ): Long {
-        val buffer = java.nio.ByteBuffer.allocate(4 * 1024 * 1024)
+    private fun expectedSizeOf(part: Partition, manifest: Manifest): Long =
+        if (part.size > 0) part.size
+        else part.ops.sumOf { op -> op.dst.sumOf { it.numBlocks } } * manifest.blockSize
+
+    /** Bytes a ZERO operation covers, clamped to the partition: never written, only counted. */
+    private fun blocksOf(dst: List<Extent>, blockSize: Int, partitionSize: Long): Long {
         var total = 0L
         for (extent in dst) {
-            var pos = extent.startBlock * blockSize
-            var left = extent.numBlocks * blockSize
-            while (left > 0) {
-                if (partitionSize > 0 && pos >= partitionSize) break
-                buffer.clear()
-                val n = minOf(left, buffer.capacity().toLong()).toInt()
-                buffer.limit(n)
-                var at = pos
-                while (buffer.hasRemaining()) at += sink.write(buffer, at)
-                pos += n
-                left -= n
-                total += n
-            }
+            val start = extent.startBlock * blockSize
+            val length = extent.numBlocks * blockSize
+            total += if (partitionSize > 0) (partitionSize - start).coerceIn(0, length) else length
         }
-        onProgress(total)
         return total
     }
 
@@ -426,4 +443,6 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
 
     /** Where a payload's metadata does not follow the public update_engine layout. */
     class ManifestException(message: String) : IOException(message)
+
+    private fun gb(bytes: Long): String = String.format(java.util.Locale.US, "%.2f GB", bytes / 1073741824.0)
 }

@@ -14,6 +14,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.navigationBarsPadding
+import com.ortui.ui.liquid.backdrop.backdrops.layerBackdrop
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -72,6 +74,7 @@ class MainActivity : ComponentActivity() {
 
                 BackHandler(enabled = consoleOpen) { consoleOpen = false }
 
+                val dockBackdrop = com.ortui.ui.liquid.backdrop.backdrops.rememberLayerBackdrop()
                 Box(Modifier.fillMaxSize().background(Ink)) {
                     OrtBackdrop()
                     Scaffold(
@@ -131,7 +134,14 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         bottomBar = {
-                            if (!consoleOpen) CouiDock(tab) { chosen -> tabIndex = chosen.ordinal }
+                            if (!consoleOpen) {
+                                FluidBottomBar(
+                                    backdrop = dockBackdrop,
+                                    selected = tab,
+                                    onSelect = { chosen -> tabIndex = chosen.ordinal },
+                                    modifier = Modifier.navigationBarsPadding(),
+                                )
+                            }
                         }
                     ) { padding ->
                         AnimatedContent(
@@ -147,7 +157,8 @@ class MainActivity : ComponentActivity() {
                                         )
                                 }
                             },
-                            label = "page"
+                            label = "page",
+                            modifier = Modifier.fillMaxSize().layerBackdrop(dockBackdrop)
                         ) { target ->
                             val inConsole = target.first
                             val current = target.second

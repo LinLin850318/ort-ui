@@ -103,7 +103,13 @@ fun SupportPage(config: ConfigRepository.State) {
                 val qemu = com.ortui.qemu.QemuLocator.hasAny(context)
                 MetaRow("QEMU", if (qemu) "已打包" else "未打包（本包只做检查与准备）", if (qemu) Jade else Color(0xFFFFB86B))
                 MetaRow("iDroid", "arm64 原生用户空间", Jade)
-                MetaRow("UML", "需 Kernarium 运行时", TextMuted)
+                val userland = com.ortui.data.Userland.probe(context)
+                MetaRow("UML 用户空间", if (userland.ready) "自研 init/rootfs 就绪" else userland.summary,
+                    if (userland.ready) Jade else TextMuted)
+                val darling = com.ortui.data.MacRuntime.plans(context, java.io.File(context.filesDir, "firmware-mac"))
+                    .first { it.route == com.ortui.data.MacRuntime.Route.DARLING }
+                MetaRow("macOS", if (darling.ok) "Darling 兼容层就绪" else "缺 " + darling.missing.joinToString("、"),
+                    if (darling.ok) Jade else TextMuted)
                 MetaRow("机型配置", "${config.profiles.size} 条 · ${config.source.label}", TextMuted)
             }
         }

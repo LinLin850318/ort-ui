@@ -56,7 +56,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private static final long QUIET_MS = 300, MOVING_MS = 1500, NO_FRAMES_MS = 3000;
 
     private final Object lock = new Object();
-    private Bitmap frame;              // guarded by lock
+    private Bitmap frame;              // guarded by lock: what draw() shows
+    private Bitmap spare;              // guarded by lock: where the next frame lands, so the copy
+                                       // does not stall draw() and the link thread is not stalled by it
+    private final java.util.concurrent.atomic.AtomicBoolean drawQueued =
+            new java.util.concurrent.atomic.AtomicBoolean();
     private boolean surfaceReady;      // guarded by lock
     private volatile boolean panelOn = true;
     private boolean connected;
@@ -313,15 +317,27 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     public void onFrame(int width, int height, ByteBuffer pixels) {
         boolean resized = false;
         synchronized (lock) {
-            if (frame == null || frame.getWidth() != width || frame.getHeight() != height) {
-                frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            if (spare == null || spare.getWidth() != width || spare.getHeight() != height) {
+                spare = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
                 resized = true;
             }
-            frame.copyPixelsFromBuffer(pixels);
+            // The pixels become the spare, the spare becomes the frame: the copy never touches
+            // the bitmap draw() may be reading, and no frame is copied twice.
+            spare.copyPixelsFromBuffer(pixels);
+            Bitmap previous = frame;
+            frame = spare;
+            spare = previous;
             ++linkFrames;
         }
         if (resized) layoutScreen(getWidth(), getHeight());
-        draw();
+        // Frames can arrive faster than the screen refreshes; one draw per refresh is enough
+        // and the rest are dropped rather than queued up behind each other.
+        if (drawQueued.compareAndSet(false, true)) {
+            post(() -> {
+                drawQueued.set(false);
+                draw();
+            });
+        }
     }
 
     @Override
