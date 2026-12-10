@@ -48,54 +48,67 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         outDir.mkdirs()
         val targets = manifest.partitions.filter { only == null || it.name in only }
         val results = mutableListOf<Extracted>()
+        val totalBytes = targets.sumOf { it.size.coerceAtLeast(0) }.coerceAtLeast(1)
+        var doneBytes = 0L
+
         RandomAccessFile(payload, "r").use { source ->
-            targets.forEachIndexed { index, part ->
+            targets.forEach { part ->
                 if (!isActive()) throw IOException("已取消")
-                val percent = if (targets.isEmpty()) 100 else index * 100 / targets.size
-                onProgress("解包 payload 分区 ${part.name}", percent)
-                results += extractPartition(source, manifest, part, isActive)
+                val base = doneBytes
+                results += extractPartition(source, manifest, part, isActive) { wrote ->
+                    val percent = (((base + wrote) * 100) / totalBytes).toInt().coerceIn(0, 99)
+                    onProgress("解包 ${part.name}", percent)
+                }
+                doneBytes += part.size.coerceAtLeast(0)
             }
         }
         onProgress("payload 解包完成", 100)
         return results
     }
 
+    /**
+     * One partition. Writes go through a channel positioned per extent instead of
+     * seek+write per megabyte, and progress is reported while the bytes move: vendor is
+     * 2–3 GB, and a page that only said "解包 vendor" looked hung for minutes.
+     */
     private fun extractPartition(
         source: RandomAccessFile,
         manifest: Manifest,
         part: Partition,
-        isActive: () -> Boolean
+        isActive: () -> Boolean,
+        onProgress: (Long) -> Unit
     ): Extracted {
         val target = File(outDir, "${part.name}.img")
         val totalBlocks = part.ops.sumOf { op -> op.dst.sumOf { it.numBlocks } }
         val expected = if (part.size > 0) part.size else totalBlocks * manifest.blockSize
 
         var unsupported = ""
+        var written = 0L
         try {
             RandomAccessFile(target, "rw").use { out ->
                 out.setLength(expected)
-                for (op in part.ops) {
-                    if (!isActive()) throw IOException("已取消")
-                    when (op.type) {
-                        0 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { data ->
-                            writeExtents(out, op.dst, manifest.blockSize, data, op.dataLength, expected)
-                        }
-                        1 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { raw ->
-                            BZip2CompressorInputStream(raw).use { data ->
-                                writeExtents(out, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected)
+                out.channel.use { sink ->
+                    for (op in part.ops) {
+                        if (!isActive()) throw IOException("已取消")
+                        when (op.type) {
+                            0 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { data ->
+                                written += copyExtents(sink, op.dst, manifest.blockSize, data, op.dataLength, expected, written, onProgress)
                             }
-                        }
-                        8 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { raw ->
-                            XZInputStream(raw).use { data ->
-                                writeExtents(out, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected)
+                            1 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { raw ->
+                                BZip2CompressorInputStream(raw).use { data ->
+                                    written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, onProgress)
+                                }
                             }
+                            8 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { raw ->
+                                XZInputStream(raw).use { data ->
+                                    written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, onProgress)
+                                }
+                            }
+                            6 -> written += writeZeros(sink, op.dst, manifest.blockSize, expected, written, onProgress)
+                            else -> unsupported = "操作类型 ${op.type} 需要旧分区数据，无法离线解包"
                         }
-                        6 -> writeZeros(out, op.dst, manifest.blockSize, expected)
-                        else -> {
-                            unsupported = "操作类型 ${op.type} 需要旧分区数据，无法离线解包"
-                        }
+                        if (unsupported.isNotEmpty()) break
                     }
-                    if (unsupported.isNotEmpty()) break
                 }
             }
         } catch (e: Exception) {
@@ -109,56 +122,87 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         return Extracted(part.name, target, target.length(), true, "已解出 raw 镜像")
     }
 
-    private fun writeExtents(
-        out: RandomAccessFile,
+    /**
+     * Copies `data` into the extents. A buffer of 4 MB and a channel write at an absolute
+     * position: no per-chunk seek, no per-chunk reopen. Progress fires at most every 64 MB.
+     */
+    private fun copyExtents(
+        sink: java.nio.channels.FileChannel,
         dst: List<Extent>,
         blockSize: Int,
         data: InputStream,
         length: Long,
-        partitionSize: Long
-    ) {
+        partitionSize: Long,
+        already: Long,
+        onProgress: (Long) -> Unit
+    ): Long {
         var remaining = length
-        val buffer = ByteArray(1024 * 1024)
+        var total = 0L
+        var nextReport = 64L * 1024 * 1024
+        val buffer = ByteArray(4 * 1024 * 1024)
+        val wrapped = java.nio.ByteBuffer.wrap(buffer)
         for (extent in dst) {
             var pos = extent.startBlock * blockSize
             var capacity = extent.numBlocks * blockSize
             while (capacity > 0 && remaining > 0) {
                 val room = if (partitionSize > 0) (partitionSize - pos).coerceAtMost(capacity) else capacity
-                if (room <= 0) return
+                if (room <= 0) return total
                 val want = minOf(room, remaining, buffer.size.toLong()).toInt()
                 val read = data.read(buffer, 0, want)
                 if (read <= 0) throw EOFException("payload 数据不足")
-                out.seek(pos)
-                out.write(buffer, 0, read)
+                wrapped.clear()
+                wrapped.limit(read)
+                var at = pos
+                while (wrapped.hasRemaining()) at += sink.write(wrapped, at)
                 pos += read
                 capacity -= read
                 remaining -= read
+                total += read
+                if (already + total >= nextReport) {
+                    nextReport = already + total + 64L * 1024 * 1024
+                    onProgress(total)
+                }
             }
             if (remaining <= 0) break
         }
+        onProgress(total)
+        return total
     }
 
-    private fun writeZeros(out: RandomAccessFile, dst: List<Extent>, blockSize: Int, partitionSize: Long) {
-        val buffer = ByteArray(1024 * 1024)
+    private fun writeZeros(
+        sink: java.nio.channels.FileChannel,
+        dst: List<Extent>,
+        blockSize: Int,
+        partitionSize: Long,
+        already: Long,
+        onProgress: (Long) -> Unit
+    ): Long {
+        val buffer = java.nio.ByteBuffer.allocate(4 * 1024 * 1024)
+        var total = 0L
         for (extent in dst) {
             var pos = extent.startBlock * blockSize
             var left = extent.numBlocks * blockSize
             while (left > 0) {
                 if (partitionSize > 0 && pos >= partitionSize) break
-                val n = minOf(left, buffer.size.toLong()).toInt()
-                out.seek(pos)
-                out.write(buffer, 0, n)
+                buffer.clear()
+                val n = minOf(left, buffer.capacity().toLong()).toInt()
+                buffer.limit(n)
+                var at = pos
+                while (buffer.hasRemaining()) at += sink.write(buffer, at)
                 pos += n
                 left -= n
+                total += n
             }
         }
+        onProgress(total)
+        return total
     }
 
     private fun slice(source: RandomAccessFile, start: Long, length: Long): InputStream =
-        RafSlice(source, start, length)
+        RafSlice(source.channel, start, length)
 
     private class RafSlice(
-        private val raf: RandomAccessFile,
+        private val channel: java.nio.channels.FileChannel,
         private var position: Long,
         private var remaining: Long
     ) : InputStream() {
@@ -170,13 +214,20 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (remaining <= 0) return -1
             val want = minOf(len.toLong(), remaining).toInt()
-            raf.seek(position)
-            val n = raf.read(b, off, want)
+            val buffer = java.nio.ByteBuffer.wrap(b, off, want)
+            var at = position
+            var n = 0
+            while (buffer.hasRemaining()) {
+                val read = channel.read(buffer, at)
+                if (read <= 0) break
+                at += read
+                n += read
+            }
             if (n > 0) {
                 position += n
                 remaining -= n
             }
-            return n
+            return if (n == 0) -1 else n
         }
     }
 

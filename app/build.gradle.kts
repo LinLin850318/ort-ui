@@ -30,8 +30,8 @@ android {
         applicationId = "com.ortui.vm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 11
-        versionName = "1.7.0"
+        versionCode = 12
+        versionName = "1.8.0"
         vectorDrawables.useSupportLibrary = true
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -132,6 +132,40 @@ android {
 }
 
 tasks.named("preBuild").configure { dependsOn(syncNovncAssets) }
+
+// The QEMU engine, every build. Payload layout and rationale: qemu-engine/README.md.
+// qemu-engine/arm64-v8a/libqemu-*.so are executables renamed lib*.so (Android only execs
+// from nativeLibraryDir); share/qemu holds BIOS and keymaps; deps/ holds their libraries.
+val qemuEngineDir = rootProject.layout.projectDirectory.dir("qemu-engine")
+val syncQemuEngine by tasks.registering {
+    doLast {
+        val src = qemuEngineDir.asFile
+        if (!src.isDirectory) {
+            logger.lifecycle("[qemu] no engine payload at " + src.path + ": the APK ships without QEMU")
+            return@doLast
+        }
+        val abi = "arm64-v8a"
+        val from = File(src, abi)
+        val to = File(projectDir, "src/main/jniLibs/" + abi)
+        to.mkdirs()
+        var copied = 0
+        from.listFiles { f -> f.isFile && f.name.startsWith("lib") && f.name.endsWith(".so") }?.forEach { f ->
+            f.copyTo(File(to, f.name), overwrite = true)
+            f.setExecutable(true)
+            copied++
+        }
+        val shareFrom = File(src, "share/qemu")
+        if (shareFrom.isDirectory) {
+            shareFrom.copyRecursively(File(projectDir, "src/main/assets/qemu/share/qemu"), overwrite = true)
+        }
+        val deps = File(src, abi + "/deps")
+        if (deps.isDirectory) {
+            deps.copyRecursively(File(projectDir, "src/main/assets/qemu/" + abi + "/lib"), overwrite = true)
+        }
+        logger.lifecycle("[qemu] bundled " + copied + " executables and their data")
+    }
+}
+tasks.named("preBuild").configure { dependsOn(syncQemuEngine) }
 
 kotlin {
     compilerOptions {

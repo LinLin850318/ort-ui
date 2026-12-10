@@ -148,14 +148,26 @@ final class PanelLink {
         }
     }
 
+    /**
+     * Writes the queue in groups. A tap is a touch, its time, a move, another time, an up:
+     * six packets that used to be six small writes and six flushes, each with its own
+     * syscall and a chance for the link to stall behind the reader thread. Draining the
+     * queue into one write per wake-up keeps a tap's packets together and the touch
+     * latency flat.
+     */
     private void writeLoop() {
+        java.io.ByteArrayOutputStream batch = new java.io.ByteArrayOutputStream(256);
         while (running) {
             try {
-                byte[] packet = outgoing.take();
+                byte[] first = outgoing.take();
                 Socket s = socket;
                 if (s == null) continue;
+                batch.reset();
+                batch.write(first, 0, first.length);
+                byte[] more;
+                while ((more = outgoing.poll()) != null) batch.write(more, 0, more.length);
                 OutputStream out = s.getOutputStream();
-                out.write(packet);
+                out.write(batch.toByteArray());
                 out.flush();
             } catch (InterruptedException e) {
                 return;

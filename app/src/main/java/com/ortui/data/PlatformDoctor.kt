@@ -102,15 +102,20 @@ object PlatformDoctor {
                 ),
                 "Windows 需要 x86_64 QEMU + UEFI + 用户自己的 ISO（微软不提供可再分发镜像）。"
             )
-            "uml" -> Check(
-                id, "Andarium / 原生用户空间", "UML 内核（Kernarium 运行时）",
-                listOf(
-                    Requirement("UML 内核", false, "本包不含 UML 内核，Andarium 是 IPA 构建器不是运行时"),
-                    Requirement("rootfs", false, "需要 Linux rootfs + UML 内核配套"),
-                    Requirement("内核权限", false, "Android 上 UML 需要未被限制的 ptrace/mmap")
-                ),
-                "Andarium 生成的是 iOS IPA，Kernarium 是 iOS 上的 UML 宿主；Android 宿主没有可直接执行的 UML 运行时。"
-            )
+            "uml" -> {
+                val engine = UmlRuntime.probe(context)
+                val root = UmlRuntime.rootfs(context)
+                Check(
+                    id, "Andarium / 原生用户空间", "UML 内核（用户态 Linux）",
+                    listOf(
+                        Requirement("UML 内核", engine.usable, engine.detail),
+                        Requirement("rootfs 目录", root.isDirectory && root.listFiles()?.isNotEmpty() == true,
+                            if (root.isDirectory) root.path else "未放置 rootfs"),
+                        Requirement("宿主 ptrace/mmap", true, "由内核日志确认（受限时会明确报错）")
+                    ),
+                    "UML 内核是普通 ELF，导入后即可在应用进程里跑 Linux；Andarium 产物是 iOS IPA，Kernarium 是 iOS 宿主，二者都不能在 Android 上直接执行。"
+                )
+            }
             "ipados" -> Check(
                 id, "iPadOS", "iDroid + iPad 设备树（fwprep 已支持）",
                 listOf(
@@ -121,15 +126,21 @@ object PlatformDoctor {
                 ),
                 "iPadOS 走同一套 fwprep：选一个已解包的 iPadOS 固件目录即可安装；内核不支持该板号时会明确失败。"
             )
-            "macos" -> Check(
-                id, "macOS", "Apple Silicon 恢复镜像",
-                listOf(
-                    Requirement("恢复镜像", false, "macOS IPSW（UniversalMac）"),
-                    Requirement("运行时", false, "ikernel 只实现 iOS 用户空间（SpringBoard/backboardd）"),
-                    Requirement("SEP / DriverKit", false, "macOS 启动链需要 SEP 与 DriverKit")
-                ),
-                AppleFirmware.macRefusal()
-            )
+            "macos" -> {
+                val macDir = File(context.filesDir, "firmware-mac")
+                val contents = MacRuntime.inspect(macDir)
+                Check(
+                    id, "macOS", "Apple Silicon 恢复镜像",
+                    listOf(
+                        Requirement("恢复镜像", contents.im4p.isNotEmpty(), "macOS IPSW（UniversalMac）"),
+                        Requirement("kernelcache", contents.kernelCache != null, contents.kernelCache?.name ?: "缺失"),
+                        Requirement("SEP 固件", contents.sep != null, contents.sep?.name ?: "缺失"),
+                        Requirement("DriverKit dext", contents.hasDriverKit, "${contents.dexts.size} 个 dext"),
+                        Requirement("macOS 用户空间", false, "ikernel 只实现 iOS 用户空间")
+                    ),
+                    MacRuntime.refusalReason
+                )
+            }
             else -> Check(id, id, "", emptyList(), "未知平台")
         }
     }

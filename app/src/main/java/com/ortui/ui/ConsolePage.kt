@@ -37,7 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.ortui.OrtApp
 
 @Composable
-fun ConsolePage(app: OrtApp) {
+fun ConsolePage(app: OrtApp, onClose: () -> Unit = {}) {
     val context = LocalContext.current
     val state by app.console.state.collectAsState()
     val listState = rememberLazyListState()

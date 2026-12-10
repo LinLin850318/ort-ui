@@ -23,6 +23,11 @@ public final class IosBridge {
         return Setup.missingCpuFeatures();
     }
 
+    /** Where iDroid keeps its root, firmware and staging: the one place storage is spent. */
+    public static java.io.File home(Context c) {
+        return Kernel.home(c);
+    }
+
     public static long storageNeeded() {
         return Setup.STORAGE_NEEDED;
     }
@@ -50,21 +55,48 @@ public final class IosBridge {
         } catch (java.io.IOException ignored) { }
     }
 
-    /** Delete icon caches that survive a normal reboot; SpringBoard recreates them. */
+    /**
+     * Delete the caches SpringBoard draws its icons from. A grey rounded square is not a
+     * missing icon image: it is the placeholder SpringBoard shows while its snapshot database
+     * has no entry, which happens when the snapshot services could not render (no GPU) and
+     * never retried. Removing the snapshots, the splash images of the apps and the widget
+     * caches makes SpringBoard rebuild them on the next run.
+     */
     public static int clearIconCache(Context c) {
-        File root = new File(Kernel.home(c), "root/private/var/mobile/Library/Caches");
-        String[] names = {
+        File caches = new File(Kernel.home(c), "root/private/var/mobile/Library/Caches");
+        File mobile = new File(Kernel.home(c), "root/private/var/mobile/Library");
+        String[] cacheNames = {
                 "com.apple.IconsCache",
                 "com.apple.IconServices",
                 "com.apple.MobileIcons",
-                "com.apple.SpringBoard"
+                "com.apple.SpringBoard",
+                "Icons",
+                "com.apple.SplashBoard",
+                "Snapshots"
         };
         int cleared = 0;
-        for (String name : names) {
-            File dir = new File(root, name);
-            if (delete(dir)) cleared++;
+        for (String name : cacheNames) {
+            if (delete(new File(caches, name))) cleared++;
+        }
+        String[] stateNames = {
+                "SplashBoard/Snapshots",
+                "SpringBoard/IconState.plist",
+                "SpringBoard/WidgetLayout.plist",
+                "Widgets"
+        };
+        for (String name : stateNames) {
+            if (delete(new File(mobile, name))) cleared++;
         }
         return cleared;
+    }
+
+    /** What the icon repair did, for the page to show instead of a silent success. */
+    public static String iconRepairReport(Context c) {
+        int cleared = clearIconCache(c);
+        boolean gpu = gpuEnabled(c);
+        return "已清理 " + cleared + " 处快照缓存；当前渲染模式：" + (gpu ? "GPU" : "CPU 兼容")
+                + "。重启后 SpringBoard 会重建图标快照"
+                + (gpu ? "。" : "；CPU 模式下部分图标仍可能保留占位，切回 GPU 可恢复。");
     }
 
     private static boolean delete(File f) {

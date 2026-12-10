@@ -37,7 +37,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ortui.model.ApplePlatform
 import com.ortui.model.PlatformSupport
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.Color
 import com.ortui.data.AppleFirmware
+import com.ortui.data.StorageGuard
 import dev.idroid.panel.IosBridge
 import dev.idroid.panel.MainActivity
 
@@ -46,12 +49,19 @@ import dev.idroid.panel.MainActivity
  * entry point; firmware preparation still belongs to iDroid's own setup.
  */
 @Composable
-fun IosPage() {
+fun IosPage(onOpenConsole: () -> Unit = {}) {
     val context = LocalContext.current
     val firmware = IosBridge.firmwareInstalled(context)
     val missing = IosBridge.missingCpuFeatures()
     var platformIndex by rememberSaveable { mutableIntStateOf(0) }
     var notice by rememberSaveable { mutableStateOf("") }
+    var storage by remember { mutableStateOf<StorageGuard.Report?>(null) }
+    LaunchedEffect(Unit) {
+        Thread {
+            val report = StorageGuard.report(context)
+            android.os.Handler(android.os.Looper.getMainLooper()).post { storage = report }
+        }.start()
+    }
     var gpu by remember { mutableStateOf(IosBridge.gpuEnabled(context)) }
     val platform = ApplePlatform.entries[platformIndex.coerceIn(0, ApplePlatform.entries.lastIndex)]
     val target = PlatformSupport.apple(platform)
@@ -235,20 +245,50 @@ fun IosPage() {
                     modifier = Modifier.fillMaxWidth(),
                     primary = false,
                     onClick = {
-                        val n = IosBridge.clearIconCache(context)
-                        Toast.makeText(
-                            context,
-                            if (n > 0) "已清理 $n 个图标缓存目录，正在重建" else "没有找到可清理的图标缓存，仍会重启",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        notice = IosBridge.iconRepairReport(context)
+                        Toast.makeText(context, "已清理快照缓存，正在重启重建图标", Toast.LENGTH_SHORT).show()
                         IosBridge.restart(context)
                     }
                 )
                 Spacer(Modifier.height(8.dp))
                 BasicText(
-                    "图标空白或花屏时先切 CPU；CPU 纹理完整但更慢。GPU 反馈循环缺失时，启动看门狗会自动切 CPU 并重启一次。",
+                    "灰色圆角方块是 SpringBoard 的占位图，不是缺图标文件：快照服务没渲染成功就不会自动重试。上面的重建会清掉 IconsCache、IconServices、SplashBoard 与 Widget 快照，重启后由 SpringBoard 重新生成。",
                     style = TextStyle(color = TextMuted.copy(alpha = 0.74f), fontSize = 9.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace)
                 )
+            }
+        }
+
+        val report = storage
+        SectionLabel("存储", report?.let { StorageGuard.gb(it.used) } ?: "")
+        GlassPanel(Modifier.fillMaxWidth(), accent = if (report != null && report.used > report.budget) Color(0xFFFFB86B) else Jade) {
+            Column {
+                if (report == null) {
+                    BasicText(
+                        "正在统计各目录占用…",
+                        style = TextStyle(color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    )
+                } else {
+                    MetaRow("总计", report.human, if (report.used > report.budget) Color(0xFFFFB86B) else TextMain)
+                    report.entries.take(6).forEach { e ->
+                        MetaRow(e.path, StorageGuard.gb(e.bytes), if (e.bytes > 8L * 1024 * 1024 * 1024) Color(0xFFFFB86B) else TextMuted)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    ActionButton(
+                        text = "清理临时与旧根目录",
+                        modifier = Modifier.fillMaxWidth(),
+                        primary = false,
+                        onClick = {
+                            Thread {
+                                val freed = StorageGuard.sweep(context, installedRoot = IosBridge.firmwareInstalled(context))
+                                val fresh = StorageGuard.report(context)
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    storage = fresh
+                                    notice = if (freed.isEmpty()) "没有可清理的临时文件" else "已清理：" + freed.joinToString("、")
+                                }
+                            }.start()
+                        }
+                    )
+                }
             }
         }
 

@@ -57,8 +57,7 @@ enum class AppTab(val label: String, val code: String, val subtitle: String) {
     IOS("Apple", "IOS", "iPhone · iPad · Mac"),
     LIBRARY("系统", "LIB", "镜像与磁盘"),
     IMPORT("导入", "ADD", "包与分区"),
-    SUPPORT("兼容", "CAP", "平台能力"),
-    CONSOLE("控制台", "LOG", "运行与日志")
+    SUPPORT("兼容", "CAP", "平台能力")
 }
 
 @Composable
@@ -68,7 +67,6 @@ fun AppTab.icon(): ImageVector = when (this) {
     AppTab.LIBRARY -> CouiIcons.Filled.Album
     AppTab.IMPORT -> CouiIcons.Filled.AddCircle
     AppTab.SUPPORT -> CouiIcons.Filled.ShieldCheck
-    AppTab.CONSOLE -> CouiIcons.Filled.ListFilter
 }
 
 @Composable
