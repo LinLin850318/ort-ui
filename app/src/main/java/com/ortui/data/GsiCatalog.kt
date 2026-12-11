@@ -25,8 +25,9 @@ object GsiCatalog {
     )
 
     /**
-     * 1–8 predate the GSI programme; 9 is the first release with an official image. 17 has no
-     * published GSI yet, and saying so is better than a row that downloads nothing.
+     * 1–8 predate the GSI programme; 9 is the first release with an official image. Android 17
+     * shipped its GSI on 18 June 2026 (CP2A.260605.012), so the row is real now — the same
+     * 10–17 window AndVM advertises.
      */
     val versions: List<Version> = listOf(
         Version(1, "Android 1.0", "—", false, "无 GSI，只能厂商包或 QEMU"),
@@ -45,7 +46,7 @@ object GsiCatalog {
         Version(14, "Android 14", "U", true, "arm64 a/b"),
         Version(15, "Android 15", "V", true, "arm64 a/b"),
         Version(16, "Android 16", "Baklava", true, "arm64 a/b"),
-        Version(17, "Android 17", "—", false, "尚未发布 GSI")
+        Version(17, "Android 17", "Cinnamon Bun", true, "arm64 a/b · CP2A.260605.012")
     )
 
     fun find(api: Int): Version? = versions.firstOrNull { it.api == api }
@@ -56,7 +57,7 @@ object GsiCatalog {
     /**
      * A GSI needs a boot image, and since Android 12 that boot does not have to come from the
      * phone: Google certifies GKI boot images for exactly this pairing. The kernel line follows
-     * the release (5.10 for 12, 6.1 for 13/14, 6.6 from 15), and the zip name carries the build
+     * the release (5.10 for 12, 5.15 for 13, 6.1 for 14, 6.6 for 15, 6.12 for 16, 6.18 for 17), and the zip name carries the build
      * date, which only the listing page knows — so the version page links there instead of
      * inventing a file name that would 404.
      */
@@ -64,10 +65,11 @@ object GsiCatalog {
 
     fun gki(api: Int): Gki? = when (api) {
         12 -> Gki(12, "5.10", "GKI certified boot 5.10")
-        13 -> Gki(13, "6.1", "GKI certified boot 6.1")
+        13 -> Gki(13, "5.15", "GKI certified boot 5.15")
         14 -> Gki(14, "6.1", "GKI certified boot 6.1")
         15 -> Gki(15, "6.6", "GKI certified boot 6.6")
-        16 -> Gki(16, "6.6", "GKI certified boot 6.6")
+        16 -> Gki(16, "6.12", "GKI certified boot 6.12")
+        17 -> Gki(17, "6.18", "GKI certified boot 6.18")
         else -> null
     }
 

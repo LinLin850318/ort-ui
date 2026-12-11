@@ -32,4 +32,12 @@ object IosDevices {
 
     fun byIdentifier(context: Context, identifier: String): IosDevice? =
         all(context).firstOrNull { it.identifier == identifier }
+
+    /**
+     * The models the built-in device tree names, in file order. The pickers list these and
+     * nothing else: a device tree entry is a promise that the kernel can be handed that
+     * board, so the list is as short as that promise.
+     */
+    fun ofKind(context: Context, kind: String): List<IosDevice> =
+        all(context).filter { it.kind.equals(kind, ignoreCase = true) }
 }

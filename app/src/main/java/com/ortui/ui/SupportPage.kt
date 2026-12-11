@@ -48,7 +48,7 @@ fun SupportPage(config: ConfigRepository.State) {
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .padding(bottom = 18.dp)
     ) {
-        SectionLabel("Apple", "iOS 26 START")
+        SectionLabel("Apple", "设备树 2 台")
         GlassPanel(Modifier.fillMaxWidth(), accent = Jade) {
             Column {
                 PlatformSupport.appleTargets.forEachIndexed { index, target ->
@@ -106,10 +106,6 @@ fun SupportPage(config: ConfigRepository.State) {
                 val userland = com.ortui.data.Userland.probe(context)
                 MetaRow("UML 用户空间", if (userland.ready) "自研 init/rootfs 就绪" else userland.summary,
                     if (userland.ready) Jade else TextMuted)
-                val darling = com.ortui.data.MacRuntime.plans(context, java.io.File(context.filesDir, "firmware-mac"))
-                    .first { it.route == com.ortui.data.MacRuntime.Route.DARLING }
-                MetaRow("macOS", if (darling.ok) "Darling 兼容层就绪" else "缺 " + darling.missing.joinToString("、"),
-                    if (darling.ok) Jade else TextMuted)
                 MetaRow("机型配置", "${config.profiles.size} 条 · ${config.source.label}", TextMuted)
             }
         }

@@ -43,7 +43,10 @@ class IpswParserTest {
         val mac = make("<string>Mac14,2</string>", "mac")
         try {
             assertEquals(com.ortui.model.ApplePlatform.IPADOS, IpswParser.parse(ipad).platform)
-            assertEquals(com.ortui.model.ApplePlatform.MACOS, IpswParser.parse(mac).platform)
+            // macOS is no longer a platform: a UniversalMac archive is recognised and
+            // reported, never classified as something the package could boot.
+            assertEquals(com.ortui.model.ApplePlatform.IOS, IpswParser.parse(mac).platform)
+            assertTrue(IpswParser.parse(mac).notes.any { it.contains("macOS") })
         } finally {
             ipad.delete()
             mac.delete()

@@ -197,95 +197,100 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
             text = when {
                 platform == ApplePlatform.IOS && !firmware -> "打开 iDroid 向导"
                 platform == ApplePlatform.IOS -> "进入 iOS"
-                platform == ApplePlatform.IPADOS -> "选择已解包的 iPadOS 固件目录"
-                else -> "选择 macOS 恢复镜像目录（会说明缺口）"
+                else -> "选择已解包的 iPadOS 固件目录"
             },
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 when (platform) {
                     ApplePlatform.IOS -> context.startActivity(Intent(context, MainActivity::class.java))
-                    ApplePlatform.MACOS -> {
-                        notice = AppleFirmware.macRefusal()
-                    }
                     ApplePlatform.IPADOS -> pickFolder.launch(null)
                 }
             }
         )
         if (platform == ApplePlatform.IOS) {
-            // The index, not a hard-coded table: whatever Apple ships this month is what the
-            // list shows. Only the model whose device tree the kernel registry carries can
-            // boot, and the row says which one that is instead of pretending otherwise.
+            // The tree, not the live index: iPhone 14 is the only board the kernel carries,
+            // so the list shows that one machine. Folded by default — the page is about the
+            // platform, the catalogue is one tap away.
             var phones by remember { mutableStateOf<List<IpadFirmware.Model>>(emptyList()) }
-            var phoneLine by remember { mutableStateOf("正在读取 iPhone 机型…") }
+            var phoneLine by remember { mutableStateOf("") }
             var phoneBusy by remember { mutableStateOf(false) }
+            var phonesOpen by rememberSaveable { mutableStateOf(false) }
             val phoneHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
             LaunchedEffect(Unit) {
                 if (phones.isEmpty()) {
                     Thread {
-                        val (list, error) = IpadFirmware.phones()
+                        val (list, error) = IpadFirmware.treeModels(context, "iPhone")
                         phoneHandler.post {
                             phones = list
-                            phoneLine = error ?: if (list.isEmpty()) "索引里没有 iPhone" else ""
+                            phoneLine = error ?: ""
                         }
                     }.start()
                 }
             }
             Spacer(Modifier.height(10.dp))
-            SectionLabel("iPhone 机型", "Apple 更新索引 · 全部机型")
-            GlassPanel(Modifier.fillMaxWidth()) {
-                Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
-                    phones.forEach { model ->
-                        val supported = model.identifier == "iPhone14,7"
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = !phoneBusy) {
-                                    phoneBusy = true
-                                    phoneLine = "查询 ${model.identifier} 的最新版本…"
-                                    Thread {
-                                        val (list, error) = IpadFirmware.releases(model, limit = 1)
-                                        phoneHandler.post {
-                                            phoneBusy = false
-                                            phoneLine = error ?: list.firstOrNull()?.let {
-                                                "${model.identifier} · iOS ${it.version} (${it.build})"
-                                            } ?: "没有可用的固件"
-                                        }
-                                    }.start()
-                                }
-                                .padding(vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            BasicText(
-                                model.display,
-                                style = TextStyle(
-                                    color = if (supported) Jade else TextMain,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace
-                                ),
-                                modifier = Modifier.weight(1f)
-                            )
-                            BasicText(
-                                if (supported) "已适配" else "仅索引",
-                                style = TextStyle(
-                                    color = if (supported) Jade else TextMuted,
-                                    fontSize = 9.sp,
-                                    fontFamily = FontFamily.Monospace
+            CollapsibleLabel(
+                text = "iPhone 机型",
+                count = phones.size,
+                trailing = "设备树",
+                expanded = phonesOpen,
+                onToggle = { phonesOpen = !phonesOpen }
+            )
+            if (phonesOpen) {
+                GlassPanel(Modifier.fillMaxWidth()) {
+                    Column {
+                        phones.forEach { model ->
+                            val supported = model.identifier == "iPhone14,7"
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !phoneBusy) {
+                                        phoneBusy = true
+                                        phoneLine = "查询 ${model.identifier} 的最新版本…"
+                                        Thread {
+                                            val (list, error) = IpadFirmware.releases(model, limit = 1)
+                                            phoneHandler.post {
+                                                phoneBusy = false
+                                                phoneLine = error ?: list.firstOrNull()?.let {
+                                                    "${model.identifier} · iOS ${it.version} (${it.build})"
+                                                } ?: "没有可用的固件"
+                                            }
+                                        }.start()
+                                    }
+                                    .padding(vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                BasicText(
+                                    model.display,
+                                    style = TextStyle(
+                                        color = if (supported) Jade else TextMain,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    ),
+                                    modifier = Modifier.weight(1f)
                                 )
+                                BasicText(
+                                    if (supported) "已适配" else "需设备树",
+                                    style = TextStyle(
+                                        color = if (supported) Jade else TextMuted,
+                                        fontSize = 9.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                )
+                            }
+                        }
+                        if (phoneLine.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            BasicText(
+                                phoneLine,
+                                style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp)
                             )
                         }
-                    }
-                    if (phoneLine.isNotBlank()) {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(4.dp))
                         BasicText(
-                            phoneLine,
-                            style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp)
+                            "机型表只列设备树里的板子，目前就是这一台。点一行查 Apple 最新的 iOS 版本。",
+                            style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 14.sp)
                         )
                     }
-                    Spacer(Modifier.height(4.dp))
-                    BasicText(
-                        "机型表跟着 Apple 索引走，iOS 27 的新机也在内；能否启动取决于内核里有没有该机设备树，目前只有 iPhone14,7。",
-                        style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 14.sp)
-                    )
                 }
             }
         }
@@ -305,11 +310,12 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
             var releases by remember { mutableStateOf<List<IpadFirmware.Release>>(emptyList()) }
             var busy by remember { mutableStateOf(false) }
             var line by remember { mutableStateOf("") }
+            var modelsOpen by rememberSaveable { mutableStateOf(false) }
             val handler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
             LaunchedEffect(Unit) {
                 if (models.isEmpty()) {
                     Thread {
-                        val (list, error) = IpadFirmware.models()
+                        val (list, error) = IpadFirmware.treeModels(context, "iPad")
                         handler.post {
                             models = list
                             chosen = chosen ?: list.firstOrNull()
@@ -319,28 +325,39 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
-            models.forEach { model ->
-                val active = model == chosen
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (active) Jade.copy(alpha = 0.12f) else androidx.compose.ui.graphics.Color.Transparent)
-                        .clickable { chosen = model }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BasicText(
-                        model.display,
-                        style = TextStyle(
-                            color = if (active) Jade else TextMain,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    )
+            CollapsibleLabel(
+                text = "iPadOS 机型",
+                count = models.size,
+                trailing = chosen?.identifier ?: "设备树",
+                expanded = modelsOpen,
+                onToggle = { modelsOpen = !modelsOpen }
+            )
+            if (modelsOpen) {
+                GlassPanel(Modifier.fillMaxWidth()) {
+                    Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                        models.forEach { model ->
+                            val active = model == chosen
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (active) Jade.copy(alpha = 0.12f) else androidx.compose.ui.graphics.Color.Transparent)
+                                    .clickable { chosen = model }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                BasicText(
+                                    model.display,
+                                    style = TextStyle(
+                                        color = if (active) Jade else TextMain,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                )
+                            }
+                        }
+                    }
                 }
-            }
             }
             Spacer(Modifier.height(8.dp))
             ActionButton(

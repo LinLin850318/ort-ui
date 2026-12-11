@@ -46,12 +46,9 @@ object IpswParser {
             val devices = ((manifest?.get("SupportedProductTypes") as? List<*>)
                 ?.filterIsInstance<String>().orEmpty() + deviceIds(manifest))
                 .distinct()
-            val platform = when {
-                devices.any { it.startsWith("iPad") } -> ApplePlatform.IPADOS
-                devices.any { it.startsWith("Mac") } ||
-                    names.any { it.contains("UniversalMac", true) } -> ApplePlatform.MACOS
-                else -> ApplePlatform.IOS
-            }
+            val platform = if (devices.any { it.startsWith("iPad") }) ApplePlatform.IPADOS else ApplePlatform.IOS
+            val isMac = devices.any { it.startsWith("Mac") } ||
+                names.any { it.contains("UniversalMac", true) }
 
             val kernelCache = names.filter {
                 it.startsWith("kernelcache") || it.contains("kernelcache")
@@ -70,8 +67,10 @@ object IpswParser {
             }
 
             if (productVersion == null) notes += "未找到版本信息（BuildManifest 缺失或格式未知）"
-            if (platform != ApplePlatform.IOS) {
-                notes += "${platform.label} 固件：仅识别，当前内置 iDroid 设备树为 iPhone14,7"
+            if (isMac) {
+                notes += "UniversalMac 固件：本包已移除 macOS，只带 iPhone14,7 与 iPad17,1 设备树"
+            } else if (platform != ApplePlatform.IOS) {
+                notes += "${platform.label} 固件：仅识别，内置设备树为 iPhone14,7 / iPad17,1"
             }
             if (shsh.isNotEmpty()) {
                 notes += "包含 ${shsh.size} 个 SHSH 条目：可能带有可恢复的签名"

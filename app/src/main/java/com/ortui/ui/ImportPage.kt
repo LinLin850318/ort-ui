@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -178,7 +179,7 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
             }
         }
 
-        var gsiApi by remember { mutableStateOf(16) }
+        var gsiApi by rememberSaveable { mutableStateOf(17) }
         var bootUri by remember { mutableStateOf<String?>(null) }
         var systemUri by remember { mutableStateOf<String?>(null) }
         var pairLine by remember { mutableStateOf("") }
@@ -199,7 +200,7 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                 }
             }.start()
         }
-        SectionLabel("GSI 版本", "Android 9–16 有官方镜像")
+        SectionLabel("GSI 版本", "Android 10–17 有官方镜像")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
                 GsiCatalog.versions.forEach { version ->
@@ -227,6 +228,11 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                 }
             }
         }
+        Spacer(Modifier.height(8.dp))
+        BasicText(
+            "AOSP / LineageOS / PixelOS 这类通用 Android 语义的 ROM 都能直接导入；GSI 只给 system，boot 用你机型的官方包。",
+            style = TextStyle(color = TextMuted.copy(alpha = 0.76f), fontSize = 9.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace)
+        )
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActionButton(

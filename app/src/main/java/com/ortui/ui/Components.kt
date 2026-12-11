@@ -54,7 +54,7 @@ import com.itos.coui.theme.CouiTheme
 
 enum class AppTab(val label: String, val code: String, val subtitle: String) {
     DEVICE("设备", "SYS", "本机与启动"),
-    IOS("Apple", "IOS", "iPhone · iPad · Mac"),
+    IOS("Apple", "IOS", "iPhone 14 · iPad Pro 2026"),
     LIBRARY("系统", "LIB", "镜像与磁盘"),
     IMPORT("导入", "ADD", "包与分区"),
     SUPPORT("兼容", "CAP", "平台能力")
@@ -94,6 +94,76 @@ fun SectionLabel(text: String, trailing: String? = null) {
                     fontFamily = FontFamily.Monospace
                 )
             )
+        }
+    }
+}
+
+/**
+ * A section title that is also the switch for the list under it. Long model and version
+ * lists start folded, so the page opens on its structure instead of on forty rows.
+ */
+@Composable
+fun CollapsibleLabel(
+    text: String,
+    count: Int? = null,
+    trailing: String? = null,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onToggle)
+            .padding(start = 4.dp, end = 4.dp, top = 10.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Chevron(expanded)
+        Spacer(Modifier.size(6.dp))
+        BasicText(
+            text.uppercase(),
+            style = TextStyle(
+                color = if (expanded) TextMain.copy(alpha = 0.72f) else TextMuted,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 1.6.sp
+            )
+        )
+        if (count != null) {
+            Spacer(Modifier.size(6.dp))
+            BasicText(
+                "$count",
+                style = TextStyle(color = Jade.copy(alpha = 0.85f), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            )
+        }
+        if (trailing != null) {
+            Spacer(Modifier.weight(1f))
+            BasicText(
+                trailing,
+                style = TextStyle(
+                    color = TextMuted.copy(alpha = 0.72f),
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            )
+        }
+    }
+}
+
+/** Points right when the list is folded, down when it is open. */
+@Composable
+private fun Chevron(expanded: Boolean) {
+    val color = TextMuted.copy(alpha = 0.85f)
+    Canvas(Modifier.size(9.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = 1.5.dp.toPx()
+        if (expanded) {
+            drawLine(color, Offset(0f, h * 0.32f), Offset(w / 2f, h * 0.68f), strokeWidth = stroke)
+            drawLine(color, Offset(w / 2f, h * 0.68f), Offset(w, h * 0.32f), strokeWidth = stroke)
+        } else {
+            drawLine(color, Offset(w * 0.32f, 0f), Offset(w * 0.68f, h / 2f), strokeWidth = stroke)
+            drawLine(color, Offset(w * 0.68f, h / 2f), Offset(w * 0.32f, h), strokeWidth = stroke)
         }
     }
 }

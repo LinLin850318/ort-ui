@@ -40,8 +40,7 @@ object PlatformDoctor {
         "linux-iso" to "Linux ISO / vmlinuz + initrd",
         "windows-iso" to "Windows ISO / qcow2 / vhd",
         "uml" to "Andarium / 原生用户空间",
-        "ipados" to "iPadOS",
-        "macos" to "macOS"
+        "ipados" to "iPadOS"
     )
 
     fun check(context: Context, id: String, image: SystemImage? = null): Check {
@@ -116,24 +115,6 @@ object PlatformDoctor {
                     if (userland.ready) "用户空间由本应用生成：/init 挂 proc/sys/dev、跑 /etc/init.d、为 /etc/ort/services 启服务，" +
                         "控制台接在 UML 的 stdin/stdout 上；Andarium 产物是 iOS IPA、Kernarium 是 iOS 宿主，都不能在 Android 上执行。"
                     else userland.summary
-                )
-            }
-            "macos" -> {
-                val macDir = File(context.filesDir, "firmware-mac")
-                val contents = MacRuntime.inspect(macDir)
-                val plans = MacRuntime.plans(context, macDir)
-                val native = plans.first { it.route == MacRuntime.Route.NATIVE }
-                val darling = plans.first { it.route == MacRuntime.Route.DARLING }
-                Check(
-                    id, "macOS", "原生 XNU 与 Darling 两条路",
-                    listOf(
-                        Requirement("恢复镜像", contents.im4p.isNotEmpty(), "macOS IPSW（UniversalMac）"),
-                        Requirement("kernelcache", contents.kernelCache != null, contents.kernelCache?.name ?: "缺失"),
-                        Requirement("DriverKit dext", contents.hasDriverKit, "${contents.dexts.size} 个 dext（原生路不需要）"),
-                        Requirement("原生 macOS 用户空间", native.ok, native.missing.joinToString("、")),
-                        Requirement("Darling 兼容层", darling.ok, darling.missing.joinToString("、").ifBlank { "就绪" })
-                    ),
-                    darling.note
                 )
             }
             else -> Check(id, id, "", emptyList(), "未知平台")

@@ -19,6 +19,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -130,7 +134,15 @@ fun DevicePage(
             }
         }
 
-        SectionLabel("启动机型", "${config.profiles.size} · ${config.source.label}")
+        var profilesOpen by rememberSaveable { mutableStateOf(false) }
+        CollapsibleLabel(
+            text = "启动机型",
+            count = config.profiles.size,
+            trailing = config.source.label,
+            expanded = profilesOpen,
+            onToggle = { profilesOpen = !profilesOpen }
+        )
+        if (profilesOpen) {
         GlassPanel(Modifier.fillMaxWidth()) {
             Column {
                 if (config.profiles.isEmpty()) {
@@ -184,6 +196,7 @@ fun DevicePage(
             }
         }
 
+        }
         if (selected != null) {
             Spacer(Modifier.height(12.dp))
             GlassPanel(Modifier.fillMaxWidth(), accent = Jade) {

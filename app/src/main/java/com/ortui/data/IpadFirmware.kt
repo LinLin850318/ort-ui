@@ -133,6 +133,17 @@ object IpadFirmware {
         return major * 100 + minor
     }
 
+    /**
+     * The models named by the packaged device tree, not by the live index. A model is listed
+     * because its board is in `assets/qemu/ios/devices.json`, so the picker never promises a
+     * machine the kernel cannot be handed. Releases still come from Apple's own catalogue.
+     */
+    fun treeModels(context: android.content.Context, kind: String): Pair<List<Model>, String?> {
+        val devices = com.ortui.qemu.IosDevices.ofKind(context, kind)
+        if (devices.isEmpty()) return emptyList<Model>() to "内置设备树里没有 $kind"
+        return devices.map { Model(it.identifier, it.name, it.chip) } to null
+    }
+
     /** The iPhones the index knows, newest first, with the same endpoints as the iPads. */
     fun phones(limit: Int = 40): Pair<List<Model>, String?> {
         val text = runCatching { http(DEVICES) }.getOrElse {

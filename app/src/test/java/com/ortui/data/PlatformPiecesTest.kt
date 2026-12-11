@@ -26,34 +26,6 @@ class PlatformPiecesTest {
         assertEquals(3000L, StorageGuard.sizeOf(dir))
     }
 
-    @Test fun macFirmwareWithoutSepAndDextsIsReportedPieceByPiece() {
-        val dir = tmp.newFolder("mac")
-        File(dir, "kernelcache").writeBytes(ByteArray(16))
-        val contents = MacRuntime.inspect(dir)
-        assertTrue(contents.kernelCache != null)
-        assertEquals(null, contents.sep)
-        assertFalse(contents.hasDriverKit)
-        assertFalse(contents.complete)
-        assertTrue(contents.notes.any { it.contains("SEP") })
-        assertTrue(contents.notes.any { it.contains("DriverKit") })
-    }
-
-    @Test fun stageCopiesKernelcacheAndDriverKitAndStillRefusesBoot() {
-        val dir = tmp.newFolder("mac2")
-        File(dir, "kernelcache").writeBytes(ByteArray(16))
-        File(dir, "sep-firmware.t8103.im4p").writeBytes(ByteArray(8))
-        File(dir, "AppleSEPManager.dext").writeBytes(ByteArray(4))
-        val into = tmp.newFolder("staged")
-        val verdict = MacRuntime.stage(dir, into)
-        assertTrue(verdict.staged.contains("kernelcache"))
-        assertTrue(verdict.staged.any { it.startsWith("DriverKit/") })
-        assertTrue(File(into, "kernelcache").exists())
-        // The files are staged, the boot is still refused: DriverKit/SEP are no substitute
-        // for macOS user space.
-        assertFalse(verdict.ok)
-        assertTrue(verdict.reason.contains("SEP"))
-    }
-
     @Test fun elfDetectionReadsTheMachineField() {
         val aarch64 = tmp.newFile("linux").apply {
             val header = ByteArray(64)
