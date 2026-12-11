@@ -15,7 +15,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.navigationBarsPadding
-import com.ortui.ui.liquid.backdrop.backdrops.layerBackdrop
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.collectAsState
@@ -74,72 +74,45 @@ class MainActivity : ComponentActivity() {
 
                 BackHandler(enabled = consoleOpen) { consoleOpen = false }
 
-                val dockBackdrop = com.ortui.ui.liquid.backdrop.backdrops.rememberLayerBackdrop()
                 Box(Modifier.fillMaxSize().background(Ink)) {
                     OrtBackdrop()
                     Scaffold(
                         containerColor = androidx.compose.ui.graphics.Color.Transparent,
                         topBar = {
                             val back: @androidx.compose.runtime.Composable () -> Unit = { if (consoleOpen) {
-                                            Box(
-                                                Modifier
-                                                    .padding(start = 8.dp)
-                                                    .size(34.dp)
-                                                    .clip(RoundedCornerShape(17.dp))
-                                                    .background(InkRaised)
-                                                    .clickable { consoleOpen = false },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                BasicText(
-                                                    "‹",
-                                                    style = TextStyle(
-                                                        color = TextMain,
-                                                        fontSize = 20.sp,
-                                                        fontWeight = FontWeight.Medium
-                                                    )
-                                                )
-                                            }
+                                Box(
+                                    Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(InkRaised)
+                                        .clickable { consoleOpen = false },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText(
+                                        "‹",
+                                        style = TextStyle(
+                                            color = TextMain,
+                                            fontSize = 21.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    )
                                 }
                             }
+                            }
                             Box(Modifier.statusBarsPadding()) {
-                                TopAppBar(
-                                    navigationIcon = back,
-                                    title = {
-                                        Column {
-                                            BasicText(
-                                                text = if (consoleOpen) "控制台" else tab.label,
-                                                style = TextStyle(
-                                                    color = TextMain,
-                                                    fontSize = 24.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    letterSpacing = (-0.4).sp
-                                                )
-                                            )
-                                            BasicText(
-                                                text = if (consoleOpen) console.title else tab.subtitle,
-                                                style = TextStyle(
-                                                    color = TextMuted,
-                                                    fontSize = 10.sp,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    letterSpacing = 0.8.sp
-                                                )
-                                            )
-                                        }
-                                    },
-                                    actions = {
-                                        StatusChip(text = if (consoleOpen) "LIVE" else "COUI", active = true)
-                                        Spacer(Modifier.width(6.dp))
-                                    }
+                                OrtTopBar(
+                                    title = if (consoleOpen) "控制台" else tab.label,
+                                    subtitle = if (consoleOpen) console.title else tab.subtitle,
+                                    tag = if (consoleOpen) "LIVE" else null,
+                                    navigation = if (consoleOpen) back else null,
                                 )
                             }
                         },
                         bottomBar = {
                             if (!consoleOpen) {
-                                FluidBottomBar(
-                                    backdrop = dockBackdrop,
+                                OrtBottomBar(
                                     selected = tab,
                                     onSelect = { chosen -> tabIndex = chosen.ordinal },
-                                    modifier = Modifier.navigationBarsPadding(),
                                 )
                             }
                         }
@@ -158,15 +131,23 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             label = "page",
-                            modifier = Modifier.fillMaxSize().layerBackdrop(dockBackdrop)
+                            modifier = Modifier.fillMaxSize()
                         ) { target ->
                             val inConsole = target.first
                             val current = target.second
                             Box(
                                 Modifier
                                     .fillMaxSize()
-                                    .padding(padding)
+                                    .padding(padding),
+                                contentAlignment = Alignment.TopCenter,
                             ) {
+                                // Phones draw edge to edge; a tablet or an unfolded foldable
+                                // gets a readable column instead of 900 dp-wide paragraphs.
+                                Box(
+                                    Modifier
+                                        .widthIn(max = 720.dp)
+                                        .fillMaxSize()
+                                ) {
                                 if (inConsole) {
                                     ConsolePage(app, onClose = { consoleOpen = false })
                                 } else {
@@ -207,6 +188,7 @@ class MainActivity : ComponentActivity() {
                                         AppTab.IMPORT -> ImportPage(app) { consoleOpen = true }
                                         AppTab.SUPPORT -> SupportPage(config)
                                     }
+                                }
                                 }
                             }
                         }

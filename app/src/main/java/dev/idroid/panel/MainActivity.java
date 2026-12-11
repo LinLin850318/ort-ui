@@ -57,6 +57,20 @@ public final class MainActivity extends Activity {
         homeLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         homeLp.bottomMargin = dp(28);
         root.addView(home, homeLp);
+        // The home bar is the gesture: it must stay above the system's own, or a swipe lands
+        // on Android's navigation instead of iOS.
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            final int baseBottom = homeLp.bottomMargin;
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.graphics.Insets bars = insets.getInsets(
+                        android.view.WindowInsets.Type.systemBars() |
+                        android.view.WindowInsets.Type.displayCutout());
+                homeLp.bottomMargin = baseBottom + bars.bottom;
+                home.setLayoutParams(homeLp);
+                keyboard.insets(bars.top, bars.bottom, bars.left, bars.right);
+                return insets;
+            });
+        }
         setContentView(root);
         if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();

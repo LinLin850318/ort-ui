@@ -315,6 +315,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     @Override
     public void onFrame(int width, int height, ByteBuffer pixels) {
+        // A draw is already waiting for the UI thread. Copying this frame too would only put
+        // a newer picture behind a slower draw and make every tap arrive later; the next frame
+        // is at most one refresh away. Dropping here is what keeps touch latency flat when the
+        // guest draws faster than this screen drains.
+        if (drawQueued.get()) return;
         boolean resized = false;
         synchronized (lock) {
             if (spare == null || spare.getWidth() != width || spare.getHeight() != height) {

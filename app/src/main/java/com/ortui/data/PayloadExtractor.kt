@@ -73,16 +73,35 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
             return targets.map { Extracted(it.name, null, it.size, false, message) }
         }
 
-        RandomAccessFile(payload, "r").use { source ->
-            targets.forEach { part ->
-                if (!isActive()) throw IOException("已取消")
-                val base = doneBytes
-                results += extractPartition(source, manifest, part, isActive) { wrote ->
-                    val percent = (((base + wrote) * 100) / totalBytes).toInt().coerceIn(0, 99)
-                    onProgress("解包 ${part.name}", percent)
-                }
-                doneBytes += part.size.coerceAtLeast(0)
+        // A vendor payload is several GB of XZ data: minutes of writes, not seconds. The
+        // percentage alone stops moving for long stretches inside one partition, which reads
+        // as "hung at 60%". So the message carries the megabytes and the current rate, and a
+        // beat repeats it every two seconds even when no new block landes.
+        val beat = Beat()
+        val ticker = Thread {
+            while (beat.running) {
+                try { Thread.sleep(2_000) } catch (interrupted: InterruptedException) { return@Thread }
+                beat.emit(onProgress, totalBytes)
             }
+        }.apply { isDaemon = true; name = "payload-beat"; start() }
+
+        try {
+            RandomAccessFile(payload, "r").use { source ->
+                targets.forEach { part ->
+                    if (!isActive()) throw IOException("已取消")
+                    val base = doneBytes
+                    beat.begin(part.name, base, part.size.coerceAtLeast(0))
+                    results += extractPartition(source, manifest, part, isActive) { wrote ->
+                        beat.at(base + wrote)
+                        val percent = (((base + wrote) * 100) / totalBytes).toInt().coerceIn(0, 99)
+                        onProgress("解包 ${part.name} · ${beat.amount(base + wrote)}", percent)
+                    }
+                    doneBytes += part.size.coerceAtLeast(0)
+                }
+            }
+        } finally {
+            beat.stop()
+            ticker.interrupt()
         }
         onProgress("payload 解包完成", 100)
         return results
@@ -215,6 +234,63 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         }
         onProgress(total)
         return total
+    }
+
+    /**
+     * Where the extraction is, in megabytes and per second, shared between the writer and the
+     * two-second beat. A true stall shows up as a rate of zero instead of a stuck percentage.
+     */
+    private class Beat {
+        @Volatile var running = true
+        private var name = ""
+        private var start = 0L
+        private var size = 0L
+        private var finished = 0L
+        private var lastBytes = 0L
+        private var lastAt = System.nanoTime()
+        private var rate = 0.0
+
+        @Synchronized fun begin(part: String, base: Long, partSize: Long) {
+            name = part
+            start = base
+            size = partSize
+            finished = base
+            lastBytes = base
+            lastAt = System.nanoTime()
+            rate = 0.0
+        }
+
+        @Synchronized fun at(bytes: Long) {
+            finished = bytes
+        }
+
+        @Synchronized fun amount(bytes: Long): String {
+            val mb = bytes / (1024 * 1024)
+            val total = if (size > 0) " / ${size / (1024 * 1024)} MB" else " MB"
+            val speed = if (rate <= 0.0) "等待中" else String.format("%.1f MB/s", rate)
+            return "${mb}${total} · ${speed}"
+        }
+
+        fun emit(onProgress: (String, Int) -> Unit, totalBytes: Long) {
+            val part: String
+            val percent: Int
+            val text: String
+            synchronized(this) {
+                val now = System.nanoTime()
+                val gained = finished - lastBytes
+                val seconds = (now - lastAt) / 1e9
+                if (seconds > 0 && gained > 0) rate = gained / seconds
+                else if (gained == 0L) rate = 0.0
+                lastBytes = finished
+                lastAt = now
+                part = name
+                percent = ((finished * 100) / totalBytes).toInt().coerceIn(0, 99)
+                text = "解包 ${name} · ${amount(finished)}"
+            }
+            if (part.isNotEmpty()) onProgress(text, percent)
+        }
+
+        @Synchronized fun stop() { running = false }
     }
 
     private fun expectedSizeOf(part: Partition, manifest: Manifest): Long =

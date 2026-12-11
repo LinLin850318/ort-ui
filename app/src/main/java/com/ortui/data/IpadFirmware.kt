@@ -71,18 +71,20 @@ object IpadFirmware {
             return emptyList<Release>() to "版本列表无法解析：${it.message}"
         }
         if (list.isEmpty()) return emptyList<Release>() to "${model.identifier} 没有可用的固件"
-        val newest = list.groupBy { it.version }.toSortedMap(compareByDescending { it }).values
+        // "9.3.5" sorts above "26.1" as text; compare the dotted numbers instead.
+        val newest = list.groupBy { it.version }
+            .toSortedMap(compareByDescending { versionKey(it) }).values
             .mapNotNull { group -> group.maxByOrNull { it.size } }
         return newest.take(limit) to null
     }
 
-    internal fun parseDevices(json: String): List<Model> {
+    internal fun parseDevices(json: String, prefix: String = "iPad"): List<Model> {
         val array = JSONArray(json.trim())
         val out = mutableListOf<Model>()
         for (i in 0 until array.length()) {
             val o = array.optJSONObject(i) ?: continue
             val identifier = o.optString("identifier")
-            if (!identifier.startsWith("iPad")) continue
+            if (!identifier.startsWith(prefix)) continue
             out += Model(
                 identifier = identifier,
                 name = o.optString("name"),
@@ -113,9 +115,35 @@ object IpadFirmware {
         return out
     }
 
-    /** iPad14,3 → 14.3; used only to order models, never to claim support. */
-    internal fun generation(identifier: String): Double =
-        identifier.removePrefix("iPad").replace(',', '.').toDoubleOrNull() ?: 0.0
+    /** 26.1.2 → 260102; wider than any version Apple has shipped. */
+    internal fun versionKey(version: String): Long {
+        val parts = version.split('.').mapNotNull { it.toIntOrNull() }
+        return (parts.getOrElse(0) { 0 } * 10_000L) + (parts.getOrElse(1) { 0 } * 100L) + parts.getOrElse(2) { 0 }
+    }
+
+    /**
+     * iPad14,3 → 14 * 100 + 3. Comparing "14.3" as a decimal breaks as soon as the second
+     * number reaches two digits (iPad16,10 would sort below iPad16,4), which is exactly what
+     * pushed the newest machines off the list. Used only to order models, never to claim support.
+     */
+    internal fun generation(identifier: String): Double {
+        val body = identifier.replace(Regex("^[A-Za-z]+"), "")
+        val major = body.substringBefore(',').toDoubleOrNull() ?: return 0.0
+        val minor = body.substringAfter(',', "0").toDoubleOrNull() ?: 0.0
+        return major * 100 + minor
+    }
+
+    /** The iPhones the index knows, newest first, with the same endpoints as the iPads. */
+    fun phones(limit: Int = 8): Pair<List<Model>, String?> {
+        val text = runCatching { http(DEVICES) }.getOrElse {
+            return emptyList<Model>() to "无法连接更新索引：${it.message}"
+        }
+        val list = runCatching { parseDevices(text, "iPhone") }.getOrElse {
+            return emptyList<Model>() to "索引格式无法解析：${it.message}"
+        }
+        if (list.isEmpty()) return emptyList<Model>() to "索引里没有 iPhone"
+        return list.sortedByDescending { generation(it.identifier) }.take(limit) to null
+    }
 
     /**
      * Downloads the three members fwprep installs. Progress is (label, 0..100); the caller

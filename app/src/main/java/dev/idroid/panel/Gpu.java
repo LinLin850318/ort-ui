@@ -134,10 +134,11 @@ final class Gpu {
                 "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1");
         if (compat) Collections.addAll(o, "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
-        // iPhone14,7 is a 60 Hz panel. Do not overdrive the guest to this phone's 120/144 Hz:
-        // each extra frame is a full Core Animation/Metal pipeline pass and is the main source
-        // of first-boot and scrolling latency on Adreno. A file `gpu.refresh` may override it.
-        int refresh = 60;
+        // Every frame is a full-panel copy (about 12 MB at 1179x2556) and a draw, so 60 Hz
+        // costs roughly 700 MB/s of memcpy on a phone that is also running the guest. That
+        // is what made the whole system feel slow and every tap arrive late; 30 Hz halves it
+        // and stays smooth for SpringBoard. A file `gpu.refresh` may override it.
+        int refresh = 30;
         try {
             java.io.File override = new java.io.File(Kernel.home(c), "gpu.refresh");
             if (override.isFile()) {

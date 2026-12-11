@@ -160,15 +160,27 @@ fun MetaRow(
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = label, kind = CouiTextKind.ItemTitle, color = TextMain)
-        Spacer(Modifier.weight(1f))
+        // The label and the value each own their side: a long path used to run under the
+        // label because the row had no share-out and the text could not wrap or shrink.
+        BasicText(
+            text = label,
+            style = TextStyle(color = TextMain, fontSize = 14.sp, lineHeight = 19.sp),
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+        Spacer(Modifier.width(12.dp))
         BasicText(
             value,
             style = TextStyle(
                 color = valueColor,
                 fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace
-            )
+                lineHeight = 15.sp,
+                fontFamily = FontFamily.Monospace,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End
+            ),
+            maxLines = 2,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
         )
     }
 }

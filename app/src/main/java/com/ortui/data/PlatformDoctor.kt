@@ -103,7 +103,9 @@ object PlatformDoctor {
                 "Windows 需要 x86_64 QEMU + UEFI + 用户自己的 ISO（微软不提供可再分发镜像）。"
             )
             "uml" -> {
-                val userland = Userland.probe(context)
+                // Building the tree here means "rootfs not generated" is no longer a state the
+                // user can open the page in: what is left missing is only real binaries.
+                val userland = Userland.ensure(context)
                 Check(
                     id, "Andarium / 原生用户空间", "UML 内核 + 自研 init/rootfs/控制台",
                     listOf(

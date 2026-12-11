@@ -56,6 +56,17 @@ object Userland {
         return Probe(hasKernel, File(r, "init").isFile, shell, notes)
     }
 
+    /**
+     * Brings the device space up to what this app can produce by itself: the directory tree,
+     * the init, and the service scripts. Kernel and toybox are real binaries this app cannot
+     * synthesise, so they stay reported with their exact paths instead of a vague failure.
+     * Idempotent, cheap when already built.
+     */
+    fun ensure(context: Context, hostname: String = "ort-uml"): Probe {
+        if (!File(rootfs(context), "init").isFile) build(context, hostname)
+        return probe(context)
+    }
+
     /** Writes the skeleton; safe to call again, it only replaces files it owns. */
     fun build(context: Context, hostname: String = "ort-uml", services: List<String> = emptyList()): File {
         val root = rootfs(context)

@@ -39,6 +39,10 @@ final class SoftKeyboard {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean visible;
     private boolean shift;
+    private FrameLayout.LayoutParams toggleLp;
+    private FrameLayout.LayoutParams padLp;
+    private final int baseToggleTop;
+    private final int basePadBottom;
 
     SoftKeyboard(Activity activity, FrameLayout root, PanelView panel) {
         this.activity = activity;
@@ -46,7 +50,7 @@ final class SoftKeyboard {
         this.keypad = new Keypad(activity);
         this.keypad.setVisibility(View.GONE);
 
-        FrameLayout.LayoutParams padLp = new FrameLayout.LayoutParams(
+        padLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, dp(236), Gravity.BOTTOM);
         padLp.bottomMargin = dp(20);
         root.addView(keypad, padLp);
@@ -64,15 +68,32 @@ final class SoftKeyboard {
         toggle.setBackground(bg);
         toggle.setAlpha(0.8f);
         toggle.setOnClickListener(v -> toggle());
-        FrameLayout.LayoutParams toggleLp = new FrameLayout.LayoutParams(dp(40), dp(40));
+        baseToggleTop = dp(10);
+        basePadBottom = dp(20);
+        toggleLp = new FrameLayout.LayoutParams(dp(44), dp(44));
         toggleLp.gravity = Gravity.TOP | Gravity.END;
-        toggleLp.topMargin = dp(10);
-        toggleLp.rightMargin = dp(10);
+        toggleLp.topMargin = baseToggleTop;
+        toggleLp.rightMargin = dp(12);
         root.addView(toggle, toggleLp);
 
+        // The panel runs edge to edge, so a button placed at "10 dp from the top" sits under
+        // the clock and the cutout, where the system bar eats the tap. That is why the
+        // keyboard could not be opened at all. The insets are handed in by the activity,
+        // which owns the window, and keep the pad clear of the navigation bar too.
         worker = new HandlerThread("ios-keyboard");
         worker.start();
         send = new Handler(worker.getLooper());
+    }
+
+    /** Where the system bars are, from the window that owns this panel. */
+    void insets(int top, int bottom, int left, int right) {
+        toggleLp.topMargin = baseToggleTop + top;
+        toggleLp.rightMargin = dp(12) + right;
+        toggle.setLayoutParams(toggleLp);
+        padLp.bottomMargin = basePadBottom + bottom;
+        padLp.leftMargin = left;
+        padLp.rightMargin = right;
+        keypad.setLayoutParams(padLp);
     }
 
     private int dp(int v) {

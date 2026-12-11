@@ -210,6 +210,79 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                 }
             }
         )
+        if (platform == ApplePlatform.IOS) {
+            // The index, not a hard-coded table: whatever Apple ships this month is what the
+            // list shows. Only the model whose device tree the kernel registry carries can
+            // boot, and the row says which one that is instead of pretending otherwise.
+            var phones by remember { mutableStateOf<List<IpadFirmware.Model>>(emptyList()) }
+            var phoneLine by remember { mutableStateOf("正在读取 iPhone 机型…") }
+            var phoneBusy by remember { mutableStateOf(false) }
+            val phoneHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+            LaunchedEffect(Unit) {
+                if (phones.isEmpty()) {
+                    Thread {
+                        val (list, error) = IpadFirmware.phones()
+                        phoneHandler.post {
+                            phones = list
+                            phoneLine = error ?: if (list.isEmpty()) "索引里没有 iPhone" else ""
+                        }
+                    }.start()
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            SectionLabel("iPhone 机型", "Apple 更新索引 · 最新代数在前")
+            GlassPanel(Modifier.fillMaxWidth()) {
+                Column {
+                    phones.forEach { model ->
+                        val supported = model.identifier == "iPhone14,7"
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !phoneBusy) {
+                                    phoneBusy = true
+                                    phoneLine = "查询 ${model.identifier} 的最新版本…"
+                                    Thread {
+                                        val (list, error) = IpadFirmware.releases(model, limit = 1)
+                                        phoneHandler.post {
+                                            phoneBusy = false
+                                            phoneLine = error ?: list.firstOrNull()?.let {
+                                                "${model.identifier} · iOS ${it.version} (${it.build})"
+                                            } ?: "没有可用的固件"
+                                        }
+                                    }.start()
+                                }
+                                .padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BasicText(
+                                model.display,
+                                style = TextStyle(
+                                    color = if (supported) Jade else TextMain,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            BasicText(
+                                if (supported) "已适配" else "仅索引",
+                                style = TextStyle(
+                                    color = if (supported) Jade else TextMuted,
+                                    fontSize = 9.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            )
+                        }
+                    }
+                    if (phoneLine.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        BasicText(
+                            phoneLine,
+                            style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp)
+                        )
+                    }
+                }
+            }
+        }
         if (platform == ApplePlatform.IPADOS) {
             Spacer(Modifier.height(8.dp))
             BasicText(
