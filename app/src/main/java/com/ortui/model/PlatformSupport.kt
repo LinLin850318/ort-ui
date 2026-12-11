@@ -38,27 +38,27 @@ object PlatformSupport {
             id = "ios-26",
             platform = ApplePlatform.IOS,
             title = "iPhone",
-            minVersion = 26,
+            minVersion = 27,
             engine = "iDroid / 原生用户空间",
             state = SupportState.READY,
-            detail = "iOS 26 及以上；当前内置固件 iPhone14,7 · 27.2.1",
+            detail = "iOS 27；内置 iPhone14,7 设备树，机型表覆盖 Apple 全部在售 iPhone",
             firmware = "iPhone14,7 27.2.1 (24B156)"
         ),
         AppleTarget(
             id = "ipados-26",
             platform = ApplePlatform.IPADOS,
             title = "iPad",
-            minVersion = 26,
+            minVersion = 27,
             engine = "iDroid / 原生用户空间",
             state = SupportState.EXPERIMENTAL,
-            detail = "iPadOS 26 及以上；需要 iPad 设备树与匹配的 iPadOS 固件",
+            detail = "iPadOS 27；机型表覆盖 Apple 全部在售 iPad，固件按机型从 Apple 拉取",
             firmware = "需 iPad 设备树"
         ),
         AppleTarget(
             id = "macos-26",
             platform = ApplePlatform.MACOS,
             title = "Mac",
-            minVersion = 26,
+            minVersion = 27,
             engine = "iDroid / Apple Silicon 用户空间",
             state = SupportState.CATALOG,
             detail = "macOS 26 及以上；需要 Apple Silicon 恢复镜像与 Mac 设备描述",
@@ -73,7 +73,7 @@ object PlatformSupport {
     fun refusal(target: AppleTarget): String = when (target.state) {
         SupportState.READY -> ""
         SupportState.EXPERIMENTAL ->
-            "${target.platform.label} ${target.minVersion}+ 已列入支持清单，但当前 APK 只内置 iPhone14,7 的设备树与固件；" +
+            "${target.platform.label} ${target.minVersion} 已列入支持清单，但内核注册表只有 iPhone14,7 的设备树；" +
                 "启动 ${target.platform.short} 前必须放入对应 iPad 设备树，否则会被拒绝。"
         SupportState.CATALOG ->
             "${target.platform.label} ${target.minVersion}+ 当前仅做版本与镜像识别；" +

@@ -130,10 +130,16 @@ final class Gpu {
         // draws. The compatibility set keeps that flag; the default no longer does.
         boolean compat = new File(Kernel.home(c), "images-compat").exists();
         Collections.addAll(o, "--gpu", SOCKET, "--gpu-not", "cameracaptured",
-                "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
-                "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1");
-        if (compat) Collections.addAll(o, "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
+        // The upstream launch script also turns off Core Animation's precompiled Metal
+        // pipelines. Those pipelines are the image path: text and flat colours survive without
+        // them, every bitmap layer does not — which is exactly "icons and pictures missing,
+        // words fine" in Settings and on the Home Screen. Leaving them on is stock behaviour;
+        // the compatibility set still turns them off together with compressed CG images, for
+        // machines where the stock path crashes instead.
+        if (compat) Collections.addAll(o,
+                "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
+                "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
         // Every frame is a full-panel copy (about 12 MB at 1179x2556) and a draw, so 60 Hz
         // costs roughly 700 MB/s of memcpy on a phone that is also running the guest. That
         // is what made the whole system feel slow and every tap arrive late; 30 Hz halves it

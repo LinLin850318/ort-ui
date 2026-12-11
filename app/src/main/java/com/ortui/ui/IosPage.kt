@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -230,9 +231,9 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                 }
             }
             Spacer(Modifier.height(10.dp))
-            SectionLabel("iPhone 机型", "Apple 更新索引 · 最新代数在前")
+            SectionLabel("iPhone 机型", "Apple 更新索引 · 全部机型")
             GlassPanel(Modifier.fillMaxWidth()) {
-                Column {
+                Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
                     phones.forEach { model ->
                         val supported = model.identifier == "iPhone14,7"
                         Row(
@@ -280,6 +281,11 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                             style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp)
                         )
                     }
+                    Spacer(Modifier.height(4.dp))
+                    BasicText(
+                        "机型表跟着 Apple 索引走，iOS 27 的新机也在内；能否启动取决于内核里有没有该机设备树，目前只有 iPhone14,7。",
+                        style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 14.sp)
+                    )
                 }
             }
         }
@@ -313,6 +319,7 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                 }
             }
             Spacer(Modifier.height(10.dp))
+            Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
             models.forEach { model ->
                 val active = model == chosen
                 Row(
@@ -333,6 +340,7 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                         )
                     )
                 }
+            }
             }
             Spacer(Modifier.height(8.dp))
             ActionButton(

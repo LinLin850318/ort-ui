@@ -51,7 +51,7 @@ object IpadFirmware {
      * `/v4/ipad` does not exist and answers plain text, which used to surface as
      * "Value … of type java.lang.String cannot be converted to JSONArray".
      */
-    fun models(limit: Int = 6): Pair<List<Model>, String?> {
+    fun models(limit: Int = 40): Pair<List<Model>, String?> {
         val text = runCatching { http(DEVICES) }.getOrElse {
             return emptyList<Model>() to "无法连接更新索引：${it.message}"
         }
@@ -134,7 +134,7 @@ object IpadFirmware {
     }
 
     /** The iPhones the index knows, newest first, with the same endpoints as the iPads. */
-    fun phones(limit: Int = 8): Pair<List<Model>, String?> {
+    fun phones(limit: Int = 40): Pair<List<Model>, String?> {
         val text = runCatching { http(DEVICES) }.getOrElse {
             return emptyList<Model>() to "无法连接更新索引：${it.message}"
         }
