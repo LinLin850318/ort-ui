@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import com.ortui.data.GsiCatalog
+import java.io.File
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -172,6 +175,106 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                     enabled = !running,
                     onClick = { pickRom.launch(arrayOf("*/*")) }
                 )
+            }
+        }
+
+        var gsiApi by remember { mutableStateOf(16) }
+        var bootUri by remember { mutableStateOf<String?>(null) }
+        var systemUri by remember { mutableStateOf<String?>(null) }
+        var pairLine by remember { mutableStateOf("") }
+        var picking by remember { mutableStateOf("boot") }
+        val gsiPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val name = uri.lastPathSegment ?: "image"
+            val target = File(context.cacheDir, name.substringAfterLast('/'))
+            Thread {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        target.outputStream().use { input.copyTo(it, 1 shl 20) }
+                    }
+                }
+                main.post {
+                    if (picking == "boot") bootUri = target.absolutePath else systemUri = target.absolutePath
+                    pairLine = "已选 ${target.name}"
+                }
+            }.start()
+        }
+        SectionLabel("GSI 版本", "Android 9–16 有官方镜像")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                GsiCatalog.versions.forEach { version ->
+                    val active = version.api == gsiApi
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) Jade.copy(alpha = 0.12f) else androidx.compose.ui.graphics.Color.Transparent)
+                            .clickable { gsiApi = version.api }
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BasicText(
+                            version.name,
+                            style = TextStyle(color = if (active) Jade else TextMain, fontSize = 11.sp, fontFamily = FontFamily.Monospace),
+                            modifier = Modifier.weight(1f)
+                        )
+                        BasicText(
+                            if (version.gsi) version.codename else "无镜像",
+                            style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        ActionButton(
+            text = "打开 Google GSI 下载页",
+            modifier = Modifier.fillMaxWidth(),
+            primary = false,
+            onClick = {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(GsiCatalog.RELEASES)))
+                }
+            }
+        )
+        Spacer(Modifier.height(12.dp))
+        SectionLabel("boot.img 与 system.img 配对", "boot 用你机型的官方包，GSI 只给 system")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                MetaRow("boot.img", bootUri?.substringAfterLast('/') ?: "未选择")
+                MetaRow("system.img", systemUri?.substringAfterLast('/') ?: "未选择")
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionButton(
+                        text = "选 boot",
+                        modifier = Modifier.weight(1f),
+                        primary = false,
+                        onClick = { picking = "boot"; gsiPick.launch(arrayOf("*/*")) }
+                    )
+                    ActionButton(
+                        text = "选 system",
+                        modifier = Modifier.weight(1f),
+                        primary = false,
+                        onClick = { picking = "system"; gsiPick.launch(arrayOf("*/*")) }
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                ActionButton(
+                    text = "配对",
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = bootUri?.startsWith("/") == true && systemUri?.startsWith("/") == true,
+                    onClick = {
+                        val boot = File(bootUri!!)
+                        val system = File(systemUri!!)
+                        val dir = File(context.filesDir, "gsi-pair/${GsiCatalog.find(gsiApi)?.codename ?: "gsi"}-api$gsiApi")
+                        val result = GsiCatalog.pair(boot, system, dir)
+                        pairLine = result.note
+                    }
+                )
+                if (pairLine.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    BasicText(pairLine, style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp))
+                }
             }
         }
 
