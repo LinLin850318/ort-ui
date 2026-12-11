@@ -50,6 +50,27 @@ object GsiCatalog {
 
     fun find(api: Int): Version? = versions.firstOrNull { it.api == api }
 
+    /** Google's GKI release listing: the certified boot images GSI pairs with. */
+    const val GKI = "https://source.android.com/docs/core/architecture/kernel/gki-release-builds"
+
+    /**
+     * A GSI needs a boot image, and since Android 12 that boot does not have to come from the
+     * phone: Google certifies GKI boot images for exactly this pairing. The kernel line follows
+     * the release (5.10 for 12, 6.1 for 13/14, 6.6 from 15), and the zip name carries the build
+     * date, which only the listing page knows — so the version page links there instead of
+     * inventing a file name that would 404.
+     */
+    data class Gki(val api: Int, val kernel: String, val note: String)
+
+    fun gki(api: Int): Gki? = when (api) {
+        12 -> Gki(12, "5.10", "GKI certified boot 5.10")
+        13 -> Gki(13, "6.1", "GKI certified boot 6.1")
+        14 -> Gki(14, "6.1", "GKI certified boot 6.1")
+        15 -> Gki(15, "6.6", "GKI certified boot 6.6")
+        16 -> Gki(16, "6.6", "GKI certified boot 6.6")
+        else -> null
+    }
+
     /** Android boot image header magic, "ANDROID!" (and the vendor_boot variant). */
     fun isBootImage(file: File): Boolean = runCatching {
         RandomAccessFile(file, "r").use { f ->

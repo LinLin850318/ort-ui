@@ -219,7 +219,8 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                             modifier = Modifier.weight(1f)
                         )
                         BasicText(
-                            if (version.gsi) version.codename else "无镜像",
+                            GsiCatalog.gki(version.api)?.let { "GKI ${it.kernel}" }
+                                ?: if (version.gsi) version.codename else "无镜像",
                             style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
                         )
                     }
@@ -227,16 +228,28 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
             }
         }
         Spacer(Modifier.height(8.dp))
-        ActionButton(
-            text = "打开 Google GSI 下载页",
-            modifier = Modifier.fillMaxWidth(),
-            primary = false,
-            onClick = {
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(GsiCatalog.RELEASES)))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionButton(
+                text = "GSI 下载页",
+                modifier = Modifier.weight(1f),
+                primary = false,
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(GsiCatalog.RELEASES)))
+                    }
                 }
-            }
-        )
+            )
+            ActionButton(
+                text = "GKI boot",
+                modifier = Modifier.weight(1f),
+                primary = false,
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(GsiCatalog.GKI)))
+                    }
+                }
+            )
+        }
         Spacer(Modifier.height(12.dp))
         SectionLabel("boot.img 与 system.img 配对", "boot 用你机型的官方包，GSI 只给 system")
         GlassPanel(Modifier.fillMaxWidth()) {
