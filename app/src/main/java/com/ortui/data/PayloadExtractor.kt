@@ -173,7 +173,31 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                             8 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { raw ->
                                 java.io.BufferedInputStream(raw, 256 * 1024).use { buffered ->
                                     XZInputStream(buffered).use { data ->
-                                        written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, onProgress)
+                                        // A vendor system.img is one enormous XZ stream. When the
+                                        // stream and the declared length disagree, the decoder
+                                        // waits for input that never comes and the whole ROM sits
+                                        // at "61%, 2 MB" forever. Ninety seconds without a byte is
+                                        // a hang, not slowness: the stream is closed so this one
+                                        // partition fails cleanly and the rest still extract.
+                                        val mark = longArrayOf(written)
+                                        val stop = booleanArrayOf(false)
+                                        val dog = Thread {
+                                            while (!stop[0]) {
+                                                try { Thread.sleep(10_000) } catch (interrupted: InterruptedException) { return@Thread }
+                                                if (stop[0]) return@Thread
+                                                if (written == mark[0]) {
+                                                    runCatching { data.close() }
+                                                    return@Thread
+                                                }
+                                                mark[0] = written
+                                            }
+                                        }.apply { isDaemon = true; name = "xz-watchdog"; start() }
+                                        try {
+                                            written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, onProgress)
+                                        } finally {
+                                            stop[0] = true
+                                            dog.interrupt()
+                                        }
                                     }
                                 }
                             }
