@@ -91,11 +91,25 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                     if (!isActive()) throw IOException("已取消")
                     val base = doneBytes
                     beat.begin(part.name, base, part.size.coerceAtLeast(0))
-                    results += extractPartition(source, manifest, part, isActive) { wrote ->
-                        beat.at(base + wrote)
-                        val percent = (((base + wrote) * 100) / totalBytes).toInt().coerceIn(0, 99)
-                        onProgress("解包 ${part.name} · ${beat.amount(base + wrote)}", percent)
+                    // One broken partition must not take the rest of the ROM with it. A vendor
+                    // payload that dies at 61% is almost always a single bad extent inside
+                    // product or system_ext; the other nine images are still usable, so the
+                    // failure is recorded against that one partition and extraction goes on.
+                    val produced = try {
+                        extractPartition(source, manifest, part, isActive) { wrote ->
+                            beat.at(base + wrote)
+                            val percent = (((base + wrote) * 100) / totalBytes).toInt().coerceIn(0, 99)
+                            onProgress("解包 ${part.name} · ${beat.amount(base + wrote)}", percent)
+                        }
+                    } catch (cancel: IOException) {
+                        if (!isActive()) throw cancel
+                        val why = cancel.message ?: "写入失败"
+                        results += Extracted(part.name, null, part.size, false, "解包中断：$why")
+                        onProgress("跳过 ${part.name} · $why", (((base) * 100) / totalBytes).toInt().coerceIn(0, 99))
+                        doneBytes += part.size.coerceAtLeast(0)
+                        return@forEach
                     }
+                    results += produced
                     doneBytes += part.size.coerceAtLeast(0)
                 }
             }
@@ -249,6 +263,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         private var lastBytes = 0L
         private var lastAt = System.nanoTime()
         private var rate = 0.0
+        private var stall = 0L
 
         @Synchronized fun begin(part: String, base: Long, partSize: Long) {
             name = part
@@ -279,13 +294,18 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 val now = System.nanoTime()
                 val gained = finished - lastBytes
                 val seconds = (now - lastAt) / 1e9
+                // Freezing on one number is the symptom people report as "stuck at 61%".
+                // Rate is honest, and once nothing has moved for a while the message says
+                // how long, so a real hang is distinguishable from a slow decompression.
+                if (gained == 0L) stall += seconds.toLong() else stall = 0
                 if (seconds > 0 && gained > 0) rate = gained / seconds
                 else if (gained == 0L) rate = 0.0
                 lastBytes = finished
                 lastAt = now
                 part = name
                 percent = ((finished * 100) / totalBytes).toInt().coerceIn(0, 99)
-                text = "解包 ${name} · ${amount(finished)}"
+                text = if (stall >= 8) "解包 ${name} · ${amount(finished)} · 停滞 ${stall}s（等待写入或解压）"
+                else "解包 ${name} · ${amount(finished)}"
             }
             if (part.isNotEmpty()) onProgress(text, percent)
         }

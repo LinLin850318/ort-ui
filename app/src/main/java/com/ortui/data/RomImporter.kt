@@ -176,8 +176,16 @@ class RomImporter(
         val hasSystem = names.any { it == "system.img" || it.startsWith("system_") || it == "system.raw.img" }
         val hasVendor = names.any { it == "vendor.img" || it.startsWith("vendor_") }
         val hasBoot = names.any { it == "boot.img" || it == "init_boot.img" }
+        // A file whose name merely mentions Harmony was being labelled OpenHarmony and then
+        // refused at boot, because there was no OpenHarmony inside it. The label now needs
+        // evidence from the archive itself, otherwise the image is treated as plain Android.
+        val ohosPaths = (pkg.entries.map { it.name } + result.images.map { it.name }).any {
+            val n = it.lowercase(Locale.US)
+            n.contains("ohos") || n.contains("openharmony") || n.contains("harmonyos")
+        }
+        val ohos = ohosPaths || (os.contains("OpenHarmony", true) && hasSystem)
         return when {
-            os.contains("OpenHarmony", true) || pkg.vendorGuess.equals("OpenHarmony", true) -> ImageKind.OPENHARMONY
+            ohos -> ImageKind.OPENHARMONY
             pkg.displayName.lowercase().endsWith(".apk") -> ImageKind.UNKNOWN
             pkg.type == PackageType.VENDOR_ROM -> ImageKind.VENDOR
             hasSystem && !hasVendor && (pkg.displayName.contains("gsi", true) || hasBoot || pkg.type == PackageType.RAW_IMAGE) -> ImageKind.ANDROID_GSI
