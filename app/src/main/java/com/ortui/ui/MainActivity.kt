@@ -67,25 +67,33 @@ class MainActivity : ComponentActivity() {
                 var selectedProfileId by rememberSaveable { mutableStateOf<String?>(null) }
                 // The console is the page a launch opens, not a tab: back returns to the tab.
                 var consoleOpen by rememberSaveable { mutableStateOf(false) }
+                // The market is reached from the library page, same rule as the console.
+                var marketOpen by rememberSaveable { mutableStateOf(false) }
                 val config by app.config.state.collectAsState()
                 val console by app.console.state.collectAsState()
                 val tab = AppTab.entries[tabIndex.coerceIn(0, AppTab.entries.lastIndex)]
                 val selectedProfile = config.profiles.firstOrNull { it.id == selectedProfileId }
 
-                BackHandler(enabled = consoleOpen) { consoleOpen = false }
+                BackHandler(enabled = consoleOpen || marketOpen) {
+                    consoleOpen = false
+                    marketOpen = false
+                }
 
                 Box(Modifier.fillMaxSize().background(Ink)) {
                     OrtBackdrop()
                     Scaffold(
                         containerColor = androidx.compose.ui.graphics.Color.Transparent,
                         topBar = {
-                            val back: @androidx.compose.runtime.Composable () -> Unit = { if (consoleOpen) {
+                            val back: @androidx.compose.runtime.Composable () -> Unit = { if (consoleOpen || marketOpen) {
                                 Box(
                                     Modifier
                                         .size(36.dp)
                                         .clip(RoundedCornerShape(18.dp))
                                         .background(InkRaised)
-                                        .clickable { consoleOpen = false },
+                                        .clickable {
+                                            consoleOpen = false
+                                            marketOpen = false
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     BasicText(
@@ -101,15 +109,23 @@ class MainActivity : ComponentActivity() {
                             }
                             Box(Modifier.statusBarsPadding()) {
                                 OrtTopBar(
-                                    title = if (consoleOpen) "控制台" else tab.label,
-                                    subtitle = if (consoleOpen) console.title else tab.subtitle,
+                                    title = when {
+                                        consoleOpen -> "控制台"
+                                        marketOpen -> "ROM 市场"
+                                        else -> tab.label
+                                    },
+                                    subtitle = when {
+                                        consoleOpen -> console.title
+                                        marketOpen -> "索引 · 直链 · 官方来源"
+                                        else -> tab.subtitle
+                                    },
                                     tag = if (consoleOpen) "LIVE" else null,
-                                    navigation = if (consoleOpen) back else null,
+                                    navigation = if (consoleOpen || marketOpen) back else null,
                                 )
                             }
                         },
                         bottomBar = {
-                            if (!consoleOpen) {
+                            if (!consoleOpen && !marketOpen) {
                                 OrtBottomBar(
                                     selected = tab,
                                     onSelect = { chosen -> tabIndex = chosen.ordinal },
@@ -118,9 +134,13 @@ class MainActivity : ComponentActivity() {
                         }
                     ) { padding ->
                         AnimatedContent(
-                            targetState = consoleOpen to tab,
+                            targetState = (when {
+                                consoleOpen -> "console"
+                                marketOpen -> "market"
+                                else -> "tab"
+                            }) to tab,
                             transitionSpec = {
-                                if (targetState.first) {
+                                if (targetState.first != "tab") {
                                     (fadeIn(tween(220)) + slideInHorizontally(tween(300)) { it / 8 })
                                         .togetherWith(fadeOut(tween(160)))
                                 } else {
@@ -133,7 +153,7 @@ class MainActivity : ComponentActivity() {
                             label = "page",
                             modifier = Modifier.fillMaxSize()
                         ) { target ->
-                            val inConsole = target.first
+                            val overlay = target.first
                             val current = target.second
                             Box(
                                 Modifier
@@ -148,8 +168,10 @@ class MainActivity : ComponentActivity() {
                                         .widthIn(max = 720.dp)
                                         .fillMaxSize()
                                 ) {
-                                if (inConsole) {
+                                if (overlay == "console") {
                                     ConsolePage(app, onClose = { consoleOpen = false })
+                                } else if (overlay == "market") {
+                                    MarketPage(app, onClose = { marketOpen = false })
                                 } else {
                                     when (current) {
                                         AppTab.DEVICE -> DevicePage(
@@ -183,7 +205,8 @@ class MainActivity : ComponentActivity() {
                                                     consoleOpen = true
                                                 }
                                             },
-                                            onDetails = { image -> BootActivity.open(this@MainActivity, image.id) }
+                                            onDetails = { image -> BootActivity.open(this@MainActivity, image.id) },
+                                            onMarket = { marketOpen = true }
                                         )
                                         AppTab.IMPORT -> ImportPage(app) { consoleOpen = true }
                                         AppTab.SUPPORT -> SupportPage(config)

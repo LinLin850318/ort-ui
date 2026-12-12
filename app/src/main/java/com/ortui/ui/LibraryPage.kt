@@ -39,7 +39,12 @@ import com.ortui.model.SystemImage
 import com.ortui.model.human
 
 @Composable
-fun LibraryPage(app: OrtApp, onStart: (SystemImage) -> Unit, onDetails: (SystemImage) -> Unit) {
+fun LibraryPage(
+    app: OrtApp,
+    onStart: (SystemImage) -> Unit,
+    onDetails: (SystemImage) -> Unit,
+    onMarket: () -> Unit = {}
+) {
     val images by app.repo.images.collectAsState()
     var pendingDelete by remember { mutableStateOf<SystemImage?>(null) }
 
@@ -51,6 +56,13 @@ fun LibraryPage(app: OrtApp, onStart: (SystemImage) -> Unit, onDetails: (SystemI
             .padding(bottom = 18.dp)
     ) {
         SectionLabel("镜像", "${images.size} ITEMS")
+        ActionButton(
+            text = "ROM 市场 · 索引与官方来源",
+            modifier = Modifier.fillMaxWidth(),
+            primary = false,
+            onClick = onMarket
+        )
+        Spacer(Modifier.height(12.dp))
         if (images.isEmpty()) {
             GlassPanel(Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {

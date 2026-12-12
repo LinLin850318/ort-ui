@@ -1,0 +1,289 @@
+package com.ortui.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.itos.coui.textfield.TextField
+import com.ortui.OrtApp
+import com.ortui.data.RomImporter
+import com.ortui.data.RomMarket
+import com.ortui.model.human
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import java.io.File
+
+/**
+ * ROM 市场。索引是用户自己填的地址：填了才能下载直链，没填就只剩官方入口。
+ * 这里不预置任何来路不明的直链——一条也编不出来，编出来就是坏包。
+ */
+@Composable
+fun MarketPage(app: OrtApp, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val config by app.config.state.collectAsState()
+    val main = remember { Handler(Looper.getMainLooper()) }
+
+    var indexUrl by rememberSaveable { mutableStateOf("") }
+    var remote by remember { mutableStateOf<List<RomMarket.Entry>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("内置 ${RomMarket.builtin.size} 个官方来源；索引填了直链才能下载") }
+    var progress by remember { mutableIntStateOf(0) }
+
+    fun openUrl(url: String) {
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { status = "没有可用的浏览器：$url" }
+    }
+
+    fun pull(url: String) {
+        if (url.isBlank()) {
+            status = "先填索引地址"
+            return
+        }
+        if (busy) return
+        busy = true
+        progress = 0
+        status = "拉取索引…"
+        scope.launch {
+            val result = RomMarket.fetch(url)
+            main.post {
+                result.onSuccess {
+                    remote = it
+                    status = "索引 ${it.size} 条 · 可下载 ${it.count { e -> e.downloadable }} 条"
+                }.onFailure {
+                    remote = emptyList()
+                    status = "索引取不到：${it.message}"
+                }
+                busy = false
+            }
+        }
+    }
+
+    fun install(entry: RomMarket.Entry) {
+        if (busy) return
+        if (!entry.downloadable) {
+            entry.page?.let { openUrl(it) } ?: run { status = "这条既没有直链也没有来源" }
+            return
+        }
+        busy = true
+        progress = 0
+        status = "开始下载 ${entry.title}"
+        scope.launch {
+            try {
+                val file = RomMarket.download(entry, File(context.filesDir, "market")) { pct, done ->
+                    main.post {
+                        progress = pct
+                        status = "下载 ${entry.title} · ${human(done)}"
+                    }
+                }
+                main.post {
+                    status = "下载完成 · ${if (entry.sha256 != null) "SHA-256 已校验" else "索引未给 SHA-256"} · 导入中"
+                    progress = 0
+                }
+                val image = RomImporter(context, app.repo).import(
+                    uri = Uri.fromFile(file),
+                    profiles = config.profiles,
+                    onProgress = { pct, message ->
+                        main.post {
+                            progress = pct
+                            status = message
+                        }
+                    }
+                )
+                main.post {
+                    status = "已入库 · ${image.name} · ${image.kind.label} · " +
+                        if (image.bootable) "可启动" else "只能查看"
+                    progress = 0
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                main.post {
+                    status = "失败：${e.message ?: e.javaClass.simpleName}"
+                    progress = 0
+                }
+            } finally {
+                main.post { busy = false }
+            }
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(bottom = 24.dp)
+    ) {
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                BasicText(
+                    "索引",
+                    style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.4.sp)
+                )
+                Spacer(Modifier.height(6.dp))
+                TextField(
+                    value = indexUrl,
+                    onValueChange = { indexUrl = it },
+                    maxLines = 1
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ActionButton(
+                        text = if (busy) "处理中" else "拉取索引",
+                        modifier = Modifier.weight(1f),
+                        enabled = !busy
+                    ) { pull(indexUrl) }
+                    Spacer(Modifier.size(10.dp))
+                    ActionButton(
+                        text = "收起",
+                        modifier = Modifier.weight(1f),
+                        primary = false
+                    ) { onClose() }
+                }
+                Spacer(Modifier.height(10.dp))
+                BasicText(
+                    status,
+                    style = TextStyle(color = TextMain.copy(alpha = 0.82f), fontSize = 11.sp)
+                )
+                if (busy) {
+                    Spacer(Modifier.height(8.dp))
+                    Bar(progress)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("索引里的镜像", "${remote.size} ITEMS")
+        if (remote.isEmpty()) {
+            GlassPanel(Modifier.fillMaxWidth()) {
+                BasicText(
+                    "还没有索引条目。索引是一份 JSON：{\"entries\":[{\"id\",\"title\",\"vendor\",\"kind\",\"api\",\"size\",\"url\",\"sha256\",\"note\"}]}",
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp)
+                )
+            }
+        } else {
+            remote.forEachIndexed { index, entry ->
+                if (index > 0) Spacer(Modifier.height(10.dp))
+                EntryCard(entry, busy) { install(entry) }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("官方来源", "${RomMarket.builtin.size} SOURCES")
+        RomMarket.builtin.forEachIndexed { index, entry ->
+            if (index > 0) Spacer(Modifier.height(10.dp))
+            EntryCard(entry, busy) {
+                entry.url?.let { install(entry) } ?: entry.page?.let { openUrl(it) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EntryCard(entry: RomMarket.Entry, busy: Boolean, onAction: () -> Unit) {
+    GlassPanel(Modifier.fillMaxWidth()) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.05f))
+                        .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        entry.kind.take(2),
+                        style = TextStyle(color = TextMain.copy(alpha = 0.8f), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    )
+                }
+                Spacer(Modifier.size(10.dp))
+                Column(Modifier.weight(1f)) {
+                    BasicText(
+                        entry.title,
+                        style = TextStyle(color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                        maxLines = 1
+                    )
+                    BasicText(
+                        listOfNotNull(
+                            entry.vendor.ifBlank { null },
+                            entry.api?.let { "API $it" },
+                            entry.sizeBytes.takeIf { it > 0 }?.let { human(it) },
+                            if (entry.downloadable) "直链" else "来源页"
+                        ).joinToString(" · "),
+                        style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                    )
+                }
+            }
+            if (entry.note.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                BasicText(
+                    entry.note,
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            ActionButton(
+                text = if (entry.downloadable) "下载并导入" else "打开来源",
+                modifier = Modifier.fillMaxWidth(),
+                primary = entry.downloadable,
+                enabled = !busy,
+                onClick = onAction
+            )
+        }
+    }
+}
+
+@Composable
+private fun Bar(value: Int) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(5.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(Color.White.copy(alpha = 0.07f))
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth(value.coerceIn(0, 100) / 100f)
+                .height(5.dp)
+                .background(Brush.horizontalGradient(listOf(Jade, Color(0xFF25B993))))
+        )
+    }
+}
