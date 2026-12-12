@@ -166,3 +166,16 @@ EROFS 读取（已完成）→ ADB 端口转发（已完成）→ 快照（QMP�
 - `DisplayRoutesTest` 5 条（三条路线的 `-device`、AUTO 分流、x86 不受影响、标签唯一）。
 - `PpmImageTest` 4 条（RGB 解析、头部注释、截断拒绝、非 P6 拒绝）。
 - 全量 163 条通过。
+
+## versionCode 21 — GLES 直通改成脏矩形零拷贝
+
+vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每次重传整帧。这一版按 RFB 的真实更新粒度改成只传变化区。
+
+- `FrameDirty`（新，纯 Kotlin）：把连续几次 RFB 矩形并成一个并集，`take()` 取走即清空，超出帧边界的部分被裁掉。
+- `FrameBuffer`：`resize/update/copyRect` 维护脏矩形，并暴露 `rawPixels/rawWidth/rawHeight`（`@Volatile`，RFB 线程写、GL 线程读）；顺带统计 `framesPerSecond`。
+- `VncGlRenderer`：
+  - GLES3 快路：`IntBuffer.wrap(rawPixels)` 不拷贝，`GL_UNPACK_ROW_LENGTH` 让 GL 按整帧行宽跳过两侧，`glTexSubImage2D` 只读脏的那几行；`RGBA/UNSIGNED_BYTE` 在小端上按 B,G,R,A 读入，片元着色器用 `uSwap` 换回来。
+  - GLES2 回退：沿用 Bitmap + `GLUtils` 整帧上传，老 GPU 不断画面。
+  - 换分辨率时 `allocate()` 清空纹理并强制整帧重传一次。
+- 界面：GLES 模式下工具栏显示 `GLES Nfps`，切换仍是一键，不重连 VNC。
+- 测试：`FrameDirtyTest` 7 条（合并、取走清空、边界裁剪、越界丢弃、整帧）；全量 170 条通过。

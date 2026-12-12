@@ -55,11 +55,47 @@ class FrameBuffer {
 
     private var pixels = IntArray(0)
 
+    /** GL 直通上传用的原始像素与尺寸；RFB 线程写，GL 线程读，所以标 @Volatile。 */
+    @Volatile
+    var rawPixels: IntArray = IntArray(0)
+        private set
+    @Volatile
+    var rawWidth: Int = 0
+        private set
+    @Volatile
+    var rawHeight: Int = 0
+        private set
+
+    private val dirty = FrameDirty()
+    private var frameCount = 0
+    private var fpsSince = System.nanoTime()
+
+    var framesPerSecond by mutableIntStateOf(0)
+        private set
+
+    /** 取走脏矩形；GL 线程每帧调用一次。 */
+    fun takeDirty(): FrameDirty.Rect? = dirty.take()
+
+    private fun tick() {
+        frameCount++
+        val now = System.nanoTime()
+        val elapsed = now - fpsSince
+        if (elapsed >= 1_000_000_000L) {
+            framesPerSecond = (frameCount * 1_000_000_000L / elapsed).toInt()
+            frameCount = 0
+            fpsSince = now
+        }
+    }
+
     fun resize(w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
         width = w
         height = h
         pixels = IntArray(w * h)
+        rawPixels = pixels
+        rawWidth = w
+        rawHeight = h
+        dirty.addAll(w, h)
         bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         version++
     }
@@ -81,6 +117,8 @@ class FrameBuffer {
             )
         }
         bmp.setPixels(pixels, top * fbWidth + left, fbWidth, left, top, copyWidth, bottom - top)
+        dirty.add(left, top, copyWidth, bottom - top, fbWidth, fbHeight)
+        tick()
         version++
     }
 
@@ -115,6 +153,8 @@ class FrameBuffer {
             )
         }
         bmp.setPixels(pixels, top * fbWidth + left, fbWidth, left, top, copyWidth, bottom - top)
+        dirty.add(left, top, copyWidth, bottom - top, fbWidth, fbHeight)
+        tick()
         version++
     }
 
@@ -293,6 +333,13 @@ fun VncScreen(
             )
             ToolbarButton("键盘") { showKeyboard = !showKeyboard }
             if (onToggleGl != null) {
+                if (useGl) {
+                    BasicText(
+                        "GLES ${frame.framesPerSecond}fps",
+                        style = TextStyle(color = Color(0xFF7FD1B9), fontSize = 12.sp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
                 ToolbarButton(if (useGl) "软绘" else "GLES") { onToggleGl() }
             }
             ToolbarButton("全屏") { onFullscreen() }
