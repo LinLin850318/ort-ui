@@ -117,13 +117,21 @@ class RomImporter(
             val files = targetDir.walkTopDown().filter { it.isFile }
                 .map { it.relativeTo(targetDir).path }.toList()
             val totalSize = targetDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            val kind = kindFor(pkg, result, bootFile)
+            // 读镜像内部：build.prop 决定它是 Android 还是 OHOS，也决定 vendor 里有没有 HDF。
+            val inside = ImageContents.inspect(
+                system = result.images.firstOrNull { it.name.startsWith("system", true) }
+                    ?.let { File(targetDir, it.path) },
+                vendor = result.images.firstOrNull { it.name.startsWith("vendor", true) }
+                    ?.let { File(targetDir, it.path) }
+            )
+            val kind = kindFor(pkg, result, bootFile, inside)
             val matchLine = match?.summary ?: "未匹配到机型"
             val note = buildString {
                 append(pkg.type.label)
                 append(" · 启动镜像 ").append(result.bootDisk.ifBlank { "缺失 boot.img（可在启动条件页提取）" })
                 append("\n").append(matchLine)
                 if (result.notes.isNotEmpty()) append("\n").append(result.notes.joinToString("；"))
+                if (inside.note.isNotBlank()) append("\n").append(inside.note)
                 if (kind == ImageKind.WINDOWS) append("\n").append(QemuConfig.WINDOWS_EXPERIMENTAL_NOTE)
             }
 
@@ -165,7 +173,8 @@ class RomImporter(
     private fun kindFor(
         pkg: PackageInspector.InspectedPackage,
         result: RomUnpacker.Result,
-        bootFile: File
+        bootFile: File,
+        inside: ImageContents.Facts
     ): ImageKind {
         val iso = runCatching { IsoInspector.inspect(bootFile) }.getOrNull()
         if (iso?.guest == PcGuestKind.WINDOWS) return ImageKind.WINDOWS
@@ -183,7 +192,8 @@ class RomImporter(
         val ohosMarkers = listOf("ohos.build", "libohos", "ohos.para", "ohos.boot", "system/ohos", "/ohos/")
         val ohosFiles = allNames.any { name -> ohosMarkers.any { name.contains(it, true) } }
         val ohosProps = pkg.properties.keys.any { it.startsWith("ro.ohos") || it.startsWith("ro.openharmony") }
-        val ohos = ohosFiles || ohosProps
+        // 镜像内部才是判据：system.img 的 build.prop 里有 ro.ohos.* 就是 OHOS。
+        val ohos = ohosFiles || ohosProps || inside.ohos
         return when {
             ohos -> ImageKind.OPENHARMONY
             pkg.displayName.lowercase().endsWith(".apk") -> ImageKind.UNKNOWN

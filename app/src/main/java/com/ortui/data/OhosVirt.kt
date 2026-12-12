@@ -61,6 +61,16 @@ object OhosVirt {
             if (partitions.none { it.mountPoint == "/vendor" }) add("vendor.img（HDF 的 .hcb 在这里）")
         }
 
+        // vendor 里的 .hcb 才是 HDF 是否存在过的证据；读不出来就只说读不出来。
+        val vendorFile = partitions.firstOrNull { it.mountPoint == "/vendor" }?.file
+        val hdf = vendorFile?.let { ImageContents.hdfCount(it) } ?: -1
+        val hdfNote = when {
+            hdf > 0 -> "vendor 内有 $hdf 个 HDF 配置（.hcb），与 virt 的设备模型对得上"
+            hdf == 0 -> "vendor 里有 hdfconfig 但没有 .hcb：HDF 不完整，启动会在挂载 vendor 后失败"
+            vendorFile != null -> "vendor 不是可读的 ext4，无法确认 HDF"
+            else -> ""
+        }
+
         val append = buildString {
             append("console=ttyAMA0,115200")
             append(" root=/dev/ram0 rw rootwait")
@@ -81,6 +91,7 @@ object OhosVirt {
                 add("分区：" + partitions.joinToString(", ") { "${it.name}→${it.mountPoint}" })
             }
             add("HDF 的 .hcb 由 hc-gen 从 .hcs 编译，必须来自 OHOS 自己的 vendor 分区；本应用不伪造它")
+            if (hdfNote.isNotEmpty()) add(hdfNote)
         }
 
         return Plan(
@@ -89,7 +100,7 @@ object OhosVirt {
             append = append,
             partitions = partitions,
             notes = notes,
-            missing = missing
+            missing = if (hdf == 0) missing + "vendor 里的 HDF 配置（.hcb）" else missing
         )
     }
 
