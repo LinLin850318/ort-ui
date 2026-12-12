@@ -146,3 +146,23 @@ EROFS 读取（已完成）→ ADB 端口转发（已完成）→ 快照（QMP�
 不会有任何画面——属于"装了但不工作"。要真有画面，要么换成带 gfxstream 客机驱动的镜像（QEMU 给不了），
 要么在本应用里自己做一条 GLES 纹理直上的显示通路（可行，属于我们自己的渲染路径，不是内置它的库）。
 这一条没有硬接，理由写在上面。
+
+## versionCode 20 — 图形路线可选 + 三条显示通路并行
+
+**图形设备路线（启动页「图形路线」）**
+- `GpuRoute` 三档：`AUTO`（历史行为：GSI 用 `virtio-vga`，其余 `virtio-gpu-pci,ramfb=on`）、`VIRTIO_GPU`（统一 `virtio-gpu-pci,ramfb=on`，客机只看到标准 virtio-gpu）、`VIRTIO_VGA`（统一 `virtio-vga`，带 VGA 兼容面，老固件/老内核更稳）。
+- x86 客机不受影响，仍用 `-vga std`（Windows/老 Linux 的安装器只认 VGA）。
+- 选择落盘 `ort-ui/gpu_route`，`QemuConfig.args()` 读取；路线必须在启动前定，QEMU 的 `-device` 启动后不可改。
+
+**三条显示通路并行**
+1. 原生 RFB → Compose Canvas（原有软绘，`useGl=false`）。
+2. 原生 RFB → GLES 纹理（新，`VncGlView`）：帧缓冲变化时整帧 `GLUtils.texSubImage2D` 进纹理，全屏四边形在顶点里算留黑边，Compose 只画光标和工具栏。控制条上的 `GLES / 软绘` 一键切换，状态存 `ort-ui/gl_display`。
+3. QMP `screendump` 直采（新，`QmpFrameCapture` + `PpmImage`）：完全不经过 RFB，QEMU 把当前画面写成 PPM，应用读回上屏。与 VNC 同时跑，界面底部「直采画面」可随时盖上来，用于 RFB 握手卡住、WebView 也起不来的那一段。
+
+**互斥**
+- `QmpClient.command/human/screendump` 加 `@Synchronized`：直采线程和暂停/快照/回滚共用一个 unix socket，之前两行 JSON 可能交错。
+
+**测试**
+- `DisplayRoutesTest` 5 条（三条路线的 `-device`、AUTO 分流、x86 不受影响、标签唯一）。
+- `PpmImageTest` 4 条（RGB 解析、头部注释、截断拒绝、非 P6 拒绝）。
+- 全量 163 条通过。

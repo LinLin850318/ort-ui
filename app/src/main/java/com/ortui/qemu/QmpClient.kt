@@ -45,6 +45,7 @@ class QmpClient(private val path: String) : Closeable {
     }
 
     /** 普通命令，返回 `return` 对象。QEMU 报错时抛 [QmpException]，消息原样来自 QEMU。 */
+    @Synchronized
     fun command(execute: String, arguments: JSONObject? = null): JSONObject {
         val payload = JSONObject().put("execute", execute)
         if (arguments != null) payload.put("arguments", arguments)
@@ -52,6 +53,7 @@ class QmpClient(private val path: String) : Closeable {
     }
 
     /** human-monitor-command 的字符串结果；失败时 QEMU 返回以 `Error:` 开头的文本。 */
+    @Synchronized
     fun human(line: String): String {
         val result = dispatch(
             JSONObject()
@@ -79,6 +81,19 @@ class QmpClient(private val path: String) : Closeable {
 
     fun loadSnapshot(name: String): Result<String> = runCatching {
         val reply = human("loadvm $name")
+        if (reply.startsWith("Error", true)) error(reply)
+        "ok"
+    }
+
+    /**
+     * 把当前显示内容抓成 PPM 文件（与 VNC 完全无关的一条独立取帧路）。
+     *
+     * 用 HMP 的 `screendump` 而不是 QMP 的 screendump，是因为 HMP 在所有 QEMU 版本
+     * 上都接受纯文件路径，不需要 `{"format":"ppm"}` 这类版本相关参数。
+     */
+    @Synchronized
+    fun screendump(path: String): Result<String> = runCatching {
+        val reply = human("screendump \"$path\"")
         if (reply.startsWith("Error", true)) error(reply)
         "ok"
     }

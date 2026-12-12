@@ -119,6 +119,32 @@ class BootActivity : ComponentActivity() {
                         BasicText(notice, style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 17.sp))
                     }
                 }
+                Spacer(Modifier.height(12.dp))
+                BasicText("图形路线", style = TextStyle(color = TextMuted, fontSize = 10.sp))
+                Spacer(Modifier.height(6.dp))
+                var gpuRoute by remember { mutableStateOf(com.ortui.qemu.GpuRoutePref.current) }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.ortui.qemu.GpuRoute.entries.forEach { route ->
+                        ActionButton(
+                            route.label,
+                            Modifier.weight(1f),
+                            primary = gpuRoute == route,
+                            onClick = {
+                                com.ortui.qemu.GpuRoutePref.save(app, route)
+                                gpuRoute = route
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                BasicText(
+                    if (gpuRoute == com.ortui.qemu.GpuRoute.AUTO) {
+                        "自动：${com.ortui.qemu.GpuRoute.AUTO.note}"
+                    } else {
+                        "${gpuRoute.note}；x86 客机仍用 VGA"
+                    },
+                    style = TextStyle(color = TextMuted, fontSize = 10.sp)
+                )
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ActionButton(

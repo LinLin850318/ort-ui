@@ -35,6 +35,7 @@ class OrtApp : Application() {
         console = ConsoleManager(caps)
         config = ConfigRepository(this, appScope)
         config.init()
+        com.ortui.qemu.GpuRoutePref.load(this)
         QemuSelfCheck.start(this)
         // Disk first: a leftover root or half-downloaded firmware is the 80–100 GB problem.
         appScope.launch { runCatching { StorageGuard.sweep(this@OrtApp, installedRoot = false) } }

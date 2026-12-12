@@ -142,7 +142,10 @@ fun VncScreen(
     onPointer: (Int, Int, Int) -> Unit,
     onKey: (Int, Boolean) -> Unit,
     onDisconnect: () -> Unit,
-    onFullscreen: () -> Unit
+    onFullscreen: () -> Unit,
+    /** true 时帧只上 GL 纹理（[VncGlView]），Compose 这边只画光标与工具栏。 */
+    useGl: Boolean = false,
+    onToggleGl: (() -> Unit)? = null
 ) {
     var lastPosition by remember { mutableStateOf(Offset.Zero) }
     var pointerSeen by remember { mutableStateOf(false) }
@@ -175,6 +178,10 @@ fun VncScreen(
             val y = ((position.y - top) / scale).toInt()
                 .coerceIn(0, frame.height - 1)
             return x to y
+        }
+
+        if (useGl) {
+            VncGlView(frame, Modifier.fillMaxSize())
         }
 
         val bitmap = frame.bitmap
@@ -251,7 +258,7 @@ fun VncScreen(
                     }
                 }
         ) {
-            if (bitmap != null && version >= 0) {
+            if (!useGl && bitmap != null && version >= 0) {
                 drawImage(
                     bitmap.asImageBitmap(),
                     dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
@@ -285,6 +292,9 @@ fun VncScreen(
                 modifier = Modifier.padding(end = 12.dp)
             )
             ToolbarButton("键盘") { showKeyboard = !showKeyboard }
+            if (onToggleGl != null) {
+                ToolbarButton(if (useGl) "软绘" else "GLES") { onToggleGl() }
+            }
             ToolbarButton("全屏") { onFullscreen() }
             ToolbarButton("断开") { onDisconnect() }
         }

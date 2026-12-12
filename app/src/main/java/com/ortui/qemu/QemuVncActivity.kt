@@ -8,8 +8,11 @@ import android.os.Looper
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +22,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -26,6 +31,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.ortui.OrtApp
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -72,6 +78,14 @@ class QemuVncActivity : ComponentActivity() {
     private var qmpPath: String? = null
     private val paused = mutableStateOf(false)
     private val qmpReady = mutableStateOf(false)
+
+    /** GLES 直通：帧上 GL 纹理而不是走 Compose Canvas。 */
+    private val glMode = mutableStateOf(true)
+    /** 与 VNC 并行的 QMP 直采画面；不为空时覆盖在上面。 */
+    private val captureBitmap = mutableStateOf<Bitmap?>(null)
+    private val captureOn = mutableStateOf(false)
+    private val captureNote = mutableStateOf("")
+    private var capture: QmpFrameCapture? = null
     private val controlNote = mutableStateOf("")
     private val snapshots = mutableStateOf(emptyList<String>())
     private val handler = Handler(Looper.getMainLooper())
@@ -109,6 +123,7 @@ class QemuVncActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        glMode.value = getSharedPreferences("ort-ui", MODE_PRIVATE).getBoolean("gl_display", true)
         val app = application as OrtApp
         setContent {
             Box(
@@ -123,7 +138,13 @@ class QemuVncActivity : ComponentActivity() {
                         onPointer = { x, y, buttons -> client?.sendPointer(x, y, buttons) },
                         onKey = { key, down -> client?.sendKey(key, down) },
                         onDisconnect = { finish() },
-                        onFullscreen = { toggleFullscreen() }
+                        onFullscreen = { toggleFullscreen() },
+                        useGl = glMode.value,
+                        onToggleGl = {
+                            glMode.value = !glMode.value
+                            getSharedPreferences("ort-ui", MODE_PRIVATE).edit()
+                                .putBoolean("gl_display", glMode.value).apply()
+                        }
                     )
                     else -> VncWebView(
                         url = webUrl.value,
@@ -138,6 +159,17 @@ class QemuVncActivity : ComponentActivity() {
                         }
                     )
                 }
+                val captured = captureBitmap.value
+                if (captureOn.value && captured != null) {
+                    // 第三条取帧路有自己的坐标系，点击/拖动不会再回到 RFB 的映射，
+                    // 所以它只作"看得见"的兜底，恢复交互要点"回到 VNC"。
+                    Image(
+                        captured.asImageBitmap(),
+                        contentDescription = "QMP 直采画面",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 ControlStrip(
                     paused = paused.value,
                     note = controlNote.value,
@@ -150,6 +182,35 @@ class QemuVncActivity : ComponentActivity() {
                     onAdb = { controlNote.value = ADB_HINT },
                     modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
                 )
+                if (qmpReady.value) {
+                    BasicText(
+                        if (captureOn.value) "回到 VNC" else "直采画面",
+                        style = TextStyle(color = Color.White, fontSize = 12.sp),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(12.dp)
+                            .background(Color(0xAA000000))
+                            .clickable {
+                                if (captureOn.value) {
+                                    captureOn.value = false
+                                } else {
+                                    captureOn.value = true
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                if (captureNote.value.isNotBlank()) {
+                    BasicText(
+                        captureNote.value,
+                        style = TextStyle(color = Color(0xFFFFB86B), fontSize = 10.sp),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 12.dp, bottom = 44.dp)
+                            .background(Color(0xAA000000))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
                 if (mode.value != VncDisplayFallback.Path.NATIVE) {
                     BasicText(
                         modeReason.value,
@@ -220,6 +281,7 @@ class QemuVncActivity : ComponentActivity() {
                     }
                     if (tries >= 20) runCatching { client.close() }
                     runOnUiThread { qmpReady.value = client.isConnected() }
+                    if (client.isConnected()) startCapture(client)
                 }
                 Log.i(TAG, "QEMU command: ${config.commandLine()}")
                 startNative(handle.port)
@@ -230,6 +292,28 @@ class QemuVncActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * 与 VNC 同时开一条直采通道。它不抢占 VNC：只有用户点"直采画面"才盖在上面，
+     * 用来覆盖 VNC 握手卡住、WebView 也起不来的那一段。
+     */
+    private fun startCapture(client: QmpClient) {
+        val file = File(cacheDir, "screendump.ppm")
+        capture?.stop()
+        capture = QmpFrameCapture(
+            qmp = client,
+            file = file,
+            onFrame = { bitmap ->
+                runOnUiThread {
+                    captureBitmap.value = bitmap
+                    captureNote.value = ""
+                }
+            },
+            onStopped = { reason ->
+                runOnUiThread { captureNote.value = "直采已停：$reason" }
+            }
+        ).also { it.start() }
     }
 
     private fun startNative(port: Int) {
@@ -407,6 +491,8 @@ class QemuVncActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        capture?.stop()
+        capture = null
         runCatching { qmp?.close() }
         qmp = null
         qmpReady.value = false

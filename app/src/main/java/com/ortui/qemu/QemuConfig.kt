@@ -49,11 +49,15 @@ data class QemuConfig(
     /** 大于 0 时把宿主 127.0.0.1:adbPort 转发到 guest 的 5555（adbd）。 */
     val adbPort: Int = 0,
     /** 非空时开一条 QMP 控制通道，暂停 / 继续 / 快照都走它。 */
-    val qmpSocket: File? = null
+    val qmpSocket: File? = null,
+    /** 图形设备路线；AUTO 沿用按镜像类型自动挑选的历史行为。 */
+    val gpuRoute: GpuRoute = GpuRoute.AUTO
 ) {
     val isX86: Boolean get() = systemBinary.endsWith("x86_64")
 
     fun args(): List<String> = buildList {
+        // 界面里选过的路线优先；AUTO 表示沿用历史自动判定。
+        val route = if (gpuRoute == GpuRoute.AUTO) GpuRoutePref.current else gpuRoute
         add("-machine"); add(machine)
         add("-cpu"); add(cpu)
         add("-smp"); add(cpus.toString())
@@ -107,15 +111,20 @@ data class QemuConfig(
             if (rtcLocalTime) {
                 add("-rtc"); add("base=localtime")
             }
-        } else if (androidBoot && androidGsi) {
-            // GSI 的 HWC/minigbm 需要一块已经存在的 DRM 显示；virtio-vga
-            // 同时提供 VGA 兼容 surface 和 virtio-gpu，VNC 不会在 guest
-            // 初始化 HWC 之前只显示 QEMU 的 640×480 占位图。
-            add("-device"); add("virtio-vga")
         } else {
+            // 三条可选路线共用同一套显示通路（-display none + VNC + QMP 直采）：
+            //  AUTO       历史行为，GSI 用 virtio-vga，其余 virtio-gpu-pci
+            //  VIRTIO_GPU 统一走标准 virtio-gpu-pci，客机只看到 virtio-gpu
+            //  VIRTIO_VGA 统一走 virtio-vga，同时提供 VGA 兼容面
             // ramfb 让 UEFI 在加载 virtio-gpu 驱动前就能出画面，避免刚连上
             // VNC 时只看到 "Display output is not active."。
-            add("-device"); add("virtio-gpu-pci,ramfb=on")
+            val device = when (route) {
+                GpuRoute.VIRTIO_GPU -> "virtio-gpu-pci,ramfb=on"
+                GpuRoute.VIRTIO_VGA -> "virtio-vga"
+                GpuRoute.AUTO ->
+                    if (androidBoot && androidGsi) "virtio-vga" else "virtio-gpu-pci,ramfb=on"
+            }
+            add("-device"); add(device)
         }
         partitionDrives.forEachIndexed { index, part ->
             val id = "part$index"
@@ -401,4 +410,14 @@ data class QemuConfig(
             return (info.totalMem / (1024 * 1024)).coerceAtLeast(1024)
         }
     }
+}
+
+/**
+ * 图形设备路线。三条路线共用"QEMU 只开 VNC、画面由应用取走"的显示模型，
+ * 区别只在客机看到的那块显示设备。
+ */
+enum class GpuRoute(val label: String, val note: String) {
+    AUTO("自动", "GSI 用 virtio-vga，其余 virtio-gpu-pci"),
+    VIRTIO_GPU("virtio-gpu", "标准 virtio-gpu-pci + ramfb，客机只看到 virtio-gpu"),
+    VIRTIO_VGA("virtio-vga", "virtio-gpu 带 VGA 兼容面，老固件/老内核更稳")
 }
