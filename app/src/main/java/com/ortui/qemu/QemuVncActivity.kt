@@ -9,6 +9,8 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -41,6 +43,8 @@ class QemuVncActivity : ComponentActivity() {
     companion object {
         private const val TAG = "QemuVnc"
         private const val EXTRA_IMAGE = "image"
+        private const val ADB_HOST_PORT = 5555
+        private const val ADB_HINT = "ADB：在电脑上执行 adb forward tcp:5555 tcp:5555，再 adb connect 127.0.0.1:5555"
         private const val NATIVE_TIMEOUT_MS = 30_000L
         private const val WEB_TIMEOUT_MS = 20_000L
 
@@ -64,6 +68,11 @@ class QemuVncActivity : ComponentActivity() {
     private var bridge: VncWebSocketBridge? = null
     private var fullscreen = false
     private var nativeFrameSeen = false
+    private var qmp: QmpClient? = null
+    private var qmpPath: String? = null
+    private val paused = mutableStateOf(false)
+    private val qmpReady = mutableStateOf(false)
+    private val controlNote = mutableStateOf("")
     private val handler = Handler(Looper.getMainLooper())
 
     private val webJs by lazy {
@@ -128,6 +137,15 @@ class QemuVncActivity : ComponentActivity() {
                         }
                     )
                 }
+                ControlStrip(
+                    paused = paused.value,
+                    note = controlNote.value,
+                    hasQmp = qmpReady.value,
+                    onPause = { togglePause() },
+                    onSnapshot = { snapshot() },
+                    onAdb = { controlNote.value = ADB_HINT },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
+                )
                 if (mode.value != VncDisplayFallback.Path.NATIVE) {
                     BasicText(
                         modeReason.value,
@@ -151,8 +169,17 @@ class QemuVncActivity : ComponentActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
+                val socket = java.io.File(cacheDir, "qmp-${image.id}.sock").apply {
+                    delete()
+                    parentFile?.mkdirs()
+                }
                 val config = QemuConfig.fromImage(this@QemuVncActivity, image)
-                    .copy(dataDir = QemuLocator.dataDir(this@QemuVncActivity))
+                    .copy(
+                        dataDir = QemuLocator.dataDir(this@QemuVncActivity),
+                        adbPort = ADB_HOST_PORT,
+                        qmpSocket = socket
+                    )
+                qmpPath = socket.absolutePath
                 serialLog = config.serialLog
                 withContext(Dispatchers.Main) {
                     status.value = config.experimentalNote ?: "启动 QEMU…"
@@ -173,6 +200,15 @@ class QemuVncActivity : ComponentActivity() {
                     }
                 )
                 qemu = handle
+                qmp = QmpClient(socket.absolutePath).also { client ->
+                    var tries = 0
+                    while (tries < 20 && !client.connect()) {
+                        tries++
+                        Thread.sleep(150)
+                    }
+                    if (tries >= 20) runCatching { client.close() }
+                    runOnUiThread { qmpReady.value = client.isConnected() }
+                }
                 Log.i(TAG, "QEMU command: ${config.commandLine()}")
                 startNative(handle.port)
             } catch (t: Throwable) {
@@ -226,6 +262,39 @@ class QemuVncActivity : ComponentActivity() {
     }
 
     /** Why a started VM shows nothing: the serial log says more than a black rectangle. */
+    private fun togglePause() {
+        val client = qmp ?: run {
+            controlNote.value = "没有控制通道（QMP 未连上）"
+            return
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val wantPause = !paused.value
+            val ok = if (wantPause) client.pause() else client.resume()
+            val state = client.status()
+            withContext(Dispatchers.Main) {
+                paused.value = state == "paused"
+                controlNote.value = if (ok) "QEMU：$state" else "QEMU 没接受这条命令"
+            }
+        }
+    }
+
+    private fun snapshot() {
+        val client = qmp ?: run {
+            controlNote.value = "没有控制通道（QMP 未连上）"
+            return
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val name = "ort-${System.currentTimeMillis() / 1000}"
+            val result = client.saveSnapshot(name)
+            withContext(Dispatchers.Main) {
+                controlNote.value = result.fold(
+                    onSuccess = { "快照已存：$name" },
+                    onFailure = { it.message ?: "快照失败" }
+                )
+            }
+        }
+    }
+
     private fun guestHint(): String {
         val log = serialLog ?: return "QEMU 已启动，客户机尚未输出画面"
         val tail = runCatching { log.readLines().takeLast(3).joinToString(" · ") }.getOrDefault("")
@@ -293,6 +362,10 @@ class QemuVncActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { qmp?.close() }
+        qmp = null
+        qmpReady.value = false
+        qmpPath?.let { runCatching { java.io.File(it).delete() } }
         handler.removeCallbacksAndMessages(null)
         bridge?.stop()
         client?.stop()
@@ -302,4 +375,54 @@ class QemuVncActivity : ComponentActivity() {
         qemu = null
         super.onDestroy()
     }
+}
+
+/** 右上角的一条控制条：暂停 / 继续、快照、ADB 提示。没连上 QMP 时按钮是灰的。 */
+@androidx.compose.runtime.Composable
+private fun ControlStrip(
+    paused: Boolean,
+    note: String,
+    hasQmp: Boolean,
+    onPause: () -> Unit,
+    onSnapshot: () -> Unit,
+    onAdb: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    androidx.compose.foundation.layout.Column(
+        modifier,
+        horizontalAlignment = Alignment.End
+    ) {
+        androidx.compose.foundation.layout.Row {
+            ControlChip(if (paused) "继续" else "暂停", hasQmp, onPause)
+            androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+            ControlChip("快照", hasQmp, onSnapshot)
+            androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+            ControlChip("ADB", true, onAdb)
+        }
+        if (note.isNotBlank()) {
+            BasicText(
+                note,
+                style = TextStyle(color = Color.White, fontSize = 11.sp),
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .background(Color(0xAA000000))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun ControlChip(text: String, enabled: Boolean, onClick: () -> Unit) {
+    BasicText(
+        text,
+        style = TextStyle(
+            color = if (enabled) Color.White else Color(0x66FFFFFF),
+            fontSize = 11.sp
+        ),
+        modifier = Modifier
+            .background(Color(0xAA000000))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    )
 }

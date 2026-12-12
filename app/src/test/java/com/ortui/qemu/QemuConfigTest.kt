@@ -127,4 +127,28 @@ class QemuConfigTest {
     fun linuxDoesNotForceLocaltime() {
         assertTrue(!config(x86 = false).args().contains("-rtc"))
     }
+
+    @Test
+    fun adbForwardIsOnlyThereWhenAPortIsGiven() {
+        val off = config().args()
+        assertTrue(off.none { it.contains("hostfwd") })
+
+        val on = config().copy(adbPort = 5555).args()
+        val netdev = on[on.indexOf("-netdev") + 1]
+        assertEquals("user,id=net0,hostfwd=tcp:127.0.0.1:5555-:5555", netdev)
+    }
+
+    @Test
+    fun qmpReplacesTheDumbMonitorWhenASocketIsGiven() {
+        val plain = config().args()
+        assertEquals("none", plain[plain.indexOf("-monitor") + 1])
+
+        val socket = File("/tmp/ort-test.sock")
+        val managed = config().copy(qmpSocket = socket).args()
+        assertTrue(managed.none { it == "-monitor" })
+        assertEquals(
+            "unix:/tmp/ort-test.sock,server=on,wait=off",
+            managed[managed.indexOf("-qmp") + 1]
+        )
+    }
 }

@@ -496,9 +496,12 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                 MetaRow("图形", "CPU / Vulkan GPU")
                 MetaRow("音频", "AudioLink")
                 MetaRow("输入", "触摸 / 按键")
-                // 蓝牙与 NFC 走的是各自的 Darwin 驱动与 HCI/NCI 端点，不是 socket，转不过去。
-                MetaRow("蓝牙 / NFC", "不可透传（guest 无对应驱动）", Color(0xFFFFB86B))
-                MetaRow("无线热点", "跟随宿主连接，guest 不能自己开热点", TextMuted)
+                MetaRow("网络", "绑定宿主 Wi‑Fi / 移动数据，DNS 写入 guest", Jade)
+                MetaRow("ADB", "hostfwd 127.0.0.1:5555 → guest 5555", Jade)
+                // Darwin 侧蓝牙走 HCI、NFC 走 NCI，两者都不是 socket；QEMU 也没有对应的虚拟控制器，
+                // 所以这里不是"没做"，是这个引擎里没有对象可接。写清楚，别让人白等。
+                MetaRow("蓝牙 / NFC", "未提供：引擎无虚拟 HCI / NCI 控制器", Color(0xFFFFB86B))
+                MetaRow("无线热点", "用宿主共享网络替代；guest 不能开热点", TextMuted)
             }
         }
 

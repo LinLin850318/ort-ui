@@ -45,7 +45,11 @@ data class QemuConfig(
     val rtcLocalTime: Boolean = false,
     /** 非空时界面在启动阶段显示（例如 Windows 的实验性提示）。 */
     val experimentalNote: String? = null,
-    val extraArgs: List<String> = emptyList()
+    val extraArgs: List<String> = emptyList(),
+    /** 大于 0 时把宿主 127.0.0.1:adbPort 转发到 guest 的 5555（adbd）。 */
+    val adbPort: Int = 0,
+    /** 非空时开一条 QMP 控制通道，暂停 / 继续 / 快照都走它。 */
+    val qmpSocket: File? = null
 ) {
     val isX86: Boolean get() = systemBinary.endsWith("x86_64")
 
@@ -88,7 +92,11 @@ data class QemuConfig(
         if (bootFromCd) {
             add("-boot"); add("d")
         }
-        add("-netdev"); add("user,id=net0")
+        add("-netdev")
+        add(buildString {
+            append("user,id=net0")
+            if (adbPort > 0) append(",hostfwd=tcp:127.0.0.1:$adbPort-:5555")
+        })
         add("-device")
         add(if (isX86) "e1000,netdev=net0" else "virtio-net-pci,netdev=net0")
         // Absolute pointer, so VNC touch maps 1:1 instead of being a relative mouse.
@@ -125,7 +133,12 @@ data class QemuConfig(
         serialLog?.let {
             add("-serial"); add("file:${it.absolutePath}")
         }
-        add("-monitor"); add("none")
+        if (qmpSocket != null) {
+            // QMP 用文件系统 unix socket：应用侧用 LocalSocket 连，能暂停、继续、存快照。
+            add("-qmp"); add("unix:${qmpSocket.absolutePath},server=on,wait=off")
+        } else {
+            add("-monitor"); add("none")
+        }
         addAll(extraArgs)
     }
 

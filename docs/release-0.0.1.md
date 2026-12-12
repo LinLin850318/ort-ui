@@ -57,6 +57,17 @@ chunk 文件**不假装能读**：直接抛 `ErofsException` 说明原因。
 索引地址可保存为常用来源（`ort-market` prefs，JSON 落盘），支持载入 / 删除，默认预填上次保存的
 第一条。任何公开的 JSON 索引都能接入。
 
+## 追加：ADB 转发与 QMP 控制通道（暂停 / 快照）
+
+- `QemuConfig` 新增 `adbPort`：非 0 时 netdev 变成 `user,id=net0,hostfwd=tcp:127.0.0.1:<port>-:5555`。
+  启动时固定 5555，电脑上 `adb forward tcp:5555 tcp:5555` 再 `adb connect 127.0.0.1:5555` 就能直连 guest 的 adbd。
+- `QemuConfig` 新增 `qmpSocket`：给了就用 `-qmp unix:<path>,server=on,wait=off` 取代 `-monitor none`。
+- `QmpClient`：`LocalSocket` 连文件系统 socket，`qmp_capabilities` 握手，`stop` / `cont` / `query-status` /
+  `human-monitor-command`（savevm、loadvm、info snapshots）。
+- VNC 界面右上角出现控制条：暂停 / 继续、快照、ADB 提示。快照结果按 QEMU 原话回显——
+  raw 盘会回 `Error: ...`，界面不会显示"已保存"。
+- 单测：`QemuConfigTest` 新增两条，验证 hostfwd 只在给端口时出现、QMP 取代 dumb monitor。12 条全过。
+
 ## 未做与原因（明确写在这里）
 
 - **接入 AndVM 自己的 ROM 市场接口**：那是混淆 dex 里的私有接口，依赖其签名与密钥，随时失效，
@@ -64,8 +75,12 @@ chunk 文件**不假装能读**：直接抛 `ErofsException` 说明原因。
 - **把 AndVM 的容器运行时整包塞进来**：`libandvm_andbox_net.so`、`guest_init`、`gfxstream_backend`、
   `*-hidl.zip`、overlay APK 绑定 andbox 容器框架与特定 Android ABI，本应用跑 QEMU，guest 侧是
   virtio 设备，加载即崩。等价能力走 virtio 路线。
+- **蓝牙 / NFC 透传**：Darwin 侧两者分别走 HCI 与 NCI，不是 socket；QEMU 里也没有对应的虚拟控制器，
+  这个引擎没有可挂接的对象。界面按事实标注"未提供"，不写成"已支持"。
+- **guest 自己开热点**：需要 guest 侧有无线网卡与 hostapd，QEMU 的用户态网络不提供 AP 模式。
+  替代方案是共享宿主网络（已实现）。
 - 来源与授权说明按新要求**只在仓库里完整披露**：见根目录 `NOTICE.md`；应用界面不出现第三方名称。
 
 ## 下一步
 
-EROFS 读取 → super 动态分区写回 → ADB 端口转发 → 快照 UI。按这个顺序做，每步都能在真机上验证，不写"已支持"。
+EROFS 读取（已完成）→ ADB 端口转发（已完成）→ 快照（QMP，已完成，qcow2 盘可存）→ super 动态分区写回（未做）。
