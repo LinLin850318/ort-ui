@@ -30,7 +30,7 @@ android {
         applicationId = "com.ortui.vm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 22
+        versionCode = 24
         versionName = "0.0.1"
         vectorDrawables.useSupportLibrary = true
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -184,6 +184,8 @@ dependencies {
     implementation("org.apache.commons:commons-compress:1.27.1")
     implementation("org.brotli:dec:0.1.2")
     implementation("org.tukaani:xz:1.9")
+    // 卡刷包的 .new.dat.zst：zstd 帧解码，纯本地解，不联网。
+    implementation("com.github.luben:zstd-jni:1.5.7-16")
 
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test:runner:1.5.2")

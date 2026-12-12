@@ -148,16 +148,18 @@ class RomUnpacker(private val context: Context) {
                 }
             }
 
-            // system.new.dat(.br) + transfer.list（也覆盖 vendor/product 等同构分区）
+            // system.new.dat(.br/.zst/.xz) + transfer.list（也覆盖 vendor/product 等同构分区）
             val transferLists = lower.filter { it.first.endsWith(".transfer.list") }
             transferLists.forEach { (transferName, transferEntry) ->
                 val base = transferName.substringBeforeLast(".transfer.list")
                 val dat = lower.firstOrNull { (name, _) ->
-                    name == "$base.new.dat" || name == "$base.new.dat.br"
+                    name == "$base.new.dat" || name == "$base.new.dat.br" ||
+                        name == "$base.new.dat.zst" || name == "$base.new.dat.xz"
                 }?.second ?: return@forEach
                 onProgress(70, "重建 $base.img")
+                // 卡刷包的 new.dat 有三种常见压缩：brotli（.br）、zstd（.zst，新一些的 TWRP 包）、xz。
                 val datStream: InputStream = zip.getInputStream(dat).let { raw ->
-                    if (dat.name.lowercase().endsWith(".br")) BrotliInputStream(raw) else raw
+                    UnpackFormats.openDat(dat.name, raw)
                 }
                 val target = File(workDir, "$base.img")
                 RandomAccessFile(target, "rw").use { out ->

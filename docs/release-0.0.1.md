@@ -191,3 +191,26 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 - 启动页新增「移植体检」卡片：一句话结论 + 来源机型/SDK/平台 + 每条依据。`androidProps` 读镜像是 I/O，放在 `Dispatchers.IO` 跑，切图或重新检查时自动重算。
 - 分区名归一化：`system_a.img / vendor_a.img / boot_a.img` 都按 `system / vendor / boot` 计。
 - 测试：`PortedRomAdvisorTest` 12 条（真机 SoC 判 blocker、goldfish 放行、32 位 ABI、缺 boot、原机内核、SDK 31、super/vbmeta、无属性兜底、user 版、分区归一化、品牌不一致、字段透出）。全量 182 条通过。
+
+## versionCode 24 — 实时源断流修复、市场目录扩到 19 家、设备树命名与下载目录
+
+**实时源 `unexpected end of stream`**
+- 原因：Android 的 HttpURLConnection 在 `instanceFollowRedirects` 打开时会复用连接，GitHub 302 之后服务端先关半条连接，读 body 就抛 `unexpected end of stream on com.android.okhttp.Address@…`。
+- 修法（`LiveRomSource`）：自己跟随 302（最多 5 跳，相对 Location 用 `absolute()` 拼绝对地址），每次新连接；`Connection: close` + `Accept-Encoding: identity` + `useCaches=false`；读完按 `Content-Length` 校验长度；失败重试 3 次、递增退避；最终错误文案写明"实时源连接中断（已试 N 次）…可用缓存"。
+
+**市场目录 19 条，分三种源**
+- `GITHUB`（能实时列附件、直接下载）：phhusson GSI、ponces AOSP GSI。
+- `PAGE`（官方下载页，只给入口）：Project Infinity X（含独立 GSI 页）、AxionOS、Evolution X、crDroid、LineageOS、PixelOS、MistOS（SourceForge）、Lunaris AOSP（SourceForge），以及 AOSP 源码页。
+- `VENDOR`（厂商封闭包，需自备）：OriginOS、Flyme、MagicOS、MIUI、HyperOS、ColorOS、One UI。
+- 每条带 `android` 版本区间（10–18）；界面横向滚动选择源，非 GitHub 源的按钮变成"打开下载页"。
+- 没有编造地址：AluminiumOS 找不到可核实的官方页，不列入目录。
+
+**设备树 `DeviceTree.apple.m5.im4p` 找不到**
+- 原因：下载器把文件按 Apple 成员原名落盘（M 系列 iPad 是 `DeviceTree.apple.<soc>.im4p`），界面却按板号拼 `DeviceTree.<board>.im4p` 再去找文件，于是报"下载目录里没有 …"。
+- 修法：`IpadFirmware.downloadDeviceTree` 返回 `TreeDownload(error, file, memberName)`；界面按真实文件改名（`DeviceTreeStore.adopt`），成功后保留 Apple 原名并复制一份板号名。
+- 新增 `DeviceTreeStore.isTree/pickTree/findAny`，大小写不敏感；`summary()` 在只有别的板号时会说明"已有 X（板号不同），可按下改名"。
+- 新增 `PublicDownloads`：用 MediaStore 把设备树另存到 `Download/ORT-UI/`，文件管理器里能直接看到。
+
+**其它**
+- 卡刷包 `*.new.dat.zst` / `.xz` 支持（`UnpackFormats.openDat`，zstd-jni 1.5.7-16），配 2 条单测：zstd 帧解码后按 transfer.list 重建、原样 `.dat` 直通。
+- 测试：`DeviceTreeStoreTest` 7 条、`LiveCatalogTest` 6 条、`ZstdDatTest` 2 条；全量 197 条通过。

@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -234,28 +236,36 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
         SectionLabel("实时市场", "LATEST RELEASES")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column {
+                val source = LiveRomSource.sources[liveSource]
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         BasicText(
-                            LiveRomSource.sources[liveSource].label,
+                            source.label,
                             style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         )
                         BasicText(
-                            LiveRomSource.sources[liveSource].note,
+                            (if (source.android.isNotBlank()) "Android ${source.android} · " else "") + source.note,
                             style = TextStyle(color = TextMuted, fontSize = 9.sp)
                         )
                     }
                     ActionButton(
-                        text = if (liveBusy) "同步中" else "刷新",
+                        text = when {
+                            !source.refreshable -> "打开下载页"
+                            liveBusy -> "同步中"
+                            else -> "刷新"
+                        },
                         modifier = Modifier,
                         enabled = !liveBusy,
-                        onClick = { refreshLive() }
+                        onClick = {
+                            if (source.refreshable) refreshLive() else openUrl(source.page)
+                        }
                     )
                 }
                 val snap = live.value
                 Spacer(Modifier.height(6.dp))
                 BasicText(
                     when {
+                        !source.refreshable -> "这条不是 GitHub 产物：只会打开官方下载页，按机型自己选包"
                         liveBusy -> "正在读 GitHub Releases…"
                         snap == null -> "还没同步过；点刷新会读这个项目当前最新一版"
                         snap.fromCache -> "${snap.tag} · 缓存于 ${timeLabel(snap.fetchedAt)}"
@@ -265,17 +275,22 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                 )
                 if (LiveRomSource.sources.size > 1) {
                     Spacer(Modifier.height(8.dp))
-                    Row {
-                        LiveRomSource.sources.forEachIndexed { index, source ->
+                    // 目录里既有 GitHub 实时源，也有官网/厂商入口，条数多了横向滚动，
+                    // 不再挤成一行小字按钮。
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        LiveRomSource.sources.forEachIndexed { index, item ->
                             if (index > 0) Spacer(Modifier.size(8.dp))
                             ActionButton(
-                                text = if (index == liveSource) "● ${source.vendor}" else source.vendor,
-                                modifier = Modifier.weight(1f),
+                                text = when (item.feed) {
+                                    LiveRomSource.Feed.GITHUB -> if (index == liveSource) "● ${item.vendor}" else item.vendor
+                                    else -> (if (index == liveSource) "● " else "") + item.vendor
+                                },
+                                modifier = Modifier,
                                 primary = index == liveSource,
                                 enabled = !liveBusy
                             ) {
                                 liveSource = index
-                                live.value = LiveRomSource.cached(source, context.cacheDir)
+                                live.value = LiveRomSource.cached(item, context.cacheDir)
                             }
                         }
                     }

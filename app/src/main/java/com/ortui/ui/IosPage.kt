@@ -462,20 +462,32 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                             return@Thread
                         }
                         val dir = IpadFirmware.dir(context)
-                        val failed = IpadFirmware.downloadDeviceTree(release, dir) { label, percent ->
+                        val tree = IpadFirmware.downloadDeviceTree(release, dir) { label, percent ->
                             handler.post { treeLine = "$label $percent%" }
                         }
-                        if (failed.isNotEmpty()) {
-                            handler.post { treeBusy = false; treeLine = failed }
+                        if (!tree.ok) {
+                            handler.post { treeBusy = false; treeLine = tree.error }
                             return@Thread
                         }
-                        val expected = DeviceTreeStore.fileName(model.board)
-                        val got = File(dir, expected)
-                        val adopt = if (got.isFile) DeviceTreeStore.adopt(context, model.board, got)
-                        else "下载目录里没有 $expected"
+                        // Apple 对 M 系列 iPad 用 SoC 命名（DeviceTree.apple.m5.im4p），
+                        // 对 A 系列用板号；这里按真实下载到的文件改名，不再自己拼文件名。
+                        val real = tree.file ?: DeviceTreeStore.findAny(context)
+                        val adopt = if (real != null) DeviceTreeStore.adopt(context, model.board, real)
+                        else "下载目录里没有 DeviceTree.*.im4p"
+                        val canonical = DeviceTreeStore.fileName(model.board)
+                        val exported = if (adopt.isEmpty()) {
+                            real?.let { com.ortui.data.PublicDownloads.export(context, it) }
+                        } else null
                         handler.post {
                             treeBusy = false
-                            treeLine = if (adopt.isEmpty()) "已安装 $expected" else adopt
+                            treeLine = if (adopt.isEmpty()) {
+                                buildString {
+                                    append("已安装 $canonical（来自 ${real?.name ?: tree.memberName}）")
+                                    if (exported != null) append("，另存 $exported")
+                                }
+                            } else {
+                                adopt
+                            }
                             firmwareRefresh++
                         }
                     }.start()

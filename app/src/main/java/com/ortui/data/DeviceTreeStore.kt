@@ -19,12 +19,38 @@ object DeviceTreeStore {
     /** `DeviceTree.j817ap.im4p`: lower case, as Apple names the member. */
     fun fileName(board: String): String = "DeviceTree." + board.lowercase(Locale.US) + ".im4p"
 
-    /** j817ap out of `DeviceTree.j817ap.im4p`; null for anything else. */
+    /** 任意成员名里的板号：`DeviceTree.j817ap.im4p` → j817ap，`DeviceTree.apple.m5.im4p` → apple.m5。 */
     fun boardOf(name: String): String? {
-        if (!name.startsWith("DeviceTree.") || !name.endsWith(".im4p")) return null
-        val board = name.removePrefix("DeviceTree.").removeSuffix(".im4p")
-        return board.takeIf { it.isNotBlank() }
+        val base = name.substringAfterLast('/')
+        val lower = base.lowercase(Locale.US)
+        if (!lower.startsWith("devicetree.") || !lower.endsWith(".im4p")) return null
+        val board = base.substring("DeviceTree.".length, base.length - ".im4p".length)
+        return board.lowercase(Locale.US).takeIf { it.isNotBlank() }
     }
+
+    /**
+     * 是不是设备树成员。Apple 对 M 系列 iPad 用的是 SoC 名（`DeviceTree.apple.m5.im4p`），
+     * 对 A 系列是板号（`DeviceTree.j817ap.im4p`），所以不能只按板号硬匹配文件名。
+     */
+    fun isTree(name: String): Boolean {
+        val base = name.substringAfterLast('/').lowercase(Locale.US)
+        return base.startsWith("devicetree") && base.endsWith(".im4p")
+    }
+
+    /** 从一批成员名里挑设备树：优先与板号同名，否则取第一个 Tree。 */
+    fun pickTree(names: List<String>, board: String): String? {
+        val trees = names.filter { isTree(it) }
+        if (trees.isEmpty()) return null
+        val canonical = fileName(board)
+        return trees.firstOrNull { it.substringAfterLast('/').equals(canonical, true) }
+            ?: trees.first()
+    }
+
+    /** 目录里已经下过、但名字与板号对不上的设备树（例如 Apple 的 SoC 命名）。 */
+    fun findAny(context: Context): File? = roots(context)
+        .asSequence()
+        .mapNotNull { dir -> dir.listFiles()?.firstOrNull { it.isFile && isTree(it.name) } }
+        .firstOrNull()
 
     /** Where a firmware's members live: the iPad dir, then the one a folder pick filled. */
     fun roots(context: Context): List<File> = listOf(
@@ -79,7 +105,11 @@ object DeviceTreeStore {
     /** What the page shows: which board's tree is where, and how big it is. */
     fun summary(context: Context, board: String): String {
         val file = find(context, board)
-            ?: return "未安装 ${fileName(board)}"
-        return "${file.name} · ${StorageGuard.gb(file.length())} · ${file.parentFile?.name}"
+        if (file != null) return "${file.name} · ${StorageGuard.gb(file.length())} · ${file.parentFile?.name}"
+        val other = findAny(context)
+        if (other != null) {
+            return "已有 ${other.name}（板号 ${boardOf(other.name) ?: "未知"} 与 $board 不同），可点下面按板号改名"
+        }
+        return "未安装 ${fileName(board)}"
     }
 }

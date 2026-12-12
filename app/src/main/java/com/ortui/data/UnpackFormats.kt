@@ -193,6 +193,17 @@ object UnpackFormats {
      * 用 system.transfer.list 把 system.new.dat(.br) 重建为 raw 镜像。
      * 支持命令 0（填充零）、1（来自 new.dat）、2（从已写出的区域复制）、3/4（擦除/跳过）。
      */
+    /**
+     * new.dat 的压缩解码入口。卡刷包实际用三种：brotli（.br）、zstd（.zst）、xz（.xz）。
+     * 单独抽出来，是因为"能不能读"必须在单测里能直接验证，不能只靠真包。
+     */
+    fun openDat(name: String, raw: java.io.InputStream): java.io.InputStream = when {
+        name.endsWith(".br", true) -> org.brotli.dec.BrotliInputStream(raw)
+        name.endsWith(".zst", true) -> com.github.luben.zstd.ZstdInputStream(raw)
+        name.endsWith(".xz", true) -> org.tukaani.xz.XZInputStream(raw)
+        else -> raw
+    }
+
     fun rebuildSystem(
         transferList: InputStream,
         newDat: InputStream,

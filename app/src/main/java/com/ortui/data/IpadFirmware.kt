@@ -254,20 +254,21 @@ object IpadFirmware {
         release: Release,
         into: File,
         onProgress: (String, Int) -> Unit = { _, _ -> }
-    ): String {
-        val members = members(release) ?: return "无法读取固件目录"
-        val tree = members.firstOrNull { it.name.contains("DeviceTree") && it.name.endsWith(".im4p") }
-            ?: return "这个固件里没有 DeviceTree.*.im4p"
+    ): TreeDownload {
+        val members = members(release) ?: return TreeDownload("无法读取固件目录", null, "")
+        val tree = members.firstOrNull { DeviceTreeStore.isTree(it.name) }
+            ?: return TreeDownload("这个固件里没有 DeviceTree.*.im4p", null, "")
         into.mkdirs()
-        val target = File(into, tree.name.substringAfterLast('/'))
+        val memberName = tree.name.substringAfterLast('/')
+        val target = File(into, memberName)
         if (target.isFile && target.length() == tree.compressed) {
             onProgress("设备树已就绪", 100)
-            return ""
+            return TreeDownload("", target, memberName)
         }
         val part = File(target.path + ".part")
         part.delete()
         val connection = openRange(release.url, tree.offset, tree.offset + tree.compressed - 1)
-            ?: return "无法下载 ${target.name}"
+            ?: return TreeDownload("无法下载 ${target.name}", null, memberName)
         try {
             connection.inputStream.use { input ->
                 java.io.FileOutputStream(part).use { output ->
@@ -287,11 +288,22 @@ object IpadFirmware {
         }
         if (part.length() != tree.compressed) {
             part.delete()
-            return "${target.name} 下载不完整，可重试"
+            return TreeDownload("${target.name} 下载不完整，可重试", null, memberName)
         }
-        if (!part.renameTo(target)) return "${target.name} 无法写入"
+        if (!part.renameTo(target)) return TreeDownload("${target.name} 无法写入", null, memberName)
         onProgress("设备树已就绪", 100)
-        return ""
+        return TreeDownload("", target, memberName)
+    }
+
+    /**
+     * 设备树下载结果带上真实文件。
+     *
+     * 之前只返回错误串，界面自己拼 `DeviceTree.<板号>.im4p` 再去找文件，而 Apple 对
+     * M 系列 iPad 用的是 `DeviceTree.apple.m5.im4p` 这种 SoC 命名 —— 文件明明下到了目录里，
+     * 界面还是报"下载目录里没有 DeviceTree.xxx.im4p"。
+     */
+    data class TreeDownload(val error: String, val file: File?, val memberName: String) {
+        val ok: Boolean get() = error.isEmpty() && file != null
     }
 
     /** System is the largest dmg, cryptex the next, the device tree the only .im4p. */

@@ -20,14 +20,22 @@ import java.util.Locale
  */
 object LiveRomSource {
 
+    /** 实时源怎么用：GitHub Releases 能直接列附件；官网/厂商页只能打开浏览器。 */
+    enum class Feed { GITHUB, PAGE, VENDOR }
+
     data class Source(
         val id: String,
         val label: String,
         val repo: String,
         val kind: String,
         val vendor: String,
-        val note: String
-    )
+        val note: String,
+        val android: String = "",
+        val feed: Feed = Feed.GITHUB,
+        val page: String = ""
+    ) {
+        val refreshable: Boolean get() = feed == Feed.GITHUB && repo.isNotBlank()
+    }
 
     data class Snapshot(
         val sourceId: String,
@@ -37,6 +45,17 @@ object LiveRomSource {
         val fromCache: Boolean = false
     )
 
+    /**
+     * 市场目录：认识的系统都列进来，但每条都写清楚自己属于哪种源。
+     *
+     * - GITHUB：项目把产物发在 GitHub Releases，能实时列出附件、直接下载。
+     * - PAGE：官方下载页（SourceForge / 官网），按机型选包，本应用只把入口给你。
+     * - VENDOR：厂商封闭包（OriginOS/Flyme/MagicOS/MIUI/HyperOS/ColorOS/OneUI），
+     *   不公开直链，也不允许第三方分发，这里只做机型入口。
+     *
+     * 没有把 Android 18/17 之类单独列成"系统"，因为它们是版本不是发行方；
+     * 版本写在每条的 android 字段里，界面按版本排序展示。
+     */
     val sources: List<Source> = listOf(
         Source(
             id = "gsi-phh",
@@ -44,15 +63,193 @@ object LiveRomSource {
             repo = "phhusson/treble_experimentations",
             kind = "GSI",
             vendor = "phhusson",
-            note = "AOSP 基础上的 GSI，arm64 / arm32_binder64 都有"
+            note = "AOSP 基础上的 GSI，arm64 / arm32_binder64 都有",
+            android = "14–16"
         ),
         Source(
             id = "gsi-ponces",
-            label = "Android GSI · ponces",
+            label = "AOSP GSI · ponces",
             repo = "ponces/treble_build_aosp",
             kind = "GSI",
             vendor = "ponces",
-            note = "AOSP GSI 的另一条构建线"
+            note = "AOSP GSI 的另一条构建线",
+            android = "13–16"
+        ),
+        Source(
+            id = "infinity-x",
+            label = "Project Infinity X",
+            repo = "",
+            kind = "ROM",
+            vendor = "Infinity X",
+            note = "有独立 GSI 页（/download/gsi），其余按机型选",
+            android = "16–18",
+            feed = Feed.PAGE,
+            page = "https://projectinfinity-x.com/downloads/"
+        ),
+        Source(
+            id = "axion",
+            label = "AxionOS",
+            repo = "",
+            kind = "ROM",
+            vendor = "Axion",
+            note = "LineageOS 底子，官方站按机型给包",
+            android = "16–17",
+            feed = Feed.PAGE,
+            page = "https://axionos.org/"
+        ),
+        Source(
+            id = "evolution-x",
+            label = "Evolution X",
+            repo = "",
+            kind = "ROM",
+            vendor = "Evolution",
+            note = "官网按机型列包，带 OTA",
+            android = "13–17",
+            feed = Feed.PAGE,
+            page = "https://evolution-x.org/downloads"
+        ),
+        Source(
+            id = "crdroid",
+            label = "crDroid",
+            repo = "",
+            kind = "ROM",
+            vendor = "crDroid",
+            note = "官网按机型 / 版本给包",
+            android = "11–18",
+            feed = Feed.PAGE,
+            page = "https://crdroid.net/"
+        ),
+        Source(
+            id = "lineage",
+            label = "LineageOS",
+            repo = "",
+            kind = "ROM",
+            vendor = "Lineage",
+            note = "官方下载站，按机型给 nightly / 稳定版",
+            android = "11–18",
+            feed = Feed.PAGE,
+            page = "https://download.lineageos.org/"
+        ),
+        Source(
+            id = "pixelos",
+            label = "PixelOS",
+            repo = "",
+            kind = "ROM",
+            vendor = "PixelOS",
+            note = "官网按机型给包（GApps / vanilla）",
+            android = "13–17",
+            feed = Feed.PAGE,
+            page = "https://pixelos.net/"
+        ),
+        Source(
+            id = "mistos",
+            label = "MistOS",
+            repo = "",
+            kind = "ROM",
+            vendor = "MistOS",
+            note = "产物在 SourceForge，目录按 Android 大版本分层",
+            android = "16–18",
+            feed = Feed.PAGE,
+            page = "https://sourceforge.net/projects/project-mistos/files/"
+        ),
+        Source(
+            id = "lunaris",
+            label = "Lunaris AOSP",
+            repo = "",
+            kind = "ROM",
+            vendor = "Lunaris",
+            note = "产物在 SourceForge（ghosuto），按机型分目录",
+            android = "16–17",
+            feed = Feed.PAGE,
+            page = "https://sourceforge.net/projects/ghosuto/files/"
+        ),
+        Source(
+            id = "aosp",
+            label = "AOSP 源码（自建镜像）",
+            repo = "",
+            kind = "AOSP",
+            vendor = "AOSP",
+            note = "官方只发源码；要镜像得自己 build 或用上面的 GSI",
+            android = "10–18",
+            feed = Feed.PAGE,
+            page = "https://source.android.com/docs/setup/build"
+        ),
+        Source(
+            id = "originos",
+            label = "OriginOS（vivo）",
+            repo = "",
+            kind = "厂商包",
+            vendor = "OriginOS",
+            note = "厂商封闭包：只在官方服务站按机型提供，需自备",
+            android = "14–16",
+            feed = Feed.VENDOR,
+            page = "https://www.vivo.com.cn/originos"
+        ),
+        Source(
+            id = "flyme",
+            label = "Flyme（魅族）",
+            repo = "",
+            kind = "厂商包",
+            vendor = "Flyme",
+            note = "厂商封闭包：官网按机型给固件，需自备",
+            android = "12–16",
+            feed = Feed.VENDOR,
+            page = "https://www.flyme.cn/"
+        ),
+        Source(
+            id = "magicos",
+            label = "MagicOS（荣耀）",
+            repo = "",
+            kind = "厂商包",
+            vendor = "MagicOS",
+            note = "厂商封闭包：官网/服务店给固件，需自备",
+            android = "13–16",
+            feed = Feed.VENDOR,
+            page = "https://www.honor.com/cn/magic-os/"
+        ),
+        Source(
+            id = "miui",
+            label = "MIUI（小米）",
+            repo = "",
+            kind = "厂商包",
+            vendor = "MIUI",
+            note = "厂商封闭包：MIUI 论坛按机型给线刷/卡刷包，需自备",
+            android = "10–14",
+            feed = Feed.VENDOR,
+            page = "https://www.miui.com/"
+        ),
+        Source(
+            id = "hyperos",
+            label = "HyperOS（小米）",
+            repo = "",
+            kind = "厂商包",
+            vendor = "HyperOS",
+            note = "厂商封闭包：官网按机型给固件，需自备",
+            android = "14–17",
+            feed = Feed.VENDOR,
+            page = "https://hyperos.mi.com/"
+        ),
+        Source(
+            id = "coloros",
+            label = "ColorOS（OPPO）",
+            repo = "",
+            kind = "厂商包",
+            vendor = "ColorOS",
+            note = "厂商封闭包：官网按机型给固件，需自备",
+            android = "12–17",
+            feed = Feed.VENDOR,
+            page = "https://www.coloros.com/"
+        ),
+        Source(
+            id = "oneui",
+            label = "One UI（三星）",
+            repo = "",
+            kind = "厂商包",
+            vendor = "One UI",
+            note = "厂商封闭包：官网/服务中心给固件，需自备",
+            android = "12–17",
+            feed = Feed.VENDOR,
+            page = "https://www.samsung.com/cn/one-ui/"
         )
     )
 
@@ -123,37 +320,92 @@ object LiveRomSource {
     }
 
     private fun latestTag(repo: String): String {
-        val conn = (URL("https://github.com/$repo/releases/latest").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 20_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "ORT-UI/0.0.1")
-        }
-        try {
-            if (conn.responseCode !in 200..299) error("最新版本页返回 HTTP ${conn.responseCode}")
-            val finalUrl = conn.url.toString()
-            val tag = finalUrl.substringAfter("/releases/tag/", "").substringBefore('?').trim()
-            if (tag.isBlank()) error("看不出最新版本号（$finalUrl）")
-            return URLDecoder.decode(tag, "UTF-8")
-        } finally {
-            conn.disconnect()
-        }
+        val finalUrl = resolve("https://github.com/$repo/releases/latest")
+        val tag = finalUrl.substringAfter("/releases/tag/", "").substringBefore('?').trim()
+        if (tag.isBlank()) error("看不出最新版本号（$finalUrl）")
+        return URLDecoder.decode(tag, "UTF-8")
     }
 
-    private fun httpText(url: String): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 20_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "ORT-UI/0.0.1")
-            setRequestProperty("Accept", "text/html")
+    /**
+     * 跟随 302 拿到最终地址。
+     *
+     * Android 的 HttpURLConnection（okhttp 后端）在 `instanceFollowRedirects` 打开时，
+     * 有时候会在 302 之后复用一条已经被服务端半关的连接，读 body 时抛
+     * "unexpected end of stream"。所以这里自己走跳转、每次都是新连接，并且
+     * Connection: close + Accept-Encoding: identity，避免连接池和压缩流带来的半截响应。
+     */
+    private fun resolve(url: String, hops: Int = 5): String {
+        var current = url
+        repeat(hops) {
+            val conn = open(current, accept = "text/html")
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location") ?: error("跳转没有 Location（HTTP $code）")
+                    current = absolute(current, location)
+                    return@repeat
+                }
+                if (code !in 200..299) error("最新版本页返回 HTTP $code")
+                return current
+            } finally {
+                runCatching { conn.inputStream?.close() }
+                conn.disconnect()
+            }
         }
-        try {
-            if (conn.responseCode != 200) error("附件列表返回 HTTP ${conn.responseCode}")
-            return conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
+        error("跳转次数超过上限（$url）")
+    }
+
+    private fun open(url: String, accept: String): HttpURLConnection =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20_000
+            readTimeout = 30_000
+            instanceFollowRedirects = false
+            useCaches = false
+            setRequestProperty("User-Agent", "ORT-UI/0.0.1 (+android)")
+            setRequestProperty("Accept", accept)
+            // 关键三行：不复用连接、不要压缩流、不要 keep-alive。
+            setRequestProperty("Accept-Encoding", "identity")
+            setRequestProperty("Connection", "close")
         }
+
+    /** 相对 Location 拼成绝对地址；测试里直接验证这一步。 */
+    internal fun absolute(base: String, location: String): String {
+        if (location.startsWith("http://") || location.startsWith("https://")) return location
+        val root = Regex("^(https?://[^/]+)").find(base)?.groupValues?.get(1) ?: return location
+        return if (location.startsWith("/")) root + location else root + "/" + location
+    }
+
+    private fun httpText(url: String, attempts: Int = 3): String {
+        var last: Throwable? = null
+        repeat(attempts) { attempt ->
+            if (attempt > 0) runCatching { Thread.sleep(400L * attempt) }
+            try {
+                val conn = open(url, accept = "text/html")
+                try {
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        // 4xx/5xx 重试也没用，直接说清楚。
+                        error("附件列表返回 HTTP $code")
+                    }
+                    val expected = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
+                    val bytes = conn.inputStream.use { it.readBytes() }
+                    if (expected >= 0 && bytes.size.toLong() < expected) {
+                        throw java.io.EOFException("只读到 ${bytes.size}/$expected 字节")
+                    }
+                    return String(bytes, Charsets.UTF_8)
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                last = e
+                if (e.message?.contains("HTTP 4") == true || e.message?.contains("HTTP 5") == true) throw e
+            }
+        }
+        error(
+            "实时源连接中断（已试 $attempts 次）：" +
+                (last?.message ?: last?.javaClass?.simpleName ?: "未知原因") +
+                "。多半是到 GitHub 的连接被中途关掉，可稍后再试或用缓存"
+        )
     }
 
     private val linkPattern = Regex(
