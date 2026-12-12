@@ -29,6 +29,18 @@
 - 未沿用的部分及原因：容器运行时（`libandvm_andbox_net.so`、`guest_init`、`gfxstream_backend`、`composer_ranchu`、`*-hidl.zip`、状态栏/Wi‑Fi overlay APK）绑定的是 AndVM 自己的 andbox 容器框架与特定 Android 版本 ABI，本应用跑 QEMU，guest 侧设备是 virtio，无法加载这些二进制。等价能力走 virtio 路线实现，不做二进制拼接。
 - 未做：从 AndVM APK 中提取其 ROM 市场的私有接口地址与鉴权。原因：那是混淆私有接口，抓取依赖其密钥、随时失效，且属于对其服务端的未公开使用。市场做成可配置索引，任何公开索引都能接入。
 
+
+### iDroid（App 内 iOS 运行时）
+
+- 上游：`github.com/tiann/iDroid`，作者 weishu（tiann）。本仓库合入其 v0.6 发布（构建时间 2026-12-12 21:16）
+  的预编译 native 与 assets，源码快照对齐上游 `bb5e85d`（2026-12-12）。
+- 许可：上游源码头部为 `SPDX-License-Identifier: GPL-3.0-or-later`；本分发包含其源码与二进制，整体按 GPL-3.0-or-later 处理，源码随仓库提供。
+- 合入内容：`dev.idroid.panel` 47 个类、13 个 arm64 native（含 Turnip `libvulkan_freedreno.so`）、
+  `assets/{audio,camera,clip,daemons,gpu,gpu-watch,gpu-mac}`、上游 `res` 全量资源。
+- 改动：`R` 指向 `com.ortui.R`；`IosBridge`/`AppleInstall` 为本应用自写的适配层；
+  `MainActivity` 去掉 LAUNCHER，由本应用 iOS 页显式启动。
+- 本应用不附带 Apple 固件与 Apple 代码，固件由用户在设备上从 Apple 服务器下载。
+
 ### 其他
 
 - Android GSI / GKI 版本与链接：Google 官方发布页。

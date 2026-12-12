@@ -1,6 +1,6 @@
-package dev.idroid.panel;
+// SPDX-License-Identifier: GPL-3.0-or-later
 
-import com.ortui.R;
+package dev.idroid.panel;
 
 import android.graphics.Canvas;
 import android.graphics.Paint;

@@ -8,6 +8,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- iDroid: the camera the guest sees (CameraLink) and iOS's haptics (HapticLink). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <uses-feature
         android:name="android.hardware.vulkan.version"
@@ -57,16 +62,33 @@
         <activity
             android:name="dev.idroid.panel.MainActivity"
             android:exported="false"
-            android:screenOrientation="portrait"
-            android:windowSoftInputMode="adjustNothing"
+            android:screenOrientation="unspecified"
+            android:windowSoftInputMode="adjustNothing|stateHidden"
+            android:supportsPictureInPicture="true"
             android:theme="@style/Panel"
-            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation" />
 
         <activity
             android:name="dev.idroid.panel.SetupActivity"
             android:exported="false"
-            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:theme="@style/Theme.Idroid"
             android:screenOrientation="portrait" />
+
+        <!-- iDroid's settings: render route, device, logs (SettingsActivity). -->
+        <activity
+            android:name="dev.idroid.panel.SettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_title"
+            android:theme="@style/Theme.Idroid"
+            android:taskAffinity="dev.idroid.panel.settings"
+            android:screenOrientation="portrait" />
+
+        <!-- iDroid's log archives, shared with the app they are sent to (LogShare). -->
+        <provider
+            android:name="dev.idroid.panel.LogProvider"
+            android:authorities="dev.idroid.panel.logs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <service
             android:name="dev.idroid.panel.DownloadService"

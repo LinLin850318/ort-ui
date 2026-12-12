@@ -106,18 +106,26 @@ QEMU 运行时说明见 [docs/qemu-integration.md](docs/qemu-integration.md)、[
 - COUI-Kit：MPL-2.0。
 - Apache Commons Compress：Apache-2.0；Brotli dec：MIT；XZ for Java：公有领域。
 
-## iDroid / iOS（1.4.0）
+## iDroid / iOS（上游 v0.6，2026-12-12）
 
 `iOS` 底栏页不是外跳 APK：iDroid 的 Activity、Service、Java 类、native 库和 assets 已合并进同一个
 `com.ortui.vm` APK，入口通过显式 Intent 启动 `dev.idroid.panel.MainActivity`。
 
-- 预编译 native：`libikernel.so`、`libfwprep.so`、`libgpuhost.so`、`libreims_vgpu.so`、
-  `libreims_vgpu_compile.so`、`libidroidpanel.so`、`libidroidrelay.so`。
-- assets：`assets/gpu/reims-graphics.bundle`、`assets/audio/iDroidAudio.driver`、`assets/installer/idroid-installd`。
-- 主题与资源：`themes_idroid.xml`、`strings_idroid.xml`；iDroid `MainActivity` 使用 `@style/Panel`，且移除了
-  LAUNCHER，应用只有一个桌面图标。
+- 预编译 native（v0.6，全部 16 KB 页对齐）：`libikernel.so`、`libfwprep.so`、`libgpuhost.so`、
+  `libreims_vgpu.so`、`libreims_vgpu_compile.so`、`libidroidpanel.so`、`libidroidrelay.so`，
+  以及 v0.6 新增的 `libidroid_vulkan.so`、`libvulkan_freedreno.so`（Turnip）、
+  `libhook_impl.so`、`libfile_redirect_hook.so`、`libgsl_alloc_hook.so`、`libmain_hook.so`。
+- assets：`gpu/reims-graphics.bundle`、`gpu-watch`、`gpu-mac`、`audio/iDroidAudio.driver`、
+  `camera/ISP.mediacapture`、`clip/Payload`、`daemons/idroid-dns`、`daemons/idroid-installd`。
+- 源码：`dev.idroid.panel` 共 47 个类（v0.6），含 `Device`/`PhoneDisplay`（机型与面板）、
+  `CameraLink`、`BatteryLink`、`TorchLink`、`NetworkLink`、`MotionSensors`、`RichTapHaptics`、
+  `GuestClipboard`、`GuestQuickActions`、`MacControls`、`SettingsActivity`、`LogProvider`、
+  `ExitReport`/`ExitSummary`、`BootStats`、`InstallJobs`/`InstallHistory`。
+- 资源：上游 `values`/`values-zh`/`values-v31`/`drawable`/`xml`/`mipmap` 全量合入，`R` 统一指向
+  `com.ortui.R`；`MainActivity` 使用 `@style/Panel`，且移除了 LAUNCHER，应用只有一个桌面图标。
 - 首次进入会走 iDroid 自己的设备检查与固件向导；固件约 11 GB，需要 arm64 Armv8.3、Linux 5.13+、
   建议 8 GB 内存和约 50 GB 空间。
 
-限制：iDroid 上游仓库当前没有 license；预编译 native 按 4 KB 页构建，16 KB 页设备可能无法加载
-`libidroidpanel.so`。本应用不会附带 Apple 固件。
+限制：上游源码头部标注 GPL-3.0-or-later，合入源码与预编译产物后整个分发包按 GPL 处理（见 `NOTICE.md`）。
+fwprep 目前只认 `DeviceTree.d27ap/j310ap/n207sap/j313ap` 四棵树，iPad Pro 2026（iPad17,1）还没有对应内核支持；
+本应用不会附带 Apple 固件。

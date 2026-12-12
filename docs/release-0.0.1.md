@@ -214,3 +214,37 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 **其它**
 - 卡刷包 `*.new.dat.zst` / `.xz` 支持（`UnpackFormats.openDat`，zstd-jni 1.5.7-16），配 2 条单测：zstd 帧解码后按 transfer.list 重建、原样 `.dat` 直通。
 - 测试：`DeviceTreeStoreTest` 7 条、`LiveCatalogTest` 6 条、`ZstdDatTest` 2 条；全量 197 条通过。
+
+---
+
+## vc25 — 跟进 iDroid 上游 v0.6（2026-12-12）
+
+上游 `github.com/tiann/iDroid` 当天发了 v0.6（APK 构建时间 2026-12-12 21:16），源码 HEAD `bb5e85d`。这一版把运行时内核、图形栈和宿主桥都换了，旧的 Java 层驱动不了新内核（新内核多了 `--battery-socket`、`--torch-socket`、`--phone-display` 等参数），所以整包对齐。
+
+**native（全部 16 KB 页对齐，`readelf -l` 的 LOAD 都是 0x4000）**
+- 替换：`libikernel.so`（10.4 MB，iOS 27.2.1）、`libfwprep.so`、`libgpuhost.so`、`libidroidpanel.so`、`libidroidrelay.so`、`libreims_vgpu.so`、`libreims_vgpu_compile.so`。
+- 新增：`libidroid_vulkan.so`（Vulkan 垫片）、`libvulkan_freedreno.so`（Turnip，8.5 MB）、`libhook_impl.so`、`libfile_redirect_hook.so`、`libgsl_alloc_hook.so`、`libmain_hook.so`。
+
+**assets**
+- 新增 `camera/ISP.mediacapture`、`clip/Payload`（剪贴板 App）、`daemons/idroid-dns`、`daemons/idroid-installd`、`gpu-watch`、`gpu-mac`。
+- `gpu/reims-graphics.bundle` 换成 v0.6 的；旧的 `assets/installer/` 删掉（已由 `assets/daemons/` 取代）。
+
+**源码（21 类 → 47 类）**
+- 新能力类：`Device`（iPhone14,7 / Watch7,1 / iPad14,1 / MacBookAir10,1 四机型，含成员表与下载尺寸）、`PhoneDisplay`（面板缩放/分辨率）、`CameraLink`、`BatteryLink`、`TorchLink`、`NetworkLink`、`MotionSensors`、`RichTapHaptics`/`LinearMotorHaptics`/`HapticDetector`、`GuestClipboard`、`GuestQuickActions`、`MacControls`、`SettingsActivity`、`LogProvider`/`LogShare`、`ExitReport`/`ExitSummary`、`BootStats`、`InstallJobs`/`InstallHistory`、`BootDiagnostics`、`Ui`、`UpdateCheck`、`WindowBrightness`。
+- `Kernel`：按机型分 `files/`、`files/pad`、`files/watch`、`files/mac`；面板端口动态选（被占就换一对）；带 `--battery-socket`、`--torch-socket`、`--phone-display`。
+- `PanelView` 按 `DisplayLink.frameSize()` 回调重排（GPU 路径下拿到帧尺寸才定布局），`DisplayLink` 用 owner 防旧 Activity 把新面板的 surface 关掉。
+
+**适配层（本应用自写，保持 iOS 页不动）**
+- `IosBridge`：`Kernel.hasFirmware`、`Setup.checkCpu().missingRequired`、`Setup.storageNeededWhole`、`Gpu.allowedRate`、`Device.current`；GPU/图像兼容开关仍用 `no-gpu`、`images-compat` 两个标记文件；`restart` 走 `Kernel.shutdown()` + 重开 `MainActivity`。
+- `AppleInstall`：v0.6 的 fwprep 只认按 IPSW 成员名落盘的文件，所以先把用户目录里的 system/cryptex/DeviceTree 复制成 `Device.members` 的名字到 `files/firmware/`，再调新的 `FirmwareInstall(c).run()`。
+
+**资源与清单**
+- 上游 `res` 全量合入（`values`、`values-zh`、`values-v31`、`drawable`、`xml/shortcuts.xml`、`mipmap-anydpi-v26`），18 个类补 `import com.ortui.R;`；删掉旧的 `strings_idroid.xml`/`themes_idroid.xml`，主机自己的 `app_name`/底部标签/`Theme.OrtUI` 并回 `values`。
+- 清单新增：`CAMERA`、`VIBRATE`、camera 两项 `uses-feature`、`LogProvider`（`dev.idroid.panel.logs`）、`SettingsActivity`；`MainActivity` 改成 `unspecified` 方向 + PiP + 完整 `configChanges`。
+
+**已知限制（不粉饰）**
+- fwprep 的成员表只有 `DeviceTree.d27ap / j310ap / n207sap / j313ap` 四棵树；iPad Pro 2026（iPad17,1）没有对应内核支持，选它会得到明确的"该机型固件暂不受运行时支持"，不再假装能装。
+- 上游是 GPL-3.0-or-later，合入源码+二进制后整包按 GPL 处理，`NOTICE.md` 已写清。
+- `IosNetwork`/`GuestProxy`（本应用自写的 iOS 联网）未在真机复验；v0.6 自带 `NetworkLink`，两者并存，后者优先。
+
+**测试**：全量 197 条通过（`app/build/test-results/testEmulatorUnitTest`）。本次没有新增单测，改的是整包替换与适配层，回归靠既有 197 条 + 编译期 R/JNI 校验。

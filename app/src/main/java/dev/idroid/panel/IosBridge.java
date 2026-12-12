@@ -2,7 +2,6 @@ package dev.idroid.panel;
 
 import android.content.Context;
 import android.content.Intent;
-import android.os.SystemClock;
 
 import java.io.File;
 
@@ -20,7 +19,8 @@ public final class IosBridge {
 
     /** null when every CPU feature is present; "" when not arm64; else missing list. */
     public static String missingCpuFeatures() {
-        return Setup.missingCpuFeatures();
+        Setup.CpuCheck check = Setup.checkCpu();
+        return check == null ? null : check.missingRequired;
     }
 
     /** Where iDroid keeps its root, firmware and staging: the one place storage is spent. */
@@ -28,8 +28,8 @@ public final class IosBridge {
         return Kernel.home(c);
     }
 
-    public static long storageNeeded() {
-        return Setup.STORAGE_NEEDED;
+    public static long storageNeeded(Context c) {
+        return Setup.storageNeededWhole(c);
     }
 
     public static boolean firstBoot(Context c) {
@@ -58,9 +58,9 @@ public final class IosBridge {
         clearIconCache(c);
     }
 
-    /** How often iOS is asked to draw a second: 60 on the GPU path, 30 on the CPU path. */
+    /** How often iOS is asked to draw a second on the route the engine took. */
     public static int refreshHz(Context c) {
-        return Gpu.refreshHz(c);
+        return Math.round(Gpu.allowedRate(c, false));
     }
 
     /** Writes the rate the Apple page asked for; the next boot reads it. */
@@ -140,6 +140,20 @@ public final class IosBridge {
             if (children != null) for (File child : children) delete(child);
         }
         return f.delete();
+    }
+
+    /** Which device's firmware the runtime is set to boot (iPhone, iPad, Watch, Mac). */
+    public static String deviceName(Context c) {
+        Device device = device(c);
+        return device == null ? "" : device.name + " · " + device.system + " " + device.version;
+    }
+
+    private static Device device(Context c) {
+        try {
+            return Device.current(c);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     /** Stops the guest and opens the panel again, which starts it with the current flags. */

@@ -1,8 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package dev.idroid.panel;
 
-import com.ortui.R;
-
 import android.content.Context;
+import android.net.Uri;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
+import java.io.FileDescriptor;
+import java.util.UUID;
+import android.os.ParcelFileDescriptor;
+import android.system.Os;
+import android.system.OsConstants;
 import android.util.Log;
 
 import java.io.BufferedReader;
@@ -23,15 +31,16 @@ final class FirmwareInstall {
     /**
      * The steps fwprep reports, with their weight in the whole (bytes it writes, or the
      * like): the System volume and the cryptex are what take the time. The two sizes are
-     * this firmware's (FirmwareDownload's build).
+     * the firmware's (Device.installWeights).
      */
     private static final String[] STEPS = {"system", "cryptex", "cache", "registry", "data"};
-    private static final long[] WEIGHTS = {14_487_942_246L, 7_641_786_443L, 1_500_000_000L, 10_000_000L, 300_000_000L};
-    static final long TOTAL;
-    static {
+    /** The weights of the install under way, or of the last: the Device's (a watch has no cryptex step). */
+    private static volatile long[] weights = Device.PHONE.installWeights;
+
+    static long total() {
         long t = 0;
-        for (long w : WEIGHTS) t += w;
-        TOTAL = t;
+        for (long w : weights) t += w;
+        return t;
     }
 
     enum Phase { IDLE, RUNNING, DONE, FAILED }
@@ -39,7 +48,7 @@ final class FirmwareInstall {
     static final class Status {
         volatile Phase phase = Phase.IDLE;
         volatile int step = -1;     // index in STEPS
-        volatile long done;         // in TOTAL's units
+        volatile long done;         // in total()'s units
         volatile double rate;       // units a second, smoothed
         volatile String error;
     }
@@ -47,11 +56,17 @@ final class FirmwareInstall {
     static final Status status = new Status();
 
     private final Context context;
+    private final Uri local;
     private volatile Process process;
     private volatile boolean stopped;
 
     FirmwareInstall(Context c) {
+        this(c, null);
+    }
+
+    FirmwareInstall(Context c, Uri local) {
         context = c.getApplicationContext();
+        this.local = local;
     }
 
     static File staging(Context c) {
@@ -67,33 +82,13 @@ final class FirmwareInstall {
     void stop() {
         stopped = true;
         Process p = process;
-        if (p != null) p.destroy();
-    }
-
-    /**
-     * A firmware whose members are not the built-in iPhone14,7 ones: iPadOS and Mac IPSWs
-     * name their images differently, and the device tree belongs to that board. The stock
-     * path passes null and keeps fwprep's defaults.
-     */
-    static final class Spec {
-        final String system, cryptex, deviceTree;  // member file names inside the firmware dir
-        final boolean noCryptex;
-
-        Spec(String system, String cryptex, String deviceTree, boolean noCryptex) {
-            this.system = system;
-            this.cryptex = cryptex;
-            this.deviceTree = deviceTree;
-            this.noCryptex = noCryptex;
-        }
+        if (p != null) p.destroyForcibly();
     }
 
     /** Runs the install to its end; returns whether the root is in place. */
     boolean run() {
-        return run(null, FirmwareDownload.dir(context));
-    }
-
-    /** Runs the install of `firmware` with `spec`; returns whether the root is in place. */
-    boolean run(Spec spec, File firmware) {
+        final Device device = Device.current(context);
+        final long[] WEIGHTS = weights = device.installWeights;
         status.phase = Phase.RUNNING;
         status.step = -1;
         status.done = 0;
@@ -102,35 +97,26 @@ final class FirmwareInstall {
         File home = Kernel.home(context), root = new File(home, "root"), staging = staging(context);
         String libs = context.getApplicationInfo().nativeLibraryDir;
         String lastError = null;
-        try {
-            java.util.List<String> cmd = new java.util.ArrayList<>();
-            cmd.add(libs + "/libfwprep.so");
-            cmd.add("install");
-            cmd.add("-firmware");
-            cmd.add(firmware.getPath());
-            cmd.add("-root");
-            cmd.add(staging.getPath());
-            cmd.add("-ikernel");
-            cmd.add(libs + "/libikernel.so");
-            if (spec != null) {
-                cmd.add("-system");
-                cmd.add(spec.system);
-                if (spec.noCryptex) {
-                    cmd.add("-no-cryptex");
-                } else if (spec.cryptex != null) {
-                    cmd.add("-cryptex");
-                    cmd.add(spec.cryptex);
-                }
-                if (spec.deviceTree != null) {
-                    cmd.add("-devicetree");
-                    cmd.add(spec.deviceTree);
-                }
-            }
-            ProcessBuilder b = new ProcessBuilder(cmd)
+        File socketPath = local == null ? null : new File(home, "ipsw-" + UUID.randomUUID().toString().substring(0, 12) + ".sock");
+        try (ParcelFileDescriptor fd = local == null ? null : context.getContentResolver().openFileDescriptor(local, "r")) {
+            if (local != null && fd == null) throw new IOException("Cannot open local IPSW");
+            ProcessBuilder b = new ProcessBuilder(libs + "/libfwprep.so", "install",
+                    "-firmware", FirmwareDownload.dir(context).getPath(),
+                    "-root", staging.getPath(),
+                    "-ikernel", libs + "/libikernel.so",
+                    "-device", device.model)
                     .directory(home)
                     .redirectError(new File(home, "fwprep.log"));
+            if (fd != null) {
+                try { Os.lseek(fd.getFileDescriptor(), 0, OsConstants.SEEK_SET); }
+                catch (android.system.ErrnoException e) { throw new IOException("Select a local, seekable IPSW file", e); }
+                b.command().add("-local-ipsw");
+                b.command().add("-local-ipsw-socket");
+                b.command().add(socketPath.getAbsolutePath());
+            }
             process = b.start();
-            if (stopped) process.destroy();
+            if (stopped) process.destroyForcibly();
+            if (fd != null && !stopped) sendFirmwareFd(socketPath, fd);
             long base = 0, sampleAt = System.nanoTime(), sampleDone = 0;
             boolean finished = false;
             try (BufferedReader r = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
@@ -145,7 +131,7 @@ final class FirmwareInstall {
                         long a = Long.parseLong(w[1]), t = Long.parseLong(w[2].split(" ")[0]);
                         long weight = WEIGHTS[status.step];
                         // Unpacking reports bytes written (and files); the others "n of t".
-                        long part = status.step <= 1 ? Math.min(a, weight) : (t > 0 ? weight * a / t : 0);
+                        long part = status.step <= 1 ? Math.min(a, weight) : (t > 0 ? (long) (weight * ((double) a / t)) : 0);
                         status.done = base + part;
                     } else if (w[0].equals("error")) {
                         lastError = line.substring(6);
@@ -167,18 +153,52 @@ final class FirmwareInstall {
             if (exit != 0 || !finished) throw new IOException(lastError != null ? lastError : "fwprep exited with " + exit);
             if (root.exists() && !deleteTree(root)) throw new IOException("cannot remove the old " + root);
             if (!staging.renameTo(root)) throw new IOException("cannot rename " + staging);
-            status.done = TOTAL;
+            status.done = total();
             status.phase = Phase.DONE;
             Log.i(TAG, "firmware installed");
             return true;
         } catch (IOException | InterruptedException | RuntimeException e) {
             Log.e(TAG, "firmware install failed (files/fwprep.log)", e);
             status.error = e.getMessage();
-            status.phase = Phase.FAILED;
+            status.phase = stopped ? Phase.IDLE : Phase.FAILED;
             return false;
         } finally {
+            Process p = process;
+            if (p != null && p.isAlive()) {
+                p.destroyForcibly();
+                try { p.waitFor(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
             process = null;
+            if (socketPath != null) socketPath.delete();
+            if (local != null) {
+                new File(FirmwareDownload.dir(context), device.deviceTree() + ".local").delete();
+                if (status.phase != Phase.DONE) deleteTree(staging);
+            }
         }
+    }
+
+    // SCM_RIGHTS transfers the already-authorized descriptor without reopening its path.
+    private void sendFirmwareFd(File path, ParcelFileDescriptor fd) throws IOException, InterruptedException {
+        long deadline = System.nanoTime() + 15_000_000_000L;
+        IOException last = null;
+        while (!stopped && process.isAlive() && System.nanoTime() < deadline) {
+            try (LocalSocket socket = new LocalSocket()) {
+                try {
+                    socket.connect(new LocalSocketAddress(path.getAbsolutePath(), LocalSocketAddress.Namespace.FILESYSTEM));
+                } catch (IOException e) {
+                    last = e;
+                    Thread.sleep(50);
+                    continue;
+                }
+                if (socket.getPeerCredentials().getUid() != android.os.Process.myUid())
+                    throw new IOException("Unexpected firmware socket peer");
+                socket.setFileDescriptorsForSend(new FileDescriptor[]{fd.getFileDescriptor()});
+                socket.getOutputStream().write(1);
+                socket.getOutputStream().flush();
+                return;
+            }
+        }
+        throw new IOException("Firmware descriptor handoff failed", last);
     }
 
     private static int indexOf(String step) {

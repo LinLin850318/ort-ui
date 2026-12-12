@@ -1,6 +1,6 @@
-package dev.idroid.panel;
+// SPDX-License-Identifier: GPL-3.0-or-later
 
-import com.ortui.R;
+package dev.idroid.panel;
 
 import android.content.Context;
 import android.os.FileObserver;
@@ -24,6 +24,13 @@ final class HomeReady {
     /** A new system is about to boot: what the last one said goes. */
     static void forget(Context c) {
         new File(dir(c), NAME).delete();
+    }
+
+    /** Has the Home Screen of the system that runs been up for `ms`? */
+    static boolean isSince(Context c, long ms) {
+        long at = new File(dir(c), NAME).lastModified();  // 0: there is none
+        long age = System.currentTimeMillis() - at;
+        return at != 0 && (age >= ms || age < 0);  // (negative: the clock was set back)
     }
 
     private final File dir;
