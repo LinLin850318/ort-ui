@@ -50,7 +50,9 @@ object ImageContents {
 
     /** 镜像是什么文件系统：给导入结果加一句实话，别只写"镜像"。 */
     fun fileSystem(image: File): String = when {
-        ErofsReader.isErofs(image) -> "erofs"
+        ErofsReader.isErofs(image) -> runCatching {
+            ErofsReader(image).use { if (it.compressed) "erofs（压缩）" else "erofs" }
+        }.getOrDefault("erofs")
         else -> ImageProbe.of(image).fs
     }
 

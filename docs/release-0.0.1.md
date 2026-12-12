@@ -84,6 +84,18 @@ zero extent、分卷 super（`targetSource != 0`）一律拒绝并说明原因�
 启动时自动切换成 `disk=overlay, diskFormat=qcow2`。效果：原镜像不被写坏、raw 盘也能 savevm、
 删掉 overlay 即恢复出厂。`qemu-img` 缺失时返回 null，按 raw 跑，快照失败由 QEMU 自己报错。
 
+## 追加：LZ4 块解压与压缩簇识别
+
+- `data/Lz4Block.kt`：raw LZ4 块解压，纯 Kotlin，不引 .so。覆盖字面量、长度扩展、匹配、
+  重叠匹配（RLE）与越界/截断拒绝。
+- `ErofsReader` 新增压缩元数据解析：`z_erofs_map_header`（主/副算法、物理簇位数），
+  压缩 inode 报错时会说明「lz4，64 KB 簇，N 个压缩块」，而不是一句"读不了"。
+- 产物识别：`fileSystem()` 对带压缩特性位的 erofs 返回 `erofs（压缩）`，导入备注能看出这点。
+- 单测 `Lz4BlockTest` 6 条：四条解压向量 + 两条拒绝，加压缩头解析（lz4 / lzma / 非法簇位）。
+- **仍然没接的**：压缩簇的 lcluster 索引（MAP_HEAD / MAP_PLAIN / MAP_NONHEAD 布局）。
+  所以压缩镜像现在能识别、能报算法与簇大小，但还读不出 `build.prop`。解压器已就绪，缺的是
+  索引到物理块的映射——这一层没有真实压缩样包无法验证，不做"看起来对"的实现。
+
 ## 未做与原因（明确写在这里）
 
 - **接入 AndVM 自己的 ROM 市场接口**：那是混淆 dex 里的私有接口，依赖其签名与密钥，随时失效，

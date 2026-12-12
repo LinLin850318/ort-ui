@@ -35,6 +35,14 @@ class ErofsReader(file: File) : Closeable {
         val isSymlink: Boolean get() = mode and 0xF000 == 0xA000
     }
 
+    /** 压缩 inode 的 map header：算法、物理簇大小、压缩块数量。 */
+    data class Compression(
+        val algorithm: String,
+        val clusterBytes: Int,
+        val compressedBlocks: Long,
+        val secondaryAlgorithm: String?
+    )
+
     data class Entry(val name: String, val inode: Inode, val fileType: Int) {
         val isDirectory: Boolean get() = fileType == 2
     }
@@ -137,8 +145,15 @@ class ErofsReader(file: File) : Closeable {
         val start = when (ino.layout) {
             LAYOUT_PLAIN -> ino.rawBlock * blockSize
             LAYOUT_INLINE -> inlineOffset(ino)
-            LAYOUT_COMPRESSED_FULL, LAYOUT_COMPRESSED_COMPACT ->
-                throw ErofsException("这条路径是压缩簇，读不了：需要 lz4/lzma 解压")
+            LAYOUT_COMPRESSED_FULL, LAYOUT_COMPRESSED_COMPACT -> {
+                val info = runCatching { compressionOf(ino) }.getOrNull()
+                val detail = if (info != null) {
+                    "${info.algorithm}，${info.clusterBytes / 1024} KB 簇，${info.compressedBlocks} 个压缩块"
+                } else {
+                    "算法未知"
+                }
+                throw ErofsException("这条路径是压缩簇（$detail）：簇索引还没接上")
+            }
             LAYOUT_CHUNK -> throw ErofsException("这条路径是分块文件，读不了：需要 chunk 索引")
             else -> throw ErofsException("未知数据布局 ${ino.layout}")
         }
@@ -148,6 +163,17 @@ class ErofsReader(file: File) : Closeable {
         raf.seek(start)
         raf.readFully(out)
         return out
+    }
+
+    /** 压缩 inode 的 map header 在 inode 与 xattr 之后，共 8 字节。 */
+    fun compressionOf(ino: Inode): Compression? {
+        if (ino.layout != LAYOUT_COMPRESSED_FULL && ino.layout != LAYOUT_COMPRESSED_COMPACT) return null
+        val at = inlineOffset(ino)
+        if (at + 8 > raf.length()) return null
+        val head = ByteArray(8)
+        raf.seek(at)
+        raf.readFully(head)
+        return parseCompression(head, ino.rawBlock)
     }
 
     private fun inlineOffset(ino: Inode): Long {
@@ -204,6 +230,34 @@ class ErofsReader(file: File) : Closeable {
         private const val INCOMPAT_COMPR_CFGS = 0x2
         private const val INCOMPAT_CHUNKED_FILE = 0x8
         private const val INCOMPAT_FRAGMENTS = 0x40
+
+        /**
+         * map header（z_erofs_map_header）：
+         * 0..3 保留，4..5 h_advise，6 h_algorithmtype（低 4 位主算法，高 4 位副算法），
+         * 7 h_clusterbits（低 4 位，物理簇位数减 12）。
+         */
+        fun parseCompression(header: ByteArray, compressedBlocks: Long = 0): Compression? {
+            if (header.size < 8) return null
+            val advise = u16(header, 4)
+            val types = header[6].toInt() and 0xFF
+            val primary = types and 0x0F
+            val secondary = (types ushr 4) and 0x0F
+            val bits = (header[7].toInt() and 0x0F) + 12
+            if (bits !in 12..20) return null
+            return Compression(
+                algorithm = algorithmName(primary),
+                clusterBytes = 1 shl bits,
+                compressedBlocks = compressedBlocks,
+                secondaryAlgorithm = if (secondary == 0x0F) null else algorithmName(secondary)
+            )
+        }
+
+        /** 0 = LZ4，1 = LZMA；其余是 EROFS 保留给未来编码器的编号。 */
+        private fun algorithmName(code: Int): String = when (code) {
+            0 -> "lz4"
+            1 -> "lzma"
+            else -> "算法$code"
+        }
 
         fun isErofs(file: File): Boolean {
             if (!file.isFile || file.length() < 2048) return false
