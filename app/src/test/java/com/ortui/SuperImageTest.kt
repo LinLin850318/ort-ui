@@ -57,6 +57,66 @@ class SuperImageTest {
     }
 
     @Test
+    fun `write back replaces a partition in place and zeroes the tail`() {
+        val dir = tempDir()
+        try {
+            val old = ByteArray(8 * 512) { 0x5A.toByte() }
+            val superFile = File(dir, "super.img")
+            buildSuper(
+                superFile, dataSector = 128, data = old,
+                partitions = listOf(
+                    TestPartition("system", listOf(TestExtent(8, 0, 128, 0)))
+                )
+            )
+            val replacement = File(dir, "new-system.img")
+            val payload = ByteArray(5 * 512) { 0x11.toByte() }
+            replacement.writeBytes(payload)
+
+            SuperImage.open(superFile, writable = true).use { image ->
+                val partition = image.metadata.partitions[0]
+                assertEquals(5 * 512L, image.writeBack(partition, replacement))
+            }
+
+            SuperImage.open(superFile).use { image ->
+                val out = File(dir, "readback.img")
+                image.export(image.metadata.partitions[0], out)
+                val bytes = out.readBytes()
+                assertEquals(8 * 512, bytes.size)
+                assertArrayEquals(payload, bytes.copyOfRange(0, 5 * 512))
+                assertTrue(
+                    "写回后剩余空间必须清零",
+                    bytes.copyOfRange(5 * 512, 8 * 512).all { it == 0.toByte() }
+                )
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `write back refuses an image larger than the partition`() {
+        val dir = tempDir()
+        try {
+            val superFile = File(dir, "super.img")
+            buildSuper(
+                superFile, dataSector = 128, data = ByteArray(4 * 512),
+                partitions = listOf(TestPartition("system", listOf(TestExtent(4, 0, 128, 0))))
+            )
+            val tooBig = File(dir, "big.img")
+            tooBig.writeBytes(ByteArray(6 * 512))
+            SuperImage.open(superFile, writable = true).use { image ->
+                val partition = image.metadata.partitions[0]
+                val error = assertThrows(SuperImage.SuperImageException::class.java) {
+                    image.writeBack(partition, tooBig)
+                }
+                assertTrue(error.message.orEmpty().contains("超过分区"))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `metadata slot is auto selected when slot zero is empty`() {
         val dir = tempDir()
         try {

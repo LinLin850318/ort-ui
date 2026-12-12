@@ -68,6 +68,22 @@ chunk 文件**不假装能读**：直接抛 `ErofsException` 说明原因。
   raw 盘会回 `Error: ...`，界面不会显示"已保存"。
 - 单测：`QemuConfigTest` 新增两条，验证 hostfwd 只在给端口时出现、QMP 取代 dumb monitor。12 条全过。
 
+## 追加：super 动态分区写回
+
+`SuperImage.writeBack(partition, source)`：按 extent 顺序把新镜像写进 super，不动 metadata；
+新镜像不能大于分区已分配空间；写完后剩余空间清零（旧文件系统头留在尾巴会被误判成另一套系统）；
+zero extent、分卷 super（`targetSource != 0`）一律拒绝并说明原因。`SuperImage.open(writable = true)`
+才给可写句柄，只读路径没有变化。
+
+单测：`SuperImageTest` 新增两条——写回 5 KB 到 8 段分区后读回，内容一致且尾巴全 0；超过分区容量时
+抛 `SuperImageException` 且消息说明"超过分区"。14 条全过。
+
+## 追加：磁盘覆盖层（overlay）
+
+`qemu/DiskOverlay.kt`：用 QEMU 自带的 `qemu-img` 给 raw 盘建一层 qcow2 覆盖层（`-b base -F raw`），
+启动时自动切换成 `disk=overlay, diskFormat=qcow2`。效果：原镜像不被写坏、raw 盘也能 savevm、
+删掉 overlay 即恢复出厂。`qemu-img` 缺失时返回 null，按 raw 跑，快照失败由 QEMU 自己报错。
+
 ## 未做与原因（明确写在这里）
 
 - **接入 AndVM 自己的 ROM 市场接口**：那是混淆 dex 里的私有接口，依赖其签名与密钥，随时失效，

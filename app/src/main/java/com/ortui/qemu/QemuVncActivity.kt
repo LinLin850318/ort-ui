@@ -173,12 +173,20 @@ class QemuVncActivity : ComponentActivity() {
                     delete()
                     parentFile?.mkdirs()
                 }
-                val config = QemuConfig.fromImage(this@QemuVncActivity, image)
+                var config = QemuConfig.fromImage(this@QemuVncActivity, image)
                     .copy(
                         dataDir = QemuLocator.dataDir(this@QemuVncActivity),
                         adbPort = ADB_HOST_PORT,
                         qmpSocket = socket
                     )
+                // raw 盘加一层 qcow2 覆盖层：原镜像不动，同时让 savevm 有地方落。
+                val baseDisk = config.disk
+                if (baseDisk != null && config.diskFormat == "raw") {
+                    val overlay = DiskOverlay.overlayFor(this@QemuVncActivity, baseDisk, "raw")
+                    if (overlay != null) {
+                        config = config.copy(disk = overlay, diskFormat = "qcow2")
+                    }
+                }
                 qmpPath = socket.absolutePath
                 serialLog = config.serialLog
                 withContext(Dispatchers.Main) {

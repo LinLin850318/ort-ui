@@ -155,6 +155,65 @@ class SuperImage private constructor(
         return written
     }
 
+    /**
+     * 把一张新镜像原位写回 super 里的逻辑分区（不动 metadata）。
+     *
+     * 约束写死在代码里：新镜像不能大于分区已分配的 extent 总量；写完后剩余部分清零，
+     * 避免旧数据尾巴被当成文件系统内容。分卷 super 或 zero extent 一律拒绝，不做猜测。
+     */
+    fun writeBack(partition: Partition, source: File, onProgress: ((Long, Long) -> Unit)? = null): Long {
+        if (partition.extents.isEmpty()) throw SuperImageException("分区 ${partition.name} 没有 extent，无法写回")
+        if (!source.isFile) throw SuperImageException("找不到要写回的镜像：${source.name}")
+        val capacity = partition.sizeBytes
+        val length = source.length()
+        if (length > capacity) {
+            throw SuperImageException(
+                "新镜像 ${length} 字节，超过分区 ${partition.name} 的 ${capacity} 字节；" +
+                    "super 的 metadata 不能原地扩大分区，请用同尺寸或更小的镜像"
+            )
+        }
+        partition.extents.forEachIndexed { index, extent ->
+            if (extent.targetType == LP_TARGET_TYPE_ZERO) {
+                throw SuperImageException("分区 ${partition.name} 的 extent $index 是 zero extent，不能写入")
+            }
+            if (extent.targetType != LP_TARGET_TYPE_LINEAR) {
+                throw SuperImageException("分区 ${partition.name} 的 extent $index 类型不支持写回")
+            }
+            if (extent.targetSource != 0) {
+                throw SuperImageException(
+                    "分区 ${partition.name} 的 extent $index 在块设备 ${extent.targetSource}；分卷 super 不能原地写回"
+                )
+            }
+        }
+        // 一遍走完：先放新镜像的字节，剩下的按分区剩余空间清零，避免旧文件系统头被当成另一套系统。
+        var remaining = length
+        var done = 0L
+        val buffer = ByteArray(1024 * 1024)
+        RandomAccessFile(source, "r").use { input ->
+            partition.extents.forEach { extent ->
+                raf.seek(extent.targetData * LP_SECTOR_SIZE)
+                var left = extent.sizeBytes
+                while (left > 0) {
+                    val n = minOf(left, buffer.size.toLong()).toInt()
+                    if (remaining > 0) {
+                        val take = minOf(n.toLong(), remaining).toInt()
+                        input.readFully(buffer, 0, take)
+                        if (take < n) buffer.fill(0, take, n)
+                        remaining -= take
+                    } else {
+                        buffer.fill(0, 0, n)
+                    }
+                    raf.write(buffer, 0, n)
+                    left -= n
+                    done += n
+                    onProgress?.invoke(done, capacity)
+                }
+            }
+        }
+        raf.fd.sync()
+        return length
+    }
+
     /** 导出 metadata 里所有非空分区到 [outputDir]，返回每个文件的格式识别结果。 */
     fun exportAll(outputDir: File, onProgress: ((Partition) -> Unit)? = null): List<Exported> {
         outputDir.mkdirs()
@@ -204,8 +263,9 @@ class SuperImage private constructor(
         /**
          * 打开 super 镜像。[slot] 为 null 时自动选择第一个 metadata 有效的槽位
          * （通常是 0，损坏时回退到 1 或更多），显式指定时只读该槽位。
+         * [writable] 为 true 才允许 [writeBack] 写入。
          */
-        fun open(file: File, slot: Int? = null): SuperImage {
+        fun open(file: File, slot: Int? = null, writable: Boolean = false): SuperImage {
             if (!file.isFile) throw SuperImageException("super 镜像不存在：${file.absolutePath}")
             var temporaryRaw: File? = null
             var raf: RandomAccessFile? = null
@@ -227,7 +287,8 @@ class SuperImage private constructor(
                 } else {
                     file
                 }
-                raf = RandomAccessFile(source, "r")
+                // 写回分区需要可写的句柄；sparse super 会先展开成临时 raw，同样要能写。
+                raf = RandomAccessFile(source, if (writable) "rw" else "r")
                 val geometry = readGeometry(raf, file)
                 val (chosenSlot, metadata) = if (slot != null) {
                     if (slot !in 0 until geometry.metadataSlotCount) {

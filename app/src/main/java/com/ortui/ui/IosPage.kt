@@ -500,8 +500,10 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                 MetaRow("ADB", "hostfwd 127.0.0.1:5555 → guest 5555", Jade)
                 // Darwin 侧蓝牙走 HCI、NFC 走 NCI，两者都不是 socket；QEMU 也没有对应的虚拟控制器，
                 // 所以这里不是"没做"，是这个引擎里没有对象可接。写清楚，别让人白等。
-                MetaRow("蓝牙 / NFC", "未提供：引擎无虚拟 HCI / NCI 控制器", Color(0xFFFFB86B))
-                MetaRow("无线热点", "用宿主共享网络替代；guest 不能开热点", TextMuted)
+                // 这两项不是"没做"：Darwin 的蓝牙走 HCI、NFC 走 NCI，都不是 socket；
+                // 引擎里没有可挂接的虚拟控制器，宿主 Android 也不给裸句柄。宿主的对应开关在「设备」页。
+                MetaRow("蓝牙 / NFC", "宿主侧操作；guest 内无虚拟控制器", TextMuted)
+                MetaRow("无线热点", "共享宿主网络：guest 走宿主的 Wi‑Fi / 移动数据", Jade)
             }
         }
 
