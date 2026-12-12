@@ -112,3 +112,8 @@ zero extent、分卷 super（`targetSource != 0`）一律拒绝并说明原因�
 ## 下一步
 
 EROFS 读取（已完成）→ ADB 端口转发（已完成）→ 快照（QMP，已完成，qcow2 盘可存）→ super 动态分区写回（未做）。
+## vc17 追加
+
+- 镜像详情页新增「分区写回」：识别 super 后列出实际分区（名字 + 已分配大小），选一个新镜像写回指定分区，写入后剩余空间清零；写回只改文件数据，不动 super 的 metadata，超容量直接在界面报错。
+- 控制条新增「回滚」：从 QEMU `info snapshots` 读出快照列表，点哪个就 `loadvm` 回滚到哪个，回滚后自动同步暂停状态。
+- 新增 `QmpSnapshots.parse`（HMP 表格解析）与单测 3 条；清理 `BootActivity` 里重复的导入。

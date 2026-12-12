@@ -3,8 +3,8 @@ package com.ortui.ui
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -37,6 +38,7 @@ import com.ortui.OrtApp
 import com.ortui.data.AndroidBootPlanner
 import com.ortui.data.BootImageException
 import com.ortui.data.GsiRepair
+import com.ortui.data.SuperImage
 import com.ortui.data.RootBootExtractor
 import com.ortui.model.PackageType
 import com.ortui.model.SystemImage
@@ -214,6 +216,93 @@ class BootActivity : ComponentActivity() {
                         onBack()
                     }
                 )
+                val superFile = files.firstOrNull { SuperImage.isSuper(it) }
+                if (superFile != null) {
+                    Spacer(Modifier.height(16.dp))
+                    SectionLabel("分区写回", "SUPER")
+                    val partitions = remember(image.id, scanKey) {
+                        runCatching {
+                            SuperImage.open(superFile).use { sup ->
+                                sup.metadata.partitions.map { it.name to it.sizeBytes }
+                            }
+                        }.getOrDefault(emptyList())
+                    }
+                    GlassPanel(Modifier.fillMaxWidth()) {
+                        Column {
+                            BasicText(
+                                superFile.name,
+                                style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            )
+                            BasicText(
+                                if (partitions.isEmpty()) "metadata 读不出来" else "${partitions.size} 个分区 · 改动只写进这张 super",
+                                style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            )
+                            if (partitions.isEmpty()) return@GlassPanel
+                            Spacer(Modifier.height(8.dp))
+                            var pending by remember { mutableStateOf<String?>(null) }
+                            val writer = rememberLauncherForActivityResult(
+                                ActivityResultContracts.OpenDocument()
+                            ) { uri ->
+                                val name = pending ?: return@rememberLauncherForActivityResult
+                                if (uri == null) return@rememberLauncherForActivityResult
+                                pending = null
+                                notice = "正在把新镜像写回 $name…"
+                                Thread {
+                                    val temp = File(cacheDir, "writeback-${System.currentTimeMillis()}.img")
+                                    val message = try {
+                                        contentResolver.openInputStream(uri)?.use { input ->
+                                            temp.outputStream().use { input.copyTo(it) }
+                                        } ?: error("读不到所选文件")
+                                        SuperImage.open(superFile, writable = true).use { sup ->
+                                            val partition = sup.metadata.partitions.firstOrNull { it.name == name }
+                                                ?: error("super 里没有分区 $name")
+                                            val written = sup.writeBack(partition, temp)
+                                            "已写回 $name：${human(written)}，剩余空间已清零"
+                                        }
+                                    } catch (e: Exception) {
+                                        "写回失败：${e.message ?: e.javaClass.simpleName}"
+                                    } finally {
+                                        temp.delete()
+                                    }
+                                    runOnUiThread {
+                                        Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+                                        notice = message
+                                        scanKey++
+                                    }
+                                }.start()
+                            }
+                            partitions.forEachIndexed { index, (name, size) ->
+                                if (index > 0) Spacer(Modifier.height(6.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        BasicText(
+                                            name,
+                                            style = TextStyle(color = TextMain, fontSize = 12.sp)
+                                        )
+                                        BasicText(
+                                            human(size),
+                                            style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                        )
+                                    }
+                                    ActionButton(
+                                        "写回",
+                                        Modifier,
+                                        false,
+                                        onClick = {
+                                            pending = name
+                                            writer.launch(arrayOf("*/*"))
+                                        }
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            BasicText(
+                                "写回只覆盖文件数据，不动 super 的 metadata：新镜像必须不大于分区已分配空间，剩下部分写零。",
+                                style = TextStyle(color = TextMuted.copy(alpha = 0.72f), fontSize = 9.sp, lineHeight = 14.sp)
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 BasicText(
                     "纯 Google GSI 只有 system.img：自动补文件会写入 fstab / 分区表 / cmdline / 最小 ramdisk，并从库内或 Root 提取可用的 boot.img；手动补文件可选你自己的 boot、vendor。缺少内核时启动会直接报错，不会黑屏。",

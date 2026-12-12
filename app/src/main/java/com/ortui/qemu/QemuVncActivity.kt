@@ -73,6 +73,7 @@ class QemuVncActivity : ComponentActivity() {
     private val paused = mutableStateOf(false)
     private val qmpReady = mutableStateOf(false)
     private val controlNote = mutableStateOf("")
+    private val snapshots = mutableStateOf(emptyList<String>())
     private val handler = Handler(Looper.getMainLooper())
 
     private val webJs by lazy {
@@ -143,6 +144,9 @@ class QemuVncActivity : ComponentActivity() {
                     hasQmp = qmpReady.value,
                     onPause = { togglePause() },
                     onSnapshot = { snapshot() },
+                    onSnapshots = { listSnapshots() },
+                    onRestore = { loadSnapshot(it) },
+                    snapshots = snapshots.value,
                     onAdb = { controlNote.value = ADB_HINT },
                     modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
                 )
@@ -303,6 +307,39 @@ class QemuVncActivity : ComponentActivity() {
         }
     }
 
+    private fun listSnapshots() {
+        val client = qmp ?: run {
+            controlNote.value = "没有控制通道（QMP 未连上）"
+            return
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val names = QmpSnapshots.parse(client.listsnapshots())
+            withContext(Dispatchers.Main) {
+                snapshots.value = names
+                controlNote.value = when {
+                    names.isEmpty() -> "这块盘上没有快照（raw 盘需要覆盖层才能存）"
+                    else -> "选中一个快照即可回滚"
+                }
+            }
+        }
+    }
+
+    private fun loadSnapshot(name: String) {
+        val client = qmp ?: return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = client.loadSnapshot(name)
+            val state = client.status()
+            withContext(Dispatchers.Main) {
+                snapshots.value = emptyList()
+                paused.value = state == "paused"
+                controlNote.value = result.fold(
+                    onSuccess = { "已回滚到 $name（QEMU）" },
+                    onFailure = { it.message ?: "回滚失败" }
+                )
+            }
+        }
+    }
+
     private fun guestHint(): String {
         val log = serialLog ?: return "QEMU 已启动，客户机尚未输出画面"
         val tail = runCatching { log.readLines().takeLast(3).joinToString(" · ") }.getOrDefault("")
@@ -393,6 +430,9 @@ private fun ControlStrip(
     hasQmp: Boolean,
     onPause: () -> Unit,
     onSnapshot: () -> Unit,
+    onSnapshots: () -> Unit,
+    onRestore: (String) -> Unit,
+    snapshots: List<String>,
     onAdb: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -405,7 +445,13 @@ private fun ControlStrip(
             androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
             ControlChip("快照", hasQmp, onSnapshot)
             androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+            ControlChip("回滚", hasQmp, onSnapshots)
+            androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
             ControlChip("ADB", true, onAdb)
+        }
+        snapshots.forEach { name ->
+            androidx.compose.foundation.layout.Spacer(Modifier.size(4.dp))
+            ControlChip("↺ $name", true) { onRestore(name) }
         }
         if (note.isNotBlank()) {
             BasicText(
