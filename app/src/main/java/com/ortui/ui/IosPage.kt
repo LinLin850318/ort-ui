@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.Color
 import com.ortui.data.AppleFirmware
 import com.ortui.data.DeviceTreeStore
+import com.ortui.data.DeviceNetwork
 import com.ortui.data.GuestNetwork
 import com.ortui.data.GuestProxy
 import com.ortui.data.IosNetwork
@@ -495,6 +496,9 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                 MetaRow("图形", "CPU / Vulkan GPU")
                 MetaRow("音频", "AudioLink")
                 MetaRow("输入", "触摸 / 按键")
+                // 蓝牙与 NFC 走的是各自的 Darwin 驱动与 HCI/NCI 端点，不是 socket，转不过去。
+                MetaRow("蓝牙 / NFC", "不可透传（guest 无对应驱动）", Color(0xFFFFB86B))
+                MetaRow("无线热点", "跟随宿主连接，guest 不能自己开热点", TextMuted)
             }
         }
 
@@ -562,6 +566,54 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
             Column {
                 MetaRow("宿主网络", hostNet.summary, if (hostNet.connected) TextMain else Color(0xFFFFB86B))
                 if (!hostNet.gateway.isNullOrBlank()) MetaRow("网关", hostNet.gateway, TextMuted)
+                // 真实网卡：宿主每一个可用接口都能让 guest 走，选中即绑定本进程。
+                val links = remember(firmwareRefresh) {
+                    runCatching { DeviceNetwork.links(context) }.getOrDefault(emptyList())
+                }
+                val boundLink = remember(firmwareRefresh) {
+                    runCatching { DeviceNetwork.bound(context) }.getOrNull()
+                }
+                links.take(3).forEach { link ->
+                    val active = boundLink?.iface == link.iface && link.iface.isNotEmpty()
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) Jade.copy(alpha = 0.10f) else Color.Transparent)
+                            .clickable {
+                                notice = DeviceNetwork.bind(context, link)
+                                firmwareRefresh++
+                            }
+                            .padding(vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BasicText(
+                            link.summary,
+                            style = TextStyle(
+                                color = if (active) Jade else TextMain,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        BasicText(
+                            if (active) "正在用" else "切到这条",
+                            style = TextStyle(color = if (active) Jade else TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                        )
+                    }
+                }
+                if (boundLink != null) {
+                    Spacer(Modifier.height(4.dp))
+                    ActionButton(
+                        text = "回到系统默认网络",
+                        modifier = Modifier.fillMaxWidth(),
+                        primary = false,
+                        onClick = {
+                            notice = DeviceNetwork.unbind(context)
+                            firmwareRefresh++
+                        }
+                    )
+                }
                 val resolver = remember(firmwareRefresh) { GuestNetwork.current(IosBridge.home(context)) }
                 MetaRow(
                     "iOS 解析",

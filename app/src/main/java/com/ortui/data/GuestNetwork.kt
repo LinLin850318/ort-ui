@@ -39,7 +39,9 @@ object GuestNetwork {
     fun host(context: Context): HostNet {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return HostNet("未知", false, emptyList(), null)
-        val network = cm.activeNetwork ?: return HostNet("无网络", false, emptyList(), null)
+        // 绑定过的网络优先：iOS 走 Wi-Fi 时 DNS 也必须是 Wi-Fi 的，否则解析与出口对不上。
+        val network = cm.boundNetworkForProcess ?: cm.activeNetwork
+            ?: return HostNet("无网络", false, emptyList(), null)
         val caps = cm.getNetworkCapabilities(network)
         val props: LinkProperties? = cm.getLinkProperties(network)
         val kind = when {
