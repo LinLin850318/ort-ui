@@ -59,6 +59,17 @@ final class Kernel {
         } catch (Throwable t) {
             Log.w(TAG, "cannot write the guest resolver", t);
         }
+        // configd only accepts a network service it can find in SystemConfiguration, and the
+        // guest has no interface of its own — so the service is the loopback proxy. Written
+        // before launchd reads the preferences, which is why it lives here and not in the UI.
+        try {
+            int proxyPort = com.ortui.data.GuestProxy.INSTANCE.start();
+            if (proxyPort > 0) {
+                com.ortui.data.IosNetwork.INSTANCE.applyProxy(c, new File(home, "root"), proxyPort);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "cannot give the guest a network service", t);
+        }
         java.util.List<String> gpuArgs = Gpu.start(c, home);  // hardware rendering, where the GPU's host starts
         cmd.addAll(gpuArgs);
         if (gpuArgs.isEmpty()) {
@@ -171,6 +182,7 @@ final class Kernel {
      * /proc); the GPU's host and its helpers go with them.
      */
     private static void killAll() {
+        com.ortui.data.GuestProxy.INSTANCE.stop();  // the port dies with the boot it served
         File[] entries = new File("/proc").listFiles();
         if (entries == null) return;
         int self = android.os.Process.myPid();

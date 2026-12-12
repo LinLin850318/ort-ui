@@ -5,6 +5,7 @@ import android.content.Context
 import com.ortui.data.AndroidBootPlanner
 import com.ortui.data.BootImageException
 import com.ortui.data.ImageFormat
+import com.ortui.data.OhosVirt
 import com.ortui.data.UnpackFormats
 import com.ortui.model.PackageType
 import com.ortui.model.SystemImage
@@ -311,6 +312,40 @@ data class QemuConfig(
                     "没有可启动的完整磁盘、ISO、或可配对的 boot.img+system/vendor 分区。" +
                         "Android 分区启动需要 boot.img（kernel+ramdisk）与至少一个 system/vendor 分区；" +
                         "GSI 还需要匹配的内核。super.img 请先导出分区。"
+                )
+            }
+
+            // OpenHarmony 标准系统：没有 boot.img，靠 kernel + rootfs 与 system/vendor 分区，
+            // 设备模型必须与它 vendor 里的 HDF 描述一致（virtio-mmio + GICv3 + PL011）。
+            val ohos = if (iso == null && bootPlan == null) OhosVirt.plan(files) else null
+            if (ohos != null && ohos.ready) {
+                val memoryMb = deviceMemoryMb(context).let { (it / 2).coerceIn(2048L, 4096L).toInt() }
+                val cpus = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+                return QemuConfig(
+                    name = image.name,
+                    systemBinary = "qemu-system-aarch64",
+                    machine = "virt,gic-version=3",
+                    cpu = "max",
+                    memoryMb = memoryMb,
+                    cpus = cpus,
+                    vncPort = freePort(),
+                    disk = null,
+                    diskFormat = "raw",
+                    iso = null,
+                    dataDir = QemuLocator.dataDir(context),
+                    serialLog = File(work, "serial.log"),
+                    bootFromCd = false,
+                    kernel = ohos.kernel,
+                    initrd = ohos.ramdisk,
+                    kernelAppend = ohos.append,
+                    partitionDrives = ohos.partitions,
+                    // virtio-net 用 user 模式：OHOS 的 HDF 里有 virtio-net 节点，缺了它
+                    // 内核侧网卡根本不出现。
+                    extraArgs = listOf(
+                        "-netdev", "user,id=net0",
+                        "-device", "virtio-net-pci,netdev=net0"
+                    ),
+                    experimentalNote = "OpenHarmony 标准系统 · virt 板级参数；HDF 来自你镜像里的 vendor 分区"
                 )
             }
 

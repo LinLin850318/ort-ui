@@ -73,14 +73,18 @@ object PlatformDoctor {
                 "厂商包能解包不代表能启动：私有 HAL、vbmeta、GKI 版本任一不匹配都会在启动前报错。"
             )
             "openharmony" -> Check(
-                id, "OpenHarmony 标准镜像", "标准系统 .img（开发板）",
+                id, "OpenHarmony 标准镜像", "标准系统 .img（QEMU virt 板级）",
                 listOf(
-                    Requirement("系统镜像", image == null || has("system.img", "ohos", "harmony"), "OpenHarmony system.img"),
-                    Requirement("内核", image == null || has("kernel", "boot", "zimage"), "OHOS 内核（Linux 6.x + HDF）"),
-                    Requirement("设备树", image == null || has("dtb", "dtbo"), "板级 dtb"),
+                    Requirement("系统镜像", image == null || has("system.img"), "system.img"),
+                    Requirement("内核", image == null || has("image", "kernel", "zimage"), "OHOS 内核（arm64 Image）"),
+                    Requirement("ramdisk", image == null || has("ramdisk", "rootfs"), "rootfs.img（含 /init）"),
+                    // HDF 的 .hcb 是 hc-gen 编译产物，只能来自 OHOS 自己的 vendor 分区；
+                    // 这一项不满足就是不能启动，不能靠补文件糊过去。
+                    Requirement("vendor（HDF）", image == null || has("vendor"), "vendor.img，含 hdfconfig/*.hcb"),
                     Requirement("虚拟化引擎", qemu && emu, if (qemu && emu) "QEMU 已打包" else "本 APK 未打包 QEMU")
                 ),
-                "OpenHarmony 标准镜像按开发板打包，缺少对应 dtb 与 HDF 配置时无法在通用 virt 机器上启动。"
+                "virt 板级参数（GICv3、PL011、virtio-mmio@0x0a000000、virtio-blk/net）已对齐 OHOS 的 qemu 目标；" +
+                    "HDF 的设备描述必须来自你镜像里的 vendor 分区——本应用不生成 .hcb。"
             )
             "linux-iso" -> Check(
                 id, "Linux ISO / vmlinuz + initrd", "QEMU + virtio",

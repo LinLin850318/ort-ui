@@ -44,6 +44,8 @@ import androidx.compose.ui.graphics.Color
 import com.ortui.data.AppleFirmware
 import com.ortui.data.DeviceTreeStore
 import com.ortui.data.GuestNetwork
+import com.ortui.data.GuestProxy
+import com.ortui.data.IosNetwork
 import com.ortui.data.IpadFirmware
 import com.ortui.data.StorageGuard
 import dev.idroid.panel.IosBridge
@@ -597,11 +599,48 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                         }
                     )
                 }
+                Spacer(Modifier.height(10.dp))
+                val nic = remember(firmwareRefresh) { IosNetwork.status(context, IosBridge.home(context)) }
+                MetaRow(
+                    "设备网卡",
+                    if (GuestProxy.running()) "$nic · 代理 :${GuestProxy.port}" else nic,
+                    if (GuestProxy.running()) Jade else Color(0xFFFFB86B)
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionButton(
+                        text = "接入共享网卡",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            Thread {
+                                val port = GuestProxy.start()
+                                val message = IosNetwork.applyProxy(context, IosBridge.home(context), port)
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    notice = if (port <= 0) "代理端口没能打开" else message
+                                    firmwareRefresh++
+                                }
+                            }.start()
+                        }
+                    )
+                    ActionButton(
+                        text = "撤销网卡",
+                        modifier = Modifier.weight(1f),
+                        primary = false,
+                        onClick = {
+                            val message = IosNetwork.revert(IosBridge.home(context))
+                            GuestProxy.stop()
+                            notice = message
+                            firmwareRefresh++
+                        }
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 BasicText(
                     "iDroid 内核没有 --net 参数：iOS 与宿主共用同一个网络命名空间，能连通、只是解析不到域名。" +
                         "这里把宿主的 DNS 写进 iOS 的 resolv.conf 与 hosts，启动时也会再写一次；" +
-                        "运营商私有 DNS 在 guest 里不可达时改用公共 DNS。Wi-Fi 开关显示关闭是 configd 的视图，不代表没有网络。",
+                        "运营商私有 DNS 在 guest 里不可达时改用公共 DNS。" +
+                        "「接入共享网卡」会在 SystemConfiguration 里注册一个以太网服务，代理指向本机回环，" +
+                        "iOS 因此有可用的网络服务；Wi-Fi 开关仍是 configd 的视图——没有真实接口就不可能点亮它。",
                     style = TextStyle(color = TextMuted.copy(alpha = 0.74f), fontSize = 9.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace)
                 )
             }
