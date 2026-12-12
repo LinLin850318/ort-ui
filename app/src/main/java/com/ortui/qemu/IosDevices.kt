@@ -8,7 +8,9 @@ data class IosDevice(
     val identifier: String,
     val name: String,
     val chip: String,
-    val kind: String
+    val kind: String,
+    /** Boardconfig, the name Apple's own DeviceTree.<board>.im4p carries. */
+    val board: String = ""
 )
 
 object IosDevices {
@@ -23,7 +25,8 @@ object IosDevices {
                 identifier = item.optString("identifier"),
                 name = item.optString("name"),
                 chip = item.optString("chip"),
-                kind = item.optString("kind")
+                kind = item.optString("kind"),
+                board = item.optString("board")
             )
         }
     } catch (_: Exception) {

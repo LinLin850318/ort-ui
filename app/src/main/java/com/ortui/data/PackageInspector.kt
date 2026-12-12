@@ -125,14 +125,30 @@ class PackageInspector(private val context: Context) {
             return pattern.find(candidate)?.value?.replace('_', ' ')?.trim().orEmpty()
         }
 
+        /**
+         * The OS, decided by what the package says about itself — not by what the file is called.
+         *
+         * A name is a label a user typed. Matching "ohos" or "harmony" against names meant every
+         * self-built image with those letters in its filename was declared OpenHarmony, and then
+         * refused at boot by the platform check. Only build props count now.
+         */
         fun detectOs(): String {
-            val hay = (fileNames.joinToString(" ") + " " + properties.values.joinToString(" ")).lowercase(Locale.US)
+            val hay = properties.entries.joinToString(" ") { it.key + "=" + it.value }.lowercase(Locale.US)
+            val ohosKey = properties.keys.any { it.startsWith("ro.ohos") || it.startsWith("ro.openharmony") }
             return when {
-                hay.contains("openharmony") || hay.contains("ohos") -> "OpenHarmony"
+                ohosKey || hay.contains("openharmony") -> "OpenHarmony"
                 hay.contains("hyperos") || hay.contains("miui") -> "HyperOS"
-                hay.contains("coloros") || hay.contains("oppo") || hay.contains("heytap") -> "ColorOS"
-                hay.contains("realme") -> "realme UI"
-                hay.contains("harmony") -> "OpenHarmony"
+                hay.contains("coloros") || hay.contains("heytap") -> "ColorOS"
+                hay.contains("realmeui") -> "realme UI"
+                hay.contains("originos") || hay.contains("funtouch") -> "OriginOS"
+                hay.contains("magicos") -> "MagicOS"
+                hay.contains("flyme") -> "Flyme"
+                hay.contains("oneui") || hay.contains("one ui") -> "One UI"
+                hay.contains("lineage") -> "LineageOS"
+                hay.contains("pixelos") -> "PixelOS"
+                hay.contains("crdroid") -> "crDroid"
+                hay.contains("evolutionx") -> "EvolutionX"
+                hay.contains("aosp") -> "AOSP"
                 else -> properties["ro.build.display.id"].orEmpty()
             }
         }
@@ -219,14 +235,24 @@ class PackageInspector(private val context: Context) {
 
     private fun inspectRaw(file: File, displayName: String, size: Long): InspectedPackage {
         val format = UnpackFormats.detect(file)
+        // The header, not the extension: sparse, ext4 with a volume label, super, boot.
+        val probe = ImageProbe.of(file)
         val images = listOf(EntryInfo(displayName, size))
-        val bootable = if (format.mountable || format.bootable) listOf(displayName) else emptyList()
+        val bootable = if (format.mountable || format.bootable || probe.android) listOf(displayName) else emptyList()
+        val note = buildString {
+            append("单文件镜像：")
+            append(if (probe.label.isNotEmpty()) probe.label else format.label)
+            if (probe.note.isNotEmpty()) append(" · ").append(probe.note)
+            if (format == ImageFormat.RAW && probe.fs.isEmpty()) {
+                append("；未检出文件系统头，按原始数据镜像处理")
+            }
+        }
         return InspectedPackage(
             displayName, size, PackageType.RAW_IMAGE, "",
             entries = images, images = images, bootableCandidates = bootable,
             estimatedUnpacked = size, properties = emptyMap(), fingerprints = emptyList(),
             asserts = emptyList(), flashInfo = "",
-            notes = listOf("单文件镜像：${format.label}")
+            notes = listOf(note)
         )
     }
 
@@ -349,7 +375,7 @@ class PackageInspector(private val context: Context) {
     private fun guessVendor(properties: Map<String, String>, names: List<String>, displayName: String): String {
         val hay = (properties.values.joinToString(" ") + " " + names.joinToString(" ") + " " + displayName).lowercase(Locale.US)
         return when {
-            hay.contains("openharmony") || hay.contains("ohos") -> "OpenHarmony"
+            hay.contains("openharmony") -> "OpenHarmony"
             hay.contains("xiaomi") || hay.contains("redmi") || hay.contains("hyperos") || hay.contains("miui") -> "Xiaomi"
             hay.contains("oneplus") || hay.contains("oxygenos") -> "OnePlus"
             hay.contains("realme") -> "realme"

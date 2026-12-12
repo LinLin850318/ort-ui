@@ -176,14 +176,14 @@ class RomImporter(
         val hasSystem = names.any { it == "system.img" || it.startsWith("system_") || it == "system.raw.img" }
         val hasVendor = names.any { it == "vendor.img" || it.startsWith("vendor_") }
         val hasBoot = names.any { it == "boot.img" || it == "init_boot.img" }
-        // A file whose name merely mentions Harmony was being labelled OpenHarmony and then
-        // refused at boot, because there was no OpenHarmony inside it. The label now needs
-        // evidence from the archive itself, otherwise the image is treated as plain Android.
-        val ohosPaths = (pkg.entries.map { it.name } + result.images.map { it.name }).any {
-            val n = it.lowercase(Locale.US)
-            n.contains("ohos") || n.contains("openharmony") || n.contains("harmonyos")
-        }
-        val ohos = ohosPaths || (os.contains("OpenHarmony", true) && hasSystem)
+        // OpenHarmony must prove itself with files only OpenHarmony ships. Matching "ohos"
+        // against file names labelled every self-built image whose file happened to contain
+        // those letters as OpenHarmony — and the platform check then refused to boot it.
+        val allNames = pkg.entries.map { it.name } + result.images.map { it.name }
+        val ohosMarkers = listOf("ohos.build", "libohos", "ohos.para", "ohos.boot", "system/ohos", "/ohos/")
+        val ohosFiles = allNames.any { name -> ohosMarkers.any { name.contains(it, true) } }
+        val ohosProps = pkg.properties.keys.any { it.startsWith("ro.ohos") || it.startsWith("ro.openharmony") }
+        val ohos = ohosFiles || ohosProps
         return when {
             ohos -> ImageKind.OPENHARMONY
             pkg.displayName.lowercase().endsWith(".apk") -> ImageKind.UNKNOWN
@@ -198,18 +198,21 @@ class RomImporter(
         pkg: PackageInspector.InspectedPackage,
         bootFile: File
     ): String {
-        // ISO / VHD / VHDX 等 PC 镜像一律按 x86_64 PC 处理（QEMU 在 arm64 手机上
-        // 用 TCG 模拟 x86_64），否则会被误当成 aarch64 Android 镜像。
+        // The ISO knows its own architecture (/EFI/BOOT/bootaa64.efi); trust it before names.
+        val iso = runCatching { IsoInspector.inspect(bootFile) }.getOrNull()
+        if (!iso?.arch.isNullOrEmpty()) return iso.arch
         val pcFormat = PcDiskFormat.sniff(bootFile)
-        if (pcFormat == "iso" || pcFormat == "vpc" || pcFormat == "vhdx" ||
+        val pc = pcFormat == "iso" || pcFormat == "vpc" || pcFormat == "vhdx" ||
             pcFormat == "vmdk" || pcFormat == "vdi"
-        ) return "x86_64"
         val hay = (pkg.entries.map { it.name } + pkg.displayName).joinToString(" ").lowercase(Locale.US)
+        // Windows on ARM and the arm64 Linux builds are real: they run natively on an arm64
+        // phone instead of under TCG. Everything PC that does not say arm64 is x86_64.
+        val arm64 = hay.contains("arm64") || hay.contains("aarch64") ||
+            hay.contains("windows on arm") || hay.contains("woa")
         return when {
+            arm64 -> if (pc) "arm64" else "arm64-v8a"
+            pc -> "x86_64"
             hay.contains("x86_64") || hay.contains("amd64") -> "x86_64"
-            hay.contains("windows") || hay.contains("win10") || hay.contains("win11") -> "x86_64"
-            hay.contains("ubuntu") || hay.contains("debian") || hay.contains("alpine") ||
-                hay.contains("fedora") -> "x86_64"
             hay.contains("armeabi") || hay.contains("armv7") || hay.contains("arm32") -> "arm"
             else -> "arm64-v8a"
         }

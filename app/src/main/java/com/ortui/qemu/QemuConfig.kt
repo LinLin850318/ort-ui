@@ -314,12 +314,9 @@ data class QemuConfig(
                 )
             }
 
-            // PC 光盘 / 虚拟磁盘（VHD、VHDX…）一律走 x86_64；只有 Android 风格的
-            // 磁盘镜像才按记录里的架构走 aarch64 virt。
-            val pcLike = iso != null || windows ||
-                (diskFormatHint != null && diskFormatHint in setOf("vpc", "vhdx", "vmdk", "vdi"))
-            val pcArm = !pcLike &&
-                (image.arch.contains("arm", true) || image.arch.contains("aarch64", true))
+            // ARM64 PC 介质（Windows on ARM、Ubuntu/Debian 的 arm64 ISO）在 arm64 手机上
+            // 原生运行，不再一律塞给 x86_64 去 TCG；没写 arm64 的才走 x86_64。
+            val pcArm = image.arch.contains("arm", true) || image.arch.contains("aarch64", true)
             val minMemory = if (windows) 2048L else 1024L
             val memoryMb = deviceMemoryMb(context).let { (it / 3).coerceIn(minMemory, 4096L).toInt() }
             val cpus = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)

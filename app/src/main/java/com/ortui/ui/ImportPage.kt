@@ -200,8 +200,17 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                 }
             }.start()
         }
-        SectionLabel("GSI 版本", "Android 10–17 有官方镜像")
-        GlassPanel(Modifier.fillMaxWidth()) {
+        // Folded by default, with the choice in the header: eight versions plus their GKI
+        // lines were pushing the actual import controls off the first screen.
+        var gsiOpen by rememberSaveable { mutableStateOf(false) }
+        CollapsibleLabel(
+            text = "GSI 版本",
+            count = null,
+            trailing = "Android $gsiApi",
+            expanded = gsiOpen,
+            onToggle = { gsiOpen = !gsiOpen }
+        )
+        if (gsiOpen) GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
                 GsiCatalog.versions.forEach { version ->
                     val active = version.api == gsiApi

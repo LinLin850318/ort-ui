@@ -24,7 +24,11 @@ data class IsoInfo(
     val guest: PcGuestKind,
     val bootable: Boolean,
     val windowsSetup: Boolean,
-    val markers: List<String>
+    val markers: List<String>,
+    /** Ubuntu / Debian / Fedora … read from the volume label; empty when unknown. */
+    val distro: String = "",
+    /** "arm64" or "x86_64": which QEMU binary and which edk2 firmware this ISO needs. */
+    val arch: String = ""
 ) {
     val isWindows: Boolean get() = guest == PcGuestKind.WINDOWS
 
@@ -37,6 +41,8 @@ data class IsoInfo(
             PcGuestKind.OTHER -> "PC ISO"
         })
         if (volumeLabel.isNotBlank()) append(" · 卷标 ").append(volumeLabel)
+        if (distro.isNotEmpty()) append(" · ").append(distro)
+        if (arch.isNotEmpty()) append(" · ").append(arch)
         if (markers.isNotEmpty()) append(" · ").append(markers.take(3).joinToString("、"))
     }
 }
@@ -82,6 +88,14 @@ object IsoInspector {
                 children[dirName] = readDir(raf, dir.lba, dir.size).map { it.name }.toSet()
             }
 
+            // /EFI/BOOT decides the architecture: bootaa64.efi only ships on ARM64 media,
+            // bootx64.efi on x86_64. Getting this wrong picked the wrong QEMU binary.
+            val efi = root.firstOrNull { it.isDir && it.name == "EFI" }
+            val efiBoot = efi?.let { dir ->
+                readDir(raf, dir.lba, dir.size).firstOrNull { it.isDir && it.name == "BOOT" }
+                    ?.let { boot -> readDir(raf, boot.lba, boot.size).map { it.name }.toSet() }
+            }.orEmpty()
+
             val markers = mutableListOf<String>()
             if (volumeLabel.isNotBlank()) markers += "卷标 $volumeLabel"
             for (name in WINDOWS_ROOT_MARKERS) {
@@ -119,12 +133,27 @@ object IsoInspector {
                 linux -> PcGuestKind.LINUX
                 else -> PcGuestKind.OTHER
             }
+            val arch = when {
+                "BOOTAA64.EFI" in efiBoot -> "arm64"
+                "BOOTX64.EFI" in efiBoot -> "x86_64"
+                volumeLabel.contains("aarch64", true) || volumeLabel.contains("arm64", true) -> "arm64"
+                volumeLabel.contains("x86_64", true) || volumeLabel.contains("amd64", true) -> "x86_64"
+                else -> ""
+            }
+            val distro = DISTROS.firstOrNull { volumeLabel.contains(it, true) }.orEmpty().ifEmpty {
+                // ISOs with a generic label still name the distro inside their boot directory.
+                DISTROS.firstOrNull { d ->
+                    (children.values.flatten() + rootNames).any { name -> name.contains(d.uppercase(Locale.US)) }
+                }.orEmpty()
+            }
             IsoInfo(
                 volumeLabel = volumeLabel,
                 guest = guest,
                 bootable = hasElTorito(raf),
                 windowsSetup = windowsSetup,
-                markers = markers
+                markers = markers,
+                distro = distro,
+                arch = arch
             )
         }
     }
@@ -132,6 +161,14 @@ object IsoInspector {
     private val WALK_DIRS = listOf("SOURCES", "BOOT", "ISOLINUX", "CASPER", "EFI", "LIVEOS")
     private val WINDOWS_ROOT_MARKERS = listOf("SETUP.EXE", "BOOTMGR", "SOURCES", "AUTORUN.INF", "I386")
     private val WINDOWS_SOURCES_MARKERS = listOf("INSTALL.WIM", "INSTALL.ESD", "INSTALL.SWM", "BOOT.WIM")
+    /** Distributions worth naming: the boot line differs enough to matter. */
+    private val DISTROS = listOf(
+        "Ubuntu", "Linux Mint", "Debian", "Fedora", "Arch Linux", "Manjaro", "Alpine",
+        "openSUSE", "SUSE", "Kali", "Rocky", "AlmaLinux", "CentOS", "Gentoo", "NixOS",
+        "EndeavourOS", "Pop!_OS", "Deepin", "openKylin", "Kylin", "Zorin", "MX Linux",
+        "Slackware", "Void", "Tails", "Proxmox", "Raspberry Pi OS"
+    )
+
     private val LINUX_LABELS = listOf(
         "UBUNTU", "DEBIAN", "ALPINE", "FEDORA", "ARCH", "LINUX", "MINT", "KALI", "MAGEIA", "OPENSUSE"
     )

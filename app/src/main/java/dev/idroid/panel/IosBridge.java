@@ -58,6 +58,22 @@ public final class IosBridge {
         clearIconCache(c);
     }
 
+    /** How often iOS is asked to draw a second: 60 on the GPU path, 30 on the CPU path. */
+    public static int refreshHz(Context c) {
+        return Gpu.refreshHz(c);
+    }
+
+    /** Writes the rate the Apple page asked for; the next boot reads it. */
+    public static void setRefreshHz(Context c, int hz) {
+        int clamped = Math.max(30, Math.min(hz, 120));
+        File flag = new File(Kernel.home(c), "gpu.refresh");
+        try {
+            if (clamped == 60) flag.delete();  // 60 is what the GPU path uses by default
+            else java.nio.file.Files.write(flag.toPath(),
+                    (clamped + "\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        } catch (Exception ignored) { }
+    }
+
     /** Full image decoding: what makes Assets.car icons draw instead of grey squares. */
     public static boolean imagesFullEnabled(Context c) {
         return !new File(Kernel.home(c), "images-compat").exists();

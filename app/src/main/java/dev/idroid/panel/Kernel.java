@@ -51,8 +51,22 @@ final class Kernel {
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer
+        // The guest shares this process's network namespace; what it does not have is the
+        // host's resolver. Writing it before launchd starts is what lets the first network
+        // request out of iOS resolve at all.
+        try {
+            com.ortui.data.GuestNetwork.INSTANCE.apply(c, new File(home, "root"));
+        } catch (Throwable t) {
+            Log.w(TAG, "cannot write the guest resolver", t);
+        }
         java.util.List<String> gpuArgs = Gpu.start(c, home);  // hardware rendering, where the GPU's host starts
         cmd.addAll(gpuArgs);
+        if (gpuArgs.isEmpty()) {
+            // No GPU host: frames travel the panel link as full-panel copies, so the panel is
+            // held at the CPU path's rate. Gpu owns the number so both paths agree.
+            cmd.add("--refresh");
+            cmd.add(String.valueOf(Gpu.refreshHz(c)));
+        }
         cmd.addAll(lines(new File(home, "ikernel.args")));
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);

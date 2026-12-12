@@ -38,7 +38,7 @@ object PlatformDoctor {
         "vendor-rom" to "HyperOS / ColorOS / One UI 全量包",
         "openharmony" to "OpenHarmony 标准镜像",
         "linux-iso" to "Linux ISO / vmlinuz + initrd",
-        "windows-iso" to "Windows ISO / qcow2 / vhd",
+        "windows-iso" to "Windows ISO / qcow2 / vhd（x86_64 与 ARM64）",
         "uml" to "Andarium / 原生用户空间",
         "ipados" to "iPadOS"
     )
@@ -92,14 +92,21 @@ object PlatformDoctor {
                 "Linux 需要可执行的 QEMU 与匹配架构的内核；本包只做镜像检查与启动参数生成。"
             )
             "windows-iso" -> Check(
-                id, "Windows ISO / qcow2 / vhd", "QEMU + UEFI（x86_64）",
+                id, "Windows ISO / qcow2 / vhd", "QEMU + UEFI（x86_64 / ARM64）",
                 listOf(
                     Requirement("镜像", image == null || has(".iso", ".qcow2", ".vhd", ".vhdx"), "安装 ISO 或磁盘镜像"),
-                    Requirement("架构", image == null || image.arch.contains("x86"), "x86_64（Windows 无 arm64 通用镜像）"),
-                    Requirement("UEFI 固件", QemuLocator.dataDir(context).let { File(it, "edk2-aarch64-code.fd").exists() || File(it, "edk2-x86_64-code.fd").exists() }, "edk2 固件"),
+                    // Windows on ARM does exist: 11 ARM64 ISOs are built from UUP dumps or taken
+                    // from Insider images, and a Snapdragon device runs them natively instead of
+                    // under TCG. Refusing "arm64" as a Windows arch was wrong.
+                    Requirement("架构", image == null || image.arch.contains("x86") || image.arch.contains("arm64"),
+                        image?.arch?.let { if (it.contains("arm64")) "arm64（Windows on ARM，原生）" else "x86_64（TCG 模拟）" } ?: "未知"),
+                    Requirement("UEFI 固件", QemuLocator.dataDir(context).let {
+                        File(it, "edk2-aarch64-code.fd").exists() || File(it, "edk2-x86_64-code.fd").exists()
+                    }, "edk2 固件"),
                     Requirement("虚拟化引擎", qemu && emu, if (qemu && emu) "QEMU 已打包" else "本 APK 未打包 QEMU")
                 ),
-                "Windows 需要 x86_64 QEMU + UEFI + 用户自己的 ISO（微软不提供可再分发镜像）。"
+                "Windows 需要 QEMU + UEFI + 用户自己的 ISO（微软不提供可再分发镜像）；" +
+                    "ARM64 ISO 在 arm64 手机上原生跑，x86_64 ISO 走 TCG，慢得多。"
             )
             "uml" -> {
                 // Building the tree here means "rootfs not generated" is no longer a state the
@@ -117,6 +124,22 @@ object PlatformDoctor {
                     else userland.summary
                 )
             }
+            // iOS / iPadOS runs on the bundled iDroid kernel, not QEMU: what it needs is the
+            // kernel, a firmware tree and a device tree, so it is checked against those.
+            "ipados", "ios" -> Check(
+                id, "iPadOS / iOS", "iDroid 内核 + Apple 固件 + 设备树",
+                listOf(
+                    Requirement("iDroid 内核", File(context.applicationInfo.nativeLibraryDir, "libikernel.so").exists(),
+                        "libikernel.so（随 APK 打包）"),
+                    Requirement("固件", image != null && File(image.dir).walkTopDown().any {
+                        it.isFile && (it.name.endsWith(".dmg") || it.name.contains("System"))
+                    }, "System.dmg / cryptex（从 IPSW 取）"),
+                    Requirement("设备树", image != null && File(image.dir).walkTopDown().any {
+                        it.isFile && (it.name.startsWith("DeviceTree") || it.name.endsWith(".dtb"))
+                    }, "DeviceTree.<board>.im4p")
+                ),
+                "iOS 不是 QEMU 虚拟机：iDroid 内核跑 iOS 用户态，所以缺的是固件与设备树，而不是 HAL。"
+            )
             else -> Check(id, id, "", emptyList(), "未知平台")
         }
     }

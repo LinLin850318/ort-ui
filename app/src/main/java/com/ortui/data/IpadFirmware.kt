@@ -167,28 +167,8 @@ object IpadFirmware {
         isActive: () -> Boolean = { true }
     ): String {
         into.mkdirs()
-        // The index does not always carry the size; Apple's Content-Range does.
-        val total = release.size.takeIf { it > 1024 * 1024 }
-            ?: fetch(release.url, 0, 0)?.second?.takeIf { it > 1024 * 1024 }
-            ?: return "无法读取固件大小"
-        val tailStart = (total - 1 - 128 * 1024).coerceAtLeast(0)
-        val tail = fetch(release.url, tailStart, total - 1) ?: return "无法读取固件目录"
-        val directory = runCatching { ZipDirectory.read(tail.first, tailStart) }
-            .getOrElse { return "固件目录无法解析：${it.message}" }
-        val cd = fetch(release.url, directory.cdOffset, directory.cdOffset + directory.cdSize - 1)
-            ?: return "无法读取固件条目表"
-        val entries = runCatching { ZipDirectory.entries(cd.first) }
-            .getOrElse { return "固件条目表无法解析：${it.message}" }
-        val chosen = choose(entries.mapNotNull { entry ->
-            val name = entry.name
-            if (!(name.endsWith(".dmg.aea") || (name.contains("DeviceTree") && name.endsWith(".im4p")))) return@mapNotNull null
-            val local = fetch(release.url, entry.localHeader, entry.localHeader + 29)?.first ?: return@mapNotNull null
-            val b = java.nio.ByteBuffer.wrap(local).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-            if (local.size < 30 || b.getInt(0) != 0x04034b50) return@mapNotNull null
-            val nameLen = b.getShort(26).toInt() and 0xffff
-            val extraLen = b.getShort(28).toInt() and 0xffff
-            Member(name, entry.size, entry.compressed, entry.localHeader + 30 + nameLen + extraLen, entry.method)
-        }) ?: return "固件里没有 System/cryptex/DeviceTree"
+        val members = members(release) ?: return "无法读取固件目录"
+        val chosen = choose(members) ?: return "固件里没有 System/cryptex/DeviceTree"
 
         var done = 0L
         val bytes = chosen.sumOf { it.compressed }
@@ -234,6 +214,83 @@ object IpadFirmware {
             if (!part.renameTo(target)) return "${target.name} 无法写入"
         }
         onProgress("固件已就绪", 100)
+        return ""
+    }
+
+    /**
+     * The zip's members that matter, with the offset their data starts at. Costs one range
+     * request for the end record, one for the central directory and one 30-byte header per
+     * candidate — no part of the 8 GB is read to know what is inside.
+     */
+    private fun members(release: Release): List<Member>? {
+        // The index does not always carry the size; Apple's Content-Range does.
+        val total = release.size.takeIf { it > 1024 * 1024 }
+            ?: fetch(release.url, 0, 0)?.second?.takeIf { it > 1024 * 1024 }
+            ?: return null
+        val tailStart = (total - 1 - 128 * 1024).coerceAtLeast(0)
+        val tail = fetch(release.url, tailStart, total - 1) ?: return null
+        val directory = runCatching { ZipDirectory.read(tail.first, tailStart) }.getOrNull() ?: return null
+        val cd = fetch(release.url, directory.cdOffset, directory.cdOffset + directory.cdSize - 1)
+            ?: return null
+        val entries = runCatching { ZipDirectory.entries(cd.first) }.getOrNull() ?: return null
+        return entries.mapNotNull { entry ->
+            val name = entry.name
+            if (!(name.endsWith(".dmg.aea") || (name.contains("DeviceTree") && name.endsWith(".im4p")))) return@mapNotNull null
+            val local = fetch(release.url, entry.localHeader, entry.localHeader + 29)?.first ?: return@mapNotNull null
+            val b = java.nio.ByteBuffer.wrap(local).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            if (local.size < 30 || b.getInt(0) != 0x04034b50) return@mapNotNull null
+            val nameLen = b.getShort(26).toInt() and 0xffff
+            val extraLen = b.getShort(28).toInt() and 0xffff
+            Member(name, entry.size, entry.compressed, entry.localHeader + 30 + nameLen + extraLen, entry.method)
+        }
+    }
+
+    /**
+     * Only `DeviceTree.<board>.im4p`: the one member that decides whether the kernel can be
+     * handed this board, and a few hundred KB instead of the whole firmware. What is written
+     * is Apple's own signed file, picked out of their zip by range request.
+     */
+    fun downloadDeviceTree(
+        release: Release,
+        into: File,
+        onProgress: (String, Int) -> Unit = { _, _ -> }
+    ): String {
+        val members = members(release) ?: return "无法读取固件目录"
+        val tree = members.firstOrNull { it.name.contains("DeviceTree") && it.name.endsWith(".im4p") }
+            ?: return "这个固件里没有 DeviceTree.*.im4p"
+        into.mkdirs()
+        val target = File(into, tree.name.substringAfterLast('/'))
+        if (target.isFile && target.length() == tree.compressed) {
+            onProgress("设备树已就绪", 100)
+            return ""
+        }
+        val part = File(target.path + ".part")
+        part.delete()
+        val connection = openRange(release.url, tree.offset, tree.offset + tree.compressed - 1)
+            ?: return "无法下载 ${target.name}"
+        try {
+            connection.inputStream.use { input ->
+                java.io.FileOutputStream(part).use { output ->
+                    val buffer = ByteArray(1 shl 16)
+                    var done = 0L
+                    while (done < tree.compressed) {
+                        val n = input.read(buffer, 0, minOf(buffer.size.toLong(), tree.compressed - done).toInt())
+                        if (n <= 0) break
+                        output.write(buffer, 0, n)
+                        done += n
+                        onProgress("下载 ${target.name}", ((done * 100) / tree.compressed.coerceAtLeast(1)).toInt())
+                    }
+                }
+            }
+        } finally {
+            connection.disconnect()
+        }
+        if (part.length() != tree.compressed) {
+            part.delete()
+            return "${target.name} 下载不完整，可重试"
+        }
+        if (!part.renameTo(target)) return "${target.name} 无法写入"
+        onProgress("设备树已就绪", 100)
         return ""
     }
 

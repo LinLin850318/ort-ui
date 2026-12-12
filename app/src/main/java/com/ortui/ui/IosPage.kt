@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,10 +42,13 @@ import com.ortui.model.PlatformSupport
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.Color
 import com.ortui.data.AppleFirmware
+import com.ortui.data.DeviceTreeStore
+import com.ortui.data.GuestNetwork
 import com.ortui.data.IpadFirmware
 import com.ortui.data.StorageGuard
 import dev.idroid.panel.IosBridge
 import dev.idroid.panel.MainActivity
+import java.io.File
 
 /**
  * iDroid is inside the same APK. This page only owns platform gating and the
@@ -65,6 +69,8 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
         }.start()
     }
     var gpu by remember { mutableStateOf(IosBridge.gpuEnabled(context)) }
+    // What the kernel is being asked for now; the page writes it back on the next boot.
+    val gpuHz = remember { IosBridge.refreshHz(context) }
     val platform = ApplePlatform.entries[platformIndex.coerceIn(0, ApplePlatform.entries.lastIndex)]
     val target = PlatformSupport.apple(platform)
 
@@ -398,7 +404,9 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                         } else {
                             handler.post { line = "下载完成，正在安装…" }
                             val installed = AppleFirmware.installDownloaded(context, IpadFirmware.dir(context))
-                            handler.post { busy = false; line = installed }
+                            // The status line above the list reads remembered state: without this
+                            // the page kept saying "尚未导入固件" after a successful install.
+                            handler.post { busy = false; line = installed; firmwareRefresh++ }
                         }
                     }.start()
                 }
@@ -417,6 +425,65 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                     style = TextStyle(color = if (line.startsWith("固件已安装") || line.contains("已就绪")) Jade else TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
                 )
             }
+
+            // The device tree is the one member that decides whether the kernel can be handed
+            // this board. It is a few hundred KB inside an 8 GB zip, so it is fetched alone.
+            val board = chosen?.board.orEmpty()
+            var treeBusy by remember { mutableStateOf(false) }
+            var treeLine by remember { mutableStateOf("") }
+            val treeState = remember(firmwareRefresh, board) {
+                if (board.isBlank()) "未选择机型" else DeviceTreeStore.summary(context, board)
+            }
+            Spacer(Modifier.height(10.dp))
+            MetaRow(
+                "设备树",
+                if (treeLine.isNotBlank()) treeLine else treeState,
+                if (board.isNotBlank() && DeviceTreeStore.installed(context, board)) Jade else TextMuted
+            )
+            Spacer(Modifier.height(6.dp))
+            ActionButton(
+                text = if (treeBusy) "下载设备树…" else "只下载 ${if (board.isBlank()) "设备树" else "DeviceTree.${board.lowercase()}.im4p"}",
+                modifier = Modifier.fillMaxWidth(),
+                primary = false,
+                enabled = !treeBusy && board.isNotBlank(),
+                onClick = {
+                    val model = chosen ?: return@ActionButton
+                    if (treeBusy) return@ActionButton
+                    treeBusy = true
+                    treeLine = "查询 ${model.identifier} 的最新版本…"
+                    Thread {
+                        val (list, error) = IpadFirmware.releases(model, limit = 1)
+                        val release = list.firstOrNull()
+                        if (error != null || release == null) {
+                            handler.post { treeBusy = false; treeLine = error ?: "没有可用的固件" }
+                            return@Thread
+                        }
+                        val dir = IpadFirmware.dir(context)
+                        val failed = IpadFirmware.downloadDeviceTree(release, dir) { label, percent ->
+                            handler.post { treeLine = "$label $percent%" }
+                        }
+                        if (failed.isNotEmpty()) {
+                            handler.post { treeBusy = false; treeLine = failed }
+                            return@Thread
+                        }
+                        val expected = DeviceTreeStore.fileName(model.board)
+                        val got = File(dir, expected)
+                        val adopt = if (got.isFile) DeviceTreeStore.adopt(context, model.board, got)
+                        else "下载目录里没有 $expected"
+                        handler.post {
+                            treeBusy = false
+                            treeLine = if (adopt.isEmpty()) "已安装 $expected" else adopt
+                            firmwareRefresh++
+                        }
+                    }.start()
+                }
+            )
+            Spacer(Modifier.height(6.dp))
+            BasicText(
+                "设备树是 Apple 在自己固件里签名的二进制，本应用不能内置：点上面的按钮只从固件里取 DeviceTree.*.im4p 这一块（几百 KB），" +
+                    "校验 IM4P 头后放到固件目录旁边。板号不对时内核会拒绝引导，所以文件名必须与机型一致。",
+                style = TextStyle(color = TextMuted.copy(alpha = 0.74f), fontSize = 9.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace)
+            )
         }
 
         SectionLabel("能力")
@@ -477,6 +544,115 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                 Spacer(Modifier.height(8.dp))
                 BasicText(
                     "灰色圆角方块是 SpringBoard 的占位图：iOS 26 的图标是 Assets.car 里的压缩图像，解码被关掉时一个也画不出来，文字却正常。默认已开启完整解码；个别机型若因此闪退，再切兼容模式。重建缓存会清掉 IconsCache、IconServices、SplashBoard 与 Widget 快照，重启后由 SpringBoard 重新生成。",
+                    style = TextStyle(color = TextMuted.copy(alpha = 0.74f), fontSize = 9.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace)
+                )
+            }
+        }
+
+        // iOS cannot bring up its own interface here: iDroid's kernel has no --net, the guest
+        // shares the app's network namespace, so what was missing is the resolver, not a NIC.
+        val hostNet = remember { GuestNetwork.host(context) }
+        SectionLabel("网络", if (hostNet.connected) hostNet.kind else "离线")
+        GlassPanel(
+            Modifier.fillMaxWidth(),
+            accent = if (hostNet.connected) Jade else Color(0xFFFFB86B)
+        ) {
+            Column {
+                MetaRow("宿主网络", hostNet.summary, if (hostNet.connected) TextMain else Color(0xFFFFB86B))
+                if (!hostNet.gateway.isNullOrBlank()) MetaRow("网关", hostNet.gateway, TextMuted)
+                val resolver = remember(firmwareRefresh) { GuestNetwork.current(IosBridge.home(context)) }
+                MetaRow(
+                    "iOS 解析",
+                    resolver?.let { "nameserver $it" } ?: "未写入",
+                    if (!resolver.isNullOrBlank()) Jade else TextMuted
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionButton(
+                        text = "写入宿主 DNS",
+                        modifier = Modifier.weight(1f),
+                        enabled = hostNet.connected,
+                        onClick = {
+                            Thread {
+                                val message = GuestNetwork.apply(context, IosBridge.home(context))
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    notice = message
+                                    firmwareRefresh++
+                                }
+                            }.start()
+                        }
+                    )
+                    ActionButton(
+                        text = "写入公共 DNS",
+                        modifier = Modifier.weight(1f),
+                        primary = false,
+                        onClick = {
+                            Thread {
+                                val message = GuestNetwork.applyPublic(IosBridge.home(context))
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    notice = message
+                                    firmwareRefresh++
+                                }
+                            }.start()
+                        }
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                BasicText(
+                    "iDroid 内核没有 --net 参数：iOS 与宿主共用同一个网络命名空间，能连通、只是解析不到域名。" +
+                        "这里把宿主的 DNS 写进 iOS 的 resolv.conf 与 hosts，启动时也会再写一次；" +
+                        "运营商私有 DNS 在 guest 里不可达时改用公共 DNS。Wi-Fi 开关显示关闭是 configd 的视图，不代表没有网络。",
+                    style = TextStyle(color = TextMuted.copy(alpha = 0.74f), fontSize = 9.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace)
+                )
+            }
+        }
+
+        SectionLabel("刷新率", "$gpuHz Hz")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                var hz by remember { mutableStateOf(gpuHz) }
+                MetaRow(
+                    "iOS 绘制",
+                    "$hz Hz · " + if (gpu) "GPU 路径" else "CPU 路径",
+                    if (hz >= 60) Jade else Color(0xFFFFB86B)
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(30, 60, 90, 120).forEach { option ->
+                        val active = option == hz
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) Jade.copy(alpha = 0.16f) else Color.Transparent)
+                                .border(
+                                    1.dp,
+                                    if (active) Jade.copy(alpha = 0.5f) else TextMuted.copy(alpha = 0.22f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    hz = option
+                                    IosBridge.setRefreshHz(context, option)
+                                    Toast.makeText(context, "已记录 $option Hz，下次进入 iOS 生效", Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText(
+                                "$option",
+                                style = TextStyle(
+                                    color = if (active) Jade else TextMuted,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                BasicText(
+                    "卡顿不是只由帧率决定的，但 30 Hz 一定是：CPU 路径默认 30（每帧要拷 12 MB，60 Hz 约 700 MB/s），" +
+                        "GPU 路径默认 60。显示模式本身不会低于 60，避免整块屏幕跟着变成 30 Hz 发涩。",
                     style = TextStyle(color = TextMuted.copy(alpha = 0.74f), fontSize = 9.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace)
                 )
             }

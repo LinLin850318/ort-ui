@@ -121,6 +121,33 @@ final class Gpu {
         }
     }
 
+    /**
+     * How often the guest is asked to draw a second.
+     *
+     * With the GPU host the pictures come to the screen as the host's own buffers
+     * (DisplayLink), so a frame costs no panel copy and 60 Hz is what the panel is for. On the
+     * CPU path every frame is a full-panel copy (about 12 MB at 1179x2556) and a draw; 60 Hz
+     * there costs roughly 700 MB/s of memcpy on a phone that is also running the guest, which
+     * is what made every tap arrive late. That path stays at 30.
+     *
+     * A file `gpu.refresh` beside the root overrides both (30/45/60/90/120), which is what the
+     * Apple page's refresh row writes.
+     */
+    static int refreshHz(Context c) {
+        boolean noGpu = new File(Kernel.home(c), "no-gpu").exists();
+        int hz = noGpu ? 30 : 60;
+        try {
+            java.io.File override = new java.io.File(Kernel.home(c), "gpu.refresh");
+            if (override.isFile()) {
+                try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(override))) {
+                    int asked = Integer.parseInt(r.readLine().trim());
+                    if (asked > 0) hz = asked;
+                }
+            }
+        } catch (Exception ignored) { }
+        return Math.max(1, Math.min(hz, 120));
+    }
+
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
     private static List<String> options(Context c) {
         List<String> o = new ArrayList<>();
@@ -140,20 +167,8 @@ final class Gpu {
         if (compat) Collections.addAll(o,
                 "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
-        // Every frame is a full-panel copy (about 12 MB at 1179x2556) and a draw, so 60 Hz
-        // costs roughly 700 MB/s of memcpy on a phone that is also running the guest. That
-        // is what made the whole system feel slow and every tap arrive late; 30 Hz halves it
-        // and stays smooth for SpringBoard. A file `gpu.refresh` may override it.
-        int refresh = 30;
-        try {
-            java.io.File override = new java.io.File(Kernel.home(c), "gpu.refresh");
-            if (override.isFile()) {
-                try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(override))) {
-                    refresh = Integer.parseInt(r.readLine().trim());
-                }
-            }
-        } catch (Exception ignored) { }
-        if (refresh > 0) Collections.addAll(o, "--refresh", String.valueOf(Math.min(refresh, 120)));
+        int refresh = refreshHz(c);
+        if (refresh > 0) Collections.addAll(o, "--refresh", String.valueOf(refresh));
         return o;
     }
 
