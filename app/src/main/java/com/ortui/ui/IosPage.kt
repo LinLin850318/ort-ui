@@ -48,6 +48,7 @@ import com.ortui.data.GuestNetwork
 import com.ortui.data.GuestProxy
 import com.ortui.data.IosNetwork
 import com.ortui.data.IpadFirmware
+import com.ortui.data.IntegrityCheck
 import com.ortui.data.StorageGuard
 import dev.idroid.panel.IosBridge
 import dev.idroid.panel.MainActivity
@@ -65,10 +66,16 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
     var platformIndex by rememberSaveable { mutableIntStateOf(0) }
     var notice by rememberSaveable { mutableStateOf("") }
     var storage by remember { mutableStateOf<StorageGuard.Report?>(null) }
+    var reclaim by remember { mutableStateOf<StorageGuard.Reclaim?>(null) }
+    var integrity by remember { mutableStateOf<IntegrityCheck.Report?>(null) }
     LaunchedEffect(Unit) {
         Thread {
             val report = StorageGuard.report(context)
-            android.os.Handler(android.os.Looper.getMainLooper()).post { storage = report }
+            val plan = StorageGuard.reclaimable(context, IosBridge.firmwareInstalled(context))
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                storage = report
+                reclaim = plan
+            }
         }.start()
     }
     var gpu by remember { mutableStateOf(IosBridge.gpuEnabled(context)) }
@@ -780,6 +787,16 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                     report.entries.take(6).forEach { e ->
                         MetaRow(e.path, StorageGuard.gb(e.bytes), if (e.bytes > 8L * 1024 * 1024 * 1024) Color(0xFFFFB86B) else TextMuted)
                     }
+                    reclaim?.let { plan ->
+                        if (plan.anything) {
+                            Spacer(Modifier.height(8.dp))
+                            MetaRow("可回收", StorageGuard.gb(plan.total), Color(0xFF7DD3FC))
+                            BasicText(
+                                plan.summary(),
+                                style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
                     ActionButton(
                         text = "清理临时与旧根目录",
@@ -789,14 +806,63 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                             Thread {
                                 val freed = StorageGuard.sweep(context, installedRoot = IosBridge.firmwareInstalled(context))
                                 val fresh = StorageGuard.report(context)
+                                val plan = StorageGuard.reclaimable(context, IosBridge.firmwareInstalled(context))
                                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                                     storage = fresh
+                                    reclaim = plan
                                     notice = if (freed.isEmpty()) "没有可清理的临时文件" else "已清理：" + freed.joinToString("、")
                                 }
                             }.start()
                         }
                     )
+                    Spacer(Modifier.height(8.dp))
+                    ActionButton(
+                        text = reclaim?.let { "回收 " + StorageGuard.gb(it.total) + "（固件包与暂存）" } ?: "回收固件包与暂存",
+                        modifier = Modifier.fillMaxWidth(),
+                        primary = false,
+                        enabled = reclaim?.anything == true,
+                        onClick = {
+                            Thread {
+                                val removed = StorageGuard.reclaim(context, IosBridge.firmwareInstalled(context))
+                                val fresh = StorageGuard.report(context)
+                                val plan = StorageGuard.reclaimable(context, IosBridge.firmwareInstalled(context))
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    storage = fresh
+                                    reclaim = plan
+                                    notice = if (removed.isEmpty()) "没有可回收的空间" else "已回收：" + removed.joinToString("、")
+                                }
+                            }.start()
+                        }
+                    )
                 }
+            }
+        }
+
+        SectionLabel("完整性", integrity?.let { if (it.ok) "通过" else "异常" } ?: "")
+        GlassPanel(Modifier.fillMaxWidth(), accent = if (integrity?.ok == false) Color(0xFFFFB86B) else Jade) {
+            Column {
+                integrity?.items?.forEach { item ->
+                    MetaRow(item.label, if (item.ok) "通过" else "未通过", if (item.ok) TextMuted else Color(0xFFFFB86B))
+                    BasicText(
+                        item.detail,
+                        style = TextStyle(color = TextMuted.copy(alpha = 0.8f), fontSize = 9.sp, lineHeight = 13.sp, fontFamily = FontFamily.Monospace)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                ActionButton(
+                    text = "运行完整性自检",
+                    modifier = Modifier.fillMaxWidth(),
+                    primary = false,
+                    onClick = {
+                        Thread {
+                            val result = IntegrityCheck.run(context)
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                integrity = result
+                                notice = "完整性自检：" + result.line()
+                            }
+                        }.start()
+                    }
+                )
             }
         }
 

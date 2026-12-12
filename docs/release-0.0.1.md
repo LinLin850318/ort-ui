@@ -248,3 +248,26 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 - `IosNetwork`/`GuestProxy`（本应用自写的 iOS 联网）未在真机复验；v0.6 自带 `NetworkLink`，两者并存，后者优先。
 
 **测试**：全量 197 条通过（`app/build/test-results/testEmulatorUnitTest`）。本次没有新增单测，改的是整包替换与适配层，回归靠既有 197 条 + 编译期 R/JNI 校验。
+
+---
+
+## vc26 — 存储回收 + 系统完整性自检
+
+这一轮把上次列的两项落地（都是可验证的本地能力，不联网、不假装）。
+
+**存储：可回收空间与回收动作**
+- `StorageGuard.reclaimableIn(home, installedRoot)`：算出三块可回收空间——固件包（`firmware/`，只有根目录已就位才算可回收）、安装暂存（`root.new`/`staging`，根目录已就位时视为残留）、旧根目录（`root.previous`）。安装进行中没有根时，暂存与固件都不动，避免把正在装的东西删掉。
+- `StorageGuard.reclaimIn`：按同一规则真删，返回删了什么；页面上按钮直接显示“回收 X GB（固件包与暂存）”。
+- iOS 页存储卡片新增「可回收」一行与摘要，清理后同时刷新占用与可回收量。
+- 逻辑抽成接受 `File` 的纯函数，单测用临时目录跑，不需要 Android 环境。
+
+**系统完整性：四项自检**
+- 签名证书：读 `PackageManager.GET_SIGNING_CERTIFICATES` 的首个签名，算 SHA-256，与发布证书 `CC:CD:3C:6A:…:3D` 比对；不一致直接标红“可能被重打包”。
+- 引擎二进制：`nativeLibraryDir` 下必须存在 `libikernel.so` 与 `libfwprep.so`。
+- 库加载位置：`files/` 根目录下不应出现同名引擎副本（那是不受安装校验的可写位置）。
+- iOS 根目录：`sbin/launchd`、`SystemVersion.plist`、`SpringBoard` 三件必须齐；缺哪件就写哪件。
+- 结果以四项列表展示，通过的写“通过”，失败项橙色并给出具体原因。
+
+**测试**：新增 `StorageGuardReclaimTest` 6 条、`IntegrityCheckTest` 5 条；全量 208 条通过。
+
+**仍未做（说清楚）**：真正的 guest 侧 HAL 设备模型（virtio-snd/virtio-camera/传感器）需要新 QEMU 设备模型 + guest 驱动；AndVM 的 gVisor 容器运行时是另一套 ABI，不可拼接。这两项不在本轮范围。

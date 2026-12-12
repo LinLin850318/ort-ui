@@ -100,6 +100,65 @@ object StorageGuard {
         )
     }
 
+    /**
+     * What can still be handed back without touching a bootable system: the downloaded IPSW
+     * members once the root is in place (they are only needed again for a reinstall), a
+     * staging tree left behind by an install that never finished, and one previous root.
+     */
+    data class Reclaim(val firmware: Long, val staging: Long, val previousRoot: Long) {
+        val total: Long get() = firmware + staging + previousRoot
+        val anything: Boolean get() = total > 0
+        fun summary(): String = buildList {
+            if (firmware > 0) add("固件包 ${gb(firmware)}")
+            if (staging > 0) add("安装暂存 ${gb(staging)}")
+            if (previousRoot > 0) add("旧根目录 ${gb(previousRoot)}")
+        }.joinToString("、").ifEmpty { "没有可回收的空间" }
+    }
+
+    fun reclaimable(context: Context, installedRoot: Boolean): Reclaim =
+        reclaimableIn(IosBridge.home(context), installedRoot)
+
+    /** Pure: only looks at the tree, so it is safe to call while the panel shows sizes. */
+    fun reclaimableIn(root: File, installedRoot: Boolean): Reclaim {
+        val firmwareDir = File(root, "firmware")
+        val staging = File(root, "root.new").takeIf { it.exists() }
+            ?: File(root, "staging")
+        val previous = File(root, "root.previous")
+        return Reclaim(
+            firmware = if (installedRoot && firmwareDir.exists()) sizeOf(firmwareDir) else 0,
+            // A staging tree beside a finished root is a leftover; beside no root it is an
+            // install in progress and must be kept.
+            staging = if (installedRoot && staging.exists()) sizeOf(staging) else 0,
+            previousRoot = if (previous.exists()) sizeOf(previous) else 0
+        )
+    }
+
+    /**
+     * Drops the reclaimable parts. The firmware goes only when a root is in place, so the
+     * user is never left with neither a system nor the images to build one from.
+     */
+    fun reclaim(context: Context, installedRoot: Boolean): List<String> =
+        reclaimIn(IosBridge.home(context), installedRoot)
+
+    fun reclaimIn(root: File, installedRoot: Boolean): List<String> {
+        val removed = mutableListOf<String>()
+        if (installedRoot) {
+            File(root, "firmware").takeIf { it.exists() }?.let {
+                if (it.deleteRecursively()) removed += "固件包"
+            }
+            File(root, "root.new").takeIf { it.exists() }?.let {
+                if (it.deleteRecursively()) removed += "安装暂存"
+            }
+            File(root, "staging").takeIf { it.exists() }?.let {
+                if (it.deleteRecursively()) removed += "安装暂存"
+            }
+        }
+        File(root, "root.previous").takeIf { it.exists() }?.let {
+            if (it.deleteRecursively()) removed += "旧根目录"
+        }
+        return removed
+    }
+
     fun budget(context: Context): Long =
         context.getSharedPreferences("ort-ui", Context.MODE_PRIVATE)
             .getLong("storage-budget", DEFAULT_BUDGET_BYTES)
