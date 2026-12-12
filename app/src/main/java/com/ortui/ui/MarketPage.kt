@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.itos.coui.textfield.TextField
 import com.ortui.OrtApp
 import com.ortui.data.RomImporter
+import com.ortui.data.LiveRomSource
 import com.ortui.data.RomMarket
 import com.ortui.model.human
 import org.json.JSONArray
@@ -70,6 +72,9 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("内置 ${RomMarket.builtin.size} 个官方来源；索引填了直链才能下载") }
     var progress by remember { mutableIntStateOf(0) }
+    val live = remember { mutableStateOf<LiveRomSource.Snapshot?>(null) }
+    var liveBusy by remember { mutableStateOf(false) }
+    var liveSource by remember { mutableIntStateOf(0) }
 
     fun openUrl(url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -97,6 +102,33 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                 }
                 busy = false
             }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        live.value = LiveRomSource.cached(LiveRomSource.sources[liveSource], context.cacheDir)
+    }
+
+    fun refreshLive() {
+        val source = LiveRomSource.sources[liveSource]
+        liveBusy = true
+        status = "正在拉取 ${source.label} 的最新版本…"
+        scope.launch {
+            val result = LiveRomSource.refresh(source, context.cacheDir)
+            result.fold(
+                onSuccess = { snap ->
+                    live.value = snap
+                    status = if (snap.fromCache) {
+                        "网络不通，显示 ${snap.tag} 的上次快照"
+                    } else {
+                        "已同步 ${snap.tag} · ${snap.entries.size} 个镜像"
+                    }
+                },
+                onFailure = { e ->
+                    status = "实时源失败：${e.message ?: e.javaClass.simpleName}"
+                }
+            )
+            liveBusy = false
         }
     }
 
@@ -195,6 +227,66 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     OrtProgressBar(progress)
                 }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("实时市场", "LATEST RELEASES")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        BasicText(
+                            LiveRomSource.sources[liveSource].label,
+                            style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        )
+                        BasicText(
+                            LiveRomSource.sources[liveSource].note,
+                            style = TextStyle(color = TextMuted, fontSize = 9.sp)
+                        )
+                    }
+                    ActionButton(
+                        text = if (liveBusy) "同步中" else "刷新",
+                        modifier = Modifier,
+                        enabled = !liveBusy,
+                        onClick = { refreshLive() }
+                    )
+                }
+                val snap = live.value
+                Spacer(Modifier.height(6.dp))
+                BasicText(
+                    when {
+                        liveBusy -> "正在读 GitHub Releases…"
+                        snap == null -> "还没同步过；点刷新会读这个项目当前最新一版"
+                        snap.fromCache -> "${snap.tag} · 缓存于 ${timeLabel(snap.fetchedAt)}"
+                        else -> "${snap.tag} · 同步于 ${timeLabel(snap.fetchedAt)} · ${snap.entries.size} 个镜像"
+                    },
+                    style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                )
+                if (LiveRomSource.sources.size > 1) {
+                    Spacer(Modifier.height(8.dp))
+                    Row {
+                        LiveRomSource.sources.forEachIndexed { index, source ->
+                            if (index > 0) Spacer(Modifier.size(8.dp))
+                            ActionButton(
+                                text = if (index == liveSource) "● ${source.vendor}" else source.vendor,
+                                modifier = Modifier.weight(1f),
+                                primary = index == liveSource,
+                                enabled = !liveBusy
+                            ) {
+                                liveSource = index
+                                live.value = LiveRomSource.cached(source, context.cacheDir)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        live.value?.let { snap ->
+            Spacer(Modifier.height(10.dp))
+            snap.entries.forEachIndexed { index, entry ->
+                if (index > 0) Spacer(Modifier.height(10.dp))
+                EntryCard(entry, busy) { install(entry) }
             }
         }
 
@@ -361,4 +453,16 @@ private fun forgetSource(
     val next = current.filterNot { it.second == url }
     writeSources(prefs, next)
     return next
+}
+
+/** 只用于市场页的"多久以前"，避免为一个字符串引一套格式化库。 */
+private fun timeLabel(at: Long): String {
+    if (at <= 0) return "未知"
+    val diff = System.currentTimeMillis() - at
+    return when {
+        diff < 60_000 -> "刚刚"
+        diff < 3_600_000 -> "${diff / 60_000} 分钟前"
+        diff < 86_400_000 -> "${diff / 3_600_000} 小时前"
+        else -> "${diff / 86_400_000} 天前"
+    }
 }

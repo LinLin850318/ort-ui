@@ -126,3 +126,23 @@ EROFS 读取（已完成）→ ADB 端口转发（已完成）→ 快照（QMP�
 - 结果：lz4 压缩的 system.img 里 `build.prop`、`vendor/.../hdf_devices.hcb` 现在能读出来，`ImageContents` 的 Android / OpenHarmony 判定和 HDF 计数在压缩镜像上也有依据了。
 - 夹具是真实 `mkfs.erofs 1.8.2` 产出的四张镜像（16 KB 物理簇、1 块物理簇、老式索引、fragments），生成命令写在 `tools/make_erofs_lz4_fixtures.sh`。
 - 未支持并明确报错：packed inode（`-Efragments`）里整文件搬走的情况——这类镜像的数据块与索引交织，目前只报"不支持读取"，不会返回错内容；`z_erofs` 的 chunk 文件、lzma/zstd/deflate 压缩同样明确报错。
+
+## vc19 追加：实时 ROM 市场
+
+- 新增 `LiveRomSource`：直接读公开发布页，而不是猜私有接口。`/releases/latest` 会 302 到 `tag/<版本>`，
+  `/releases/expanded_assets/<版本>` 是纯 HTML，每行一个附件（文件名、大小、直链）。
+- 目前挂了两个真实源：`phhusson/treble_experimentations` 与 `ponces/treble_build_aosp`，都是 AOSP GSI。
+  解析出 18 条镜像（arm64 / arm32_binder64 / gapps / vanilla / vndklite / secure），带大小与变体标注。
+- 断网时回退到上次快照，并在界面上写清"缓存于多久之前"，不假装是最新。
+- 市场页顶部新增「实时市场」区块：刷新、切源、一键下载后走原有导入链路（下载 AES 无、无需账号、不需要密钥）。
+- 单测 `LiveRomSourceTest` 3 条；另外用真实的 `expanded_assets` 页面跑过一遍解析，18 条全部命中。
+
+### 关于把 gfxstream 渲染内核"整体内置"
+
+看过参考包的 `libgfxstream_backend.so`：依赖只有 `libEGL/libGLESv2/libvulkan/libandroid/liblog/libm/libc/libdl`，
+导出的符号是 `stream_renderer_*` 与 `andvm_gfxstream_*`。这是 **gfxstream 的宿主端**，它渲染的是
+"客户机通过 gfxstream 协议推过来的命令流"（Cuttlefish 的 virtio-gpu 扩展 + 客机侧 gfxstream 驱动）。
+本应用的引擎是 QEMU，客机侧是标准 virtio-gpu，不会产生这种命令流，所以把这个 `.so` 塞进来既不缺依赖也
+不会有任何画面——属于"装了但不工作"。要真有画面，要么换成带 gfxstream 客机驱动的镜像（QEMU 给不了），
+要么在本应用里自己做一条 GLES 纹理直上的显示通路（可行，属于我们自己的渲染路径，不是内置它的库）。
+这一条没有硬接，理由写在上面。
