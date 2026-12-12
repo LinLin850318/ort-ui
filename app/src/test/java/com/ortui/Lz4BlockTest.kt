@@ -86,8 +86,9 @@ class Lz4BlockTest {
         assertEquals("lzma", ErofsReader.parseCompression(lzma)!!.algorithm)
         assertEquals(4096, ErofsReader.parseCompression(lzma)!!.clusterBytes)
 
-        // 簇位数超出 12..20：拒绝而不是猜一个大小
-        val absurd = byteArrayOf(0, 0, 0, 0, 0, 0, 0xF0.toByte(), 0x0F)
-        assertNull(ErofsReader.parseCompression(absurd))
+        // h_clusterbits 只有低 3 位有效（bit7 是 packed inode 标记）：
+        // 0x0F 的低 3 位是 7，对应 512 KB 簇，不是"非法值"。
+        val seven = byteArrayOf(0, 0, 0, 0, 0, 0, 0xF0.toByte(), 0x0F)
+        assertEquals(512 * 1024, ErofsReader.parseCompression(seven)!!.clusterBytes)
     }
 }

@@ -20,13 +20,25 @@ object Lz4Block {
      * @param expected 解压后应有的字节数（EROFS 的簇大小）
      */
     fun decompress(src: ByteArray, offset: Int, length: Int, expected: Int): ByteArray {
+        val out = decompressTo(src, offset, length, expected)
+        if (out.size != expected) throw Lz4Exception("解压得到 ${out.size} 字节，期望 $expected 字节")
+        return out
+    }
+
+    /**
+     * 解到上限为止，返回真实长度。
+     *
+     * EROFS 的 big pcluster 里，压缩块解出来的字节数要等算完下一个 HEAD 的位置才知道，
+     * 所以先按上限开缓冲，再把真实长度裁出来。
+     */
+    fun decompressTo(src: ByteArray, offset: Int, length: Int, maxOutput: Int): ByteArray {
         if (offset < 0 || length < 0 || offset + length > src.size) {
             throw Lz4Exception("压缩块越界：offset=$offset length=$length buffer=${src.size}")
         }
-        if (expected < 0 || expected > MAX_OUTPUT) {
-            throw Lz4Exception("解压目标大小不合理：$expected")
+        if (maxOutput < 0 || maxOutput > MAX_OUTPUT) {
+            throw Lz4Exception("解压目标大小不合理：$maxOutput")
         }
-        val out = ByteArray(expected)
+        val out = ByteArray(maxOutput)
         var ip = offset
         val end = offset + length
         var op = 0
@@ -55,7 +67,15 @@ object Lz4Block {
             if (ip + 2 > end) throw Lz4Exception("匹配偏移被截断")
             val distance = (src[ip].toInt() and 0xFF) or ((src[ip + 1].toInt() and 0xFF) shl 8)
             ip += 2
-            if (distance == 0 || distance > op) throw Lz4Exception("匹配偏移无效：$distance")
+            if (distance == 0) {
+                // 老镜像（没开 LZ4_0PADDING）把压缩块写在块首、尾部补零，块长按整块算。
+                // 补出来的零会被读成"距离 0"的匹配，遇到就先确认后面全是零再收尾。
+                var k = ip - 2
+                while (k < end && src[k].toInt() == 0) k++
+                if (k < end) throw Lz4Exception("匹配偏移无效：0")
+                break
+            }
+            if (distance > op) throw Lz4Exception("匹配偏移无效：$distance")
 
             var matchLength = token and 0x0F
             if (matchLength == 15) {
@@ -74,8 +94,7 @@ object Lz4Block {
                 out[op++] = out[from++]
             }
         }
-        if (op != expected) throw Lz4Exception("解压得到 $op 字节，期望 $expected 字节")
-        return out
+        return if (op == out.size) out else out.copyOf(op)
     }
 
     private const val MAX_OUTPUT = 1 shl 26

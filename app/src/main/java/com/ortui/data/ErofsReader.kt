@@ -56,6 +56,9 @@ class ErofsReader(file: File) : Closeable {
     private val rootNid: Long
     private val featureIncompat: Int
 
+    /** packed inode 的 nid：小文件被整体搬进去时，数据要从这里取。 */
+    private val packedNid: Long
+
     /** 压缩 / 分块特性位：有就说明镜像里存在读不了的部分，界面上要说出来。 */
     val compressed: Boolean
         get() = featureIncompat and (INCOMPAT_COMPR_CFGS or INCOMPAT_LZ4_0PADDING) != 0
@@ -85,6 +88,7 @@ class ErofsReader(file: File) : Closeable {
         metaBlkAddr = u32(sb, 40)
         volumeName = cstr(sb, 64, 16)
         featureIncompat = le32(sb, 80)
+        packedNid = if (sb.size >= 104) u64(sb, 96) else 0L
     }
 
     val root: Inode get() = inodeAt(rootNid) ?: throw ErofsException("根 inode 读不出来")
@@ -145,15 +149,7 @@ class ErofsReader(file: File) : Closeable {
         val start = when (ino.layout) {
             LAYOUT_PLAIN -> ino.rawBlock * blockSize
             LAYOUT_INLINE -> inlineOffset(ino)
-            LAYOUT_COMPRESSED_FULL, LAYOUT_COMPRESSED_COMPACT -> {
-                val info = runCatching { compressionOf(ino) }.getOrNull()
-                val detail = if (info != null) {
-                    "${info.algorithm}，${info.clusterBytes / 1024} KB 簇，${info.compressedBlocks} 个压缩块"
-                } else {
-                    "算法未知"
-                }
-                throw ErofsException("这条路径是压缩簇（$detail）：簇索引还没接上")
-            }
+            LAYOUT_COMPRESSED_FULL, LAYOUT_COMPRESSED_COMPACT -> return readCompressed(ino, length)
             LAYOUT_CHUNK -> throw ErofsException("这条路径是分块文件，读不了：需要 chunk 索引")
             else -> throw ErofsException("未知数据布局 ${ino.layout}")
         }
@@ -174,6 +170,308 @@ class ErofsReader(file: File) : Closeable {
         raf.seek(at)
         raf.readFully(head)
         return parseCompression(head, ino.rawBlock)
+    }
+
+
+    // ---- 压缩簇：lcluster 索引 → 物理簇 → lz4 解块 ----
+    //
+    // 这一段是照着 EROFS 内核/erofs-utils 的 zmap 逻辑实现的：
+    //   1. 每个逻辑簇（lcluster）在索引区有一条记录，说明它是原样数据（PLAIN）、
+    //      压缩块的头部（HEAD1），还是被前面某个压缩块覆盖的后续簇（NONHEAD）。
+    //   2. 索引区有两种排法：老的每簇 8 字节固定记录（layout 1），
+    //      新的把多条记录压成 4 字节/2 字节的小组（layout 3）。
+    //   3. HEAD 的物理簇可能含多个数据块（big pcluster），压缩块长度由紧随其后的
+    //      NONHEAD 记录里的 CBLKCNT 给出，或者退回一个逻辑簇。
+
+    private data class Record(
+        val type: Int,
+        val clusterOfs: Int = 0,
+        val pblk: Long = 0,
+        val compressedBlocks: Long = 0,
+        val delta0: Int = 0,
+        val delta1: Int = 0
+    )
+
+    private fun mapHeader(ino: Inode): ByteArray {
+        val at = (inlineOffset(ino) + 7) / 8 * 8
+        val head = ByteArray(8)
+        raf.seek(at)
+        raf.readFully(head)
+        return head
+    }
+
+    private fun readCompressed(ino: Inode, length: Int): ByteArray {
+        val head = mapHeader(ino)
+        val advise = u16(head, 4)
+        val types = head[6].toInt() and 0xFF
+        val primary = types and 0x0F
+        val secondary = (types ushr 4) and 0x0F
+        if (primary != ALG_LZ4 || (secondary != 0x0F && secondary != ALG_LZ4)) {
+            throw ErofsException("这条路径用的是 ${algorithmName(primary)}+${algorithmName(secondary)} 压缩，只接了 lz4")
+        }
+        if (head[7].toInt() and 0x80 != 0) {
+            // 整文件被搬进 packed inode 的镜像（mkfs -Efragments）：数据块和索引是交织排的，
+            // 目前只能给出位置，读不出来。
+            throw ErofsException("这条路径被搬进了 packed inode（片段镜像），暂不支持读取")
+        }
+        val bits = (head[7].toInt() and 0x07) + 12
+        if (bits !in 12..20) throw ErofsException("逻辑簇位数不合理：$bits")
+        val lsize = 1 shl bits
+        val logical = (ino.size + lsize - 1) / lsize
+        val out = ByteArray(length)
+        var lcn = 0L
+        // 顺序读整文件时，下一个压缩块紧挨着上一个；索引里算出来的块号越界时用它兜底。
+        var nextPblk = -1L
+        while (lcn < logical && lcn * lsize < length) {
+            val at = lcn * lsize
+            val rec = record(ino, advise, bits, lcn)
+            when (rec.type) {
+                TYPE_PLAIN -> {
+                    val take = minOf(lsize.toLong(), ino.size - at).toInt()
+                    val copy = minOf(take, length - at.toInt())
+                    val start = rec.pblk * blockSize + rec.clusterOfs
+                    raf.seek(start)
+                    val buf = ByteArray(copy)
+                    raf.readFully(buf)
+                    System.arraycopy(buf, 0, out, at.toInt(), copy)
+                    lcn++
+                }
+                TYPE_HEAD1 -> {
+                    val packedBlocks = compressedBlocksOf(ino, advise, bits, lcn, rec)
+                    val pblk = if (rec.pblk in 0 until totalBlocks && rec.pblk + packedBlocks <= totalBlocks) {
+                        rec.pblk
+                    } else {
+                        nextPblk
+                    }
+                    if (pblk < 0) throw ErofsException("簇 $lcn 的物理块号越界：${rec.pblk}")
+                    nextPblk = pblk + packedBlocks
+                    val packed = ByteArray((packedBlocks * blockSize).toInt())
+                    raf.seek(pblk * blockSize)
+                    if (pblk * blockSize + packed.size > raf.length()) {
+                        throw ErofsException("簇 $lcn 的压缩块超出镜像末尾（物理块 $pblk）")
+                    }
+                    raf.readFully(packed)
+                    // LZ4_0PADDING：压缩块靠块尾放、前面补零。老镜像没有这个特性位，
+                    // 数据就是从块首开始的，硬去零会把 token 吃掉。
+                    var margin = 0
+                    if (featureIncompat and INCOMPAT_LZ4_0PADDING != 0) {
+                        while (margin < packed.size && packed[margin].toInt() == 0) margin++
+                    }
+                    if (margin >= packed.size) throw ErofsException("簇 $lcn 的压缩块全是零，解不了")
+                    val bound = (length - at.toInt()).coerceAtLeast(1)
+                    val plain = try {
+                        Lz4Block.decompressTo(packed, margin, packed.size - margin, bound)
+                    } catch (e: Lz4Block.Lz4Exception) {
+                        throw ErofsException(
+                            "簇 $lcn 解压失败（物理块 $pblk，${packedBlocks} 块，起点 $margin）：${e.message}"
+                        )
+                    }
+                    val from = rec.clusterOfs
+                    val copy = minOf(plain.size - from, length - at.toInt())
+                    if (copy > 0) System.arraycopy(plain, from, out, at.toInt(), copy)
+                    // 一个 big pcluster 可以覆盖好几个逻辑簇，按实际解出的字节数往前跳。
+                    val covered = (at + (plain.size - from).toLong() + lsize - 1) / lsize
+                    lcn = maxOf(lcn + 1, covered)
+                }
+                TYPE_HEAD2 -> throw ErofsException("这条路径的第二段算法还没接：${algorithmName(secondary)}")
+                else -> lcn++ // NONHEAD 落在这里说明上一段已经覆盖过了，跳过
+            }
+        }
+        return out
+    }
+
+    private fun compressedBlocksOf(ino: Inode, advise: Int, bits: Int, lcn: Long, rec: Record): Long {
+        if (advise and ADVISE_BIG_PCLUSTER_1 == 0) return 1L shl (bits - BLOCK_SHIFT)
+        if (rec.compressedBlocks > 0) return rec.compressedBlocks
+        val next = record(ino, advise, bits, lcn + 1)
+        return when (next.type) {
+            TYPE_PLAIN, TYPE_HEAD1 -> 1L shl (bits - BLOCK_SHIFT)
+            TYPE_NONHEAD -> if (next.delta0 == 1 && next.compressedBlocks > 0) {
+                next.compressedBlocks
+            } else {
+                throw ErofsException("压缩块后面没有 CBLKCNT，长度算不出来（簇 $lcn）")
+            }
+            else -> throw ErofsException("压缩块后面是未知类型 ${next.type}（簇 $lcn）")
+        }
+    }
+
+    /** 一条 lcluster 记录。layout 3 走压缩索引，layout 1 走 8 字节固定记录。 */
+    private fun record(ino: Inode, advise: Int, bits: Int, lcn: Long, lookahead: Boolean = false): Record {
+        val inodeEnd = inodePos(ino.nid) + (if (ino.v1) 64 else 32) + xattrBytes(ino)
+        return if (ino.layout == LAYOUT_COMPRESSED_COMPACT) {
+            compactedRecord(inodeEnd, advise, bits, ino.size, lcn, lookahead)
+        } else {
+            legacyRecord(inodeEnd, advise, bits, ino.size, lcn)
+        }
+    }
+
+    private fun legacyRecord(inodeEnd: Long, advise: Int, bits: Int, size: Long, lcn: Long): Record {
+        val base = (inodeEnd + 7) / 8 * 8 + 16 // 8 字节 map header + 8 字节保留
+        val pos = base + lcn * 8
+        if (lcn < 0 || (size + (1L shl bits) - 1) / (1L shl bits) <= lcn) return Record(TYPE_PLAIN)
+        val buf = blockAt(pos)
+        val off = (pos % blockSize).toInt()
+        if (off + 8 > buf.size) throw ErofsException("压缩索引越界（簇 $lcn）")
+        val diAdvise = u16(buf, off)
+        val type = diAdvise and 0x03
+        return if (type == TYPE_NONHEAD) {
+            var delta0 = u16(buf, off + 4)
+            var compressed = 0L
+            if (delta0 and CBLKCNT != 0) {
+                if (advise and ADVISE_BIG_PCLUSTER_1 == 0) throw ErofsException("簇 $lcn 标了 CBLKCNT 但文件没开 big pcluster")
+                compressed = (delta0 and CBLKCNT.inv()).toLong()
+                delta0 = 1
+            }
+            Record(TYPE_NONHEAD, 1 shl bits, delta0 = delta0, delta1 = u16(buf, off + 6), compressedBlocks = compressed)
+        } else {
+            Record(type, u16(buf, off + 2), u32(buf, off + 4))
+        }
+    }
+
+    /**
+     * layout 3 的索引：4 字节记录按 2 条一组（8 字节组尾 4 字节是物理块号基准），
+     * 打开了 compacted_2B 时中间还有 16 条一组、每条 2 字节的紧凑段。
+     */
+    private fun compactedRecord(
+        inodeEnd: Long,
+        advise: Int,
+        bits: Int,
+        size: Long,
+        lcn: Long,
+        lookahead: Boolean
+    ): Record {
+        val lsize = 1L shl bits
+        val total = (size + lsize - 1) / lsize
+        if (lcn < 0 || lcn >= total) return Record(TYPE_PLAIN)
+        val ebase = (inodeEnd + 7) / 8 * 8 + 8
+        var initial4b = ((32 - ebase % 32) / 4).toInt()
+        if (initial4b == 8) initial4b = 0
+        val compacted2b = if (advise and ADVISE_COMPACTED_2B != 0 && initial4b < total) {
+            ((total - initial4b) / 16 * 16).toInt()
+        } else {
+            0
+        }
+        var shift: Int
+        var pos: Long
+        var index = lcn
+        if (index < initial4b) {
+            shift = 2
+            pos = ebase + index * 4
+        } else {
+            index -= initial4b
+            if (index < compacted2b) {
+                shift = 1
+                pos = ebase + initial4b * 4L + index * 2
+            } else {
+                index -= compacted2b
+                shift = 2
+                pos = ebase + initial4b * 4L + compacted2b * 2L + index * 4
+            }
+        }
+        return unpackCompacted(advise, bits, pos, shift, lookahead)
+    }
+
+    private fun unpackCompacted(advise: Int, bits: Int, pos: Long, shift: Int, lookahead: Boolean): Record {
+        val vcnt: Int
+        if (shift == 2 && bits <= 14) vcnt = 2
+        else if (shift == 1 && bits <= 12) vcnt = 16
+        else throw ErofsException("压缩索引的组合没接：${1 shl shift} 字节记录、${1 shl bits} 字节簇")
+        val big = advise and ADVISE_BIG_PCLUSTER_1 != 0
+        val loBits = maxOf(bits, 12) // 至少 12 位，CBLKCNT 在第 11 位
+        val encodeBits = ((vcnt shl shift) - 4) * 8 / vcnt
+        val buf = blockAt(pos)
+        val eofs = (pos % blockSize).toInt()
+        val base = eofs / (vcnt shl shift) * (vcnt shl shift)
+        var i = (eofs - base) shr shift
+
+        var (lo, type) = decodeCompacted(buf, base, encodeBits * i, loBits)
+        if (type == TYPE_NONHEAD) {
+            var delta1 = 0
+            if (lookahead) delta1 = compactedLaDistance(buf, base, encodeBits, vcnt, loBits, i)
+            if (lo and CBLKCNT != 0) {
+                if (!big) throw ErofsException("紧凑索引标了 CBLKCNT 但文件没开 big pcluster")
+                return Record(TYPE_NONHEAD, 1 shl bits, delta0 = 1, delta1 = delta1, compressedBlocks = (lo and CBLKCNT.inv()).toLong())
+            }
+            if (i + 1 != vcnt) {
+                return Record(TYPE_NONHEAD, 1 shl bits, delta0 = lo, delta1 = delta1)
+            }
+            // 一组里的最后一条存的是到下个 HEAD 的距离，前一条才是回看距离。
+            val (prevLo, prevType) = decodeCompacted(buf, base, encodeBits * (i - 1), loBits)
+            val d0 = when {
+                prevType != TYPE_NONHEAD -> 0
+                prevLo and CBLKCNT != 0 -> 1
+                else -> prevLo
+            }
+            return Record(TYPE_NONHEAD, 1 shl bits, delta0 = d0 + 1, delta1 = delta1)
+        }
+
+        var nblk = 0L
+        if (!big) {
+            nblk = 1
+            while (i > 0) {
+                i--
+                val (l, t) = decodeCompacted(buf, base, encodeBits * i, loBits)
+                if (t == TYPE_NONHEAD) i -= l
+                if (i >= 0) nblk++
+            }
+        } else {
+            while (i > 0) {
+                i--
+                val (l, t) = decodeCompacted(buf, base, encodeBits * i, loBits)
+                if (t == TYPE_NONHEAD) {
+                    if (l and CBLKCNT != 0) {
+                        i--
+                        nblk += (l and CBLKCNT.inv()).toLong()
+                        continue
+                    }
+                    if (l <= 1) throw ErofsException("紧凑索引里的回看距离不合法：$l")
+                    i -= l - 2
+                    continue
+                }
+                nblk++
+            }
+        }
+        val tail = base + (vcnt shl shift) - 4
+        val pblk = u32(buf, tail) + nblk
+        return Record(type, lo, pblk)
+    }
+
+    private fun compactedLaDistance(buf: ByteArray, base: Int, encodeBits: Int, vcnt: Int, loBits: Int, start: Int): Int {
+        var i = start
+        var d1 = 0
+        var lo: Int
+        do {
+            val (l, t) = decodeCompacted(buf, base, encodeBits * i, loBits)
+            lo = l
+            if (t != TYPE_NONHEAD) return d1
+            d1++
+            i++
+        } while (i < vcnt)
+        if (lo and CBLKCNT == 0) d1 += lo - 1
+        return d1
+    }
+
+    /** 一条记录的小端位域：低位是值，接着 2 位是类型。 */
+    private fun decodeCompacted(buf: ByteArray, base: Int, bitPos: Int, loBits: Int): Pair<Int, Int> {
+        val at = base + bitPos / 8
+        if (at + 4 > buf.size) throw ErofsException("压缩索引越过块尾")
+        val v = (u32(buf, at) ushr (bitPos and 7)).toInt()
+        val lo = v and ((1 shl loBits) - 1)
+        val type = (v ushr loBits) and 0x03
+        return lo to type
+    }
+
+    private fun xattrBytes(ino: Inode): Int =
+        if (ino.xattrIcount == 0) 0 else 12 + (ino.xattrIcount - 1) * 4
+
+    private fun blockAt(pos: Long): ByteArray {
+        val start = pos / blockSize * blockSize
+        val buf = ByteArray(blockSize)
+        raf.seek(start)
+        val want = minOf(blockSize.toLong(), raf.length() - start)
+        if (want <= 0) throw ErofsException("压缩索引超出文件")
+        raf.readFully(buf, 0, want.toInt())
+        return buf
     }
 
     private fun inlineOffset(ino: Inode): Long {
@@ -226,10 +524,21 @@ class ErofsReader(file: File) : Closeable {
         const val LAYOUT_COMPRESSED_COMPACT = 3
         const val LAYOUT_CHUNK = 4
 
+        private const val ALG_LZ4 = 0
+        private const val BLOCK_SHIFT = 12
+        private const val TYPE_PLAIN = 0
+        private const val TYPE_HEAD1 = 1
+        private const val TYPE_NONHEAD = 2
+        private const val TYPE_HEAD2 = 3
+        private const val CBLKCNT = 1 shl 11
+        private const val ADVISE_COMPACTED_2B = 0x0001
+        private const val ADVISE_BIG_PCLUSTER_1 = 0x0002
+
         private const val INCOMPAT_LZ4_0PADDING = 0x1
         private const val INCOMPAT_COMPR_CFGS = 0x2
-        private const val INCOMPAT_CHUNKED_FILE = 0x8
-        private const val INCOMPAT_FRAGMENTS = 0x40
+        private const val INCOMPAT_CHUNKED_FILE = 0x4
+        private const val INCOMPAT_ZTAILPACKING = 0x10
+        private const val INCOMPAT_FRAGMENTS = 0x20
 
         /**
          * map header（z_erofs_map_header）：
@@ -242,7 +551,8 @@ class ErofsReader(file: File) : Closeable {
             val types = header[6].toInt() and 0xFF
             val primary = types and 0x0F
             val secondary = (types ushr 4) and 0x0F
-            val bits = (header[7].toInt() and 0x0F) + 12
+            // h_clusterbits：低 3 位是逻辑簇位数减 12，bit7 表示整文件搬进 packed inode。
+            val bits = (header[7].toInt() and 0x07) + 12
             if (bits !in 12..20) return null
             return Compression(
                 algorithm = algorithmName(primary),

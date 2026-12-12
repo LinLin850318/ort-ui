@@ -117,3 +117,12 @@ EROFS 读取（已完成）→ ADB 端口转发（已完成）→ 快照（QMP�
 - 镜像详情页新增「分区写回」：识别 super 后列出实际分区（名字 + 已分配大小），选一个新镜像写回指定分区，写入后剩余空间清零；写回只改文件数据，不动 super 的 metadata，超容量直接在界面报错。
 - 控制条新增「回滚」：从 QEMU `info snapshots` 读出快照列表，点哪个就 `loadvm` 回滚到哪个，回滚后自动同步暂停状态。
 - 新增 `QmpSnapshots.parse`（HMP 表格解析）与单测 3 条；清理 `BootActivity` 里重复的导入。
+
+## vc18 追加：EROFS 压缩镜像真正能读了
+
+- `ErofsReader` 补上 lcluster 索引：老式 8 字节固定记录（layout 1）与新的 4 字节 / 2 字节紧凑组（layout 3）两套都实现，含 `compacted_4b_initial` 对齐、`CBLKCNT`、回看距离（delta0/delta1）与 big pcluster 的块数推导。
+- 压缩块按 `LZ4_0PADDING` 特性分别处理：新镜像数据靠块尾、前面补零；老镜像从块首开始、尾部补零，且要容忍尾部补零（否则会把补出来的零读成"距离 0 的匹配"）。
+- 修正三个真错误：`h_clusterbits` 只有低 3 位是簇位数（bit7 是 packed inode 标记）；`INCOMPAT_CHUNKED_FILE` 应为 0x4、`INCOMPAT_FRAGMENTS` 应为 0x20（原来写成 0x8/0x40）；`Compression` 里原本把"压缩块数"当成逻辑簇大小展示。
+- 结果：lz4 压缩的 system.img 里 `build.prop`、`vendor/.../hdf_devices.hcb` 现在能读出来，`ImageContents` 的 Android / OpenHarmony 判定和 HDF 计数在压缩镜像上也有依据了。
+- 夹具是真实 `mkfs.erofs 1.8.2` 产出的四张镜像（16 KB 物理簇、1 块物理簇、老式索引、fragments），生成命令写在 `tools/make_erofs_lz4_fixtures.sh`。
+- 未支持并明确报错：packed inode（`-Efragments`）里整文件搬走的情况——这类镜像的数据块与索引交织，目前只报"不支持读取"，不会返回错内容；`z_erofs` 的 chunk 文件、lzma/zstd/deflate 压缩同样明确报错。
