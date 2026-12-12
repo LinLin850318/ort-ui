@@ -119,6 +119,47 @@ class BootActivity : ComponentActivity() {
                         BasicText(notice, style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 17.sp))
                     }
                 }
+                var porting by remember { mutableStateOf<com.ortui.data.PortedRomAdvisor.Report?>(null) }
+                androidx.compose.runtime.LaunchedEffect(image.id, scanKey) {
+                    porting = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { com.ortui.data.PortedRomAdvisor.scan(files) }.getOrNull()
+                    }
+                }
+                porting?.let { report ->
+                    Spacer(Modifier.height(12.dp))
+                    GlassPanel(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp)) {
+                            BasicText(
+                                "移植体检 · ${report.verdict()}",
+                                style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            )
+                            if (report.romDevice.isNotBlank() || report.romSdk > 0) {
+                                Spacer(Modifier.height(4.dp))
+                                BasicText(
+                                    listOf(report.romBrand, report.romDevice)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" ")
+                                        .ifBlank { "来源机型未知" } +
+                                        " · SDK ${report.romSdk} · ${report.romPlatform.ifBlank { "平台未知" }}",
+                                    style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                )
+                            }
+                            report.findings.forEach { finding ->
+                                val color = when (finding.level) {
+                                    com.ortui.data.PortedRomAdvisor.Level.BLOCKER -> Color(0xFFFF8A80)
+                                    com.ortui.data.PortedRomAdvisor.Level.WARN -> Color(0xFFFFB86B)
+                                    com.ortui.data.PortedRomAdvisor.Level.OK -> Jade
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                BasicText("● ${finding.title}", style = TextStyle(color = color, fontSize = 11.sp))
+                                BasicText(
+                                    finding.detail,
+                                    style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp)
+                                )
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 BasicText("图形路线", style = TextStyle(color = TextMuted, fontSize = 10.sp))
                 Spacer(Modifier.height(6.dp))

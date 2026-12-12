@@ -179,3 +179,15 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
   - 换分辨率时 `allocate()` 清空纹理并强制整帧重传一次。
 - 界面：GLES 模式下工具栏显示 `GLES Nfps`，切换仍是一键，不重连 VNC。
 - 测试：`FrameDirtyTest` 7 条（合并、取走清空、边界裁剪、越界丢弃、整帧）；全量 170 条通过。
+
+## versionCode 22 — 跨机移植包（酷安/社区修改版）体检
+
+这类包的实质：system 来自另一台手机，带着原机的 vendor HAL、GPU 驱动、内核 dtb。之前只能把它当普通 Android 镜像导入，出了问题没有解释。这一版把判断依据写进启动页。
+
+- `PortedRomAdvisor`（新）：从拆好的镜像里读**真实** `build.prop`（`ImageContents.androidProps`，ext4/erofs 都走），不认包名。输出 `Report(brand, device, sdk, platform, partitions, findings)`，三档结论：
+  - `BLOCKER`：vendor 指向真机 SoC（qcom/msm/sm8/mtk/exynos/kirin/tensor…）、只有 32 位 ABI。
+  - `WARN`：boot.img 是原机内核（dts/dtb 对不上 virt）、缺 boot.img、SDK ≥ 31 需要 5.4+ 内核、`user` 版不可调试、system/vendor 品牌不一致。
+  - `OK`：goldfish/ranchu/virt 平台、super.img 动态分区、带 vbmeta（本引擎不走 verified boot）。
+- 启动页新增「移植体检」卡片：一句话结论 + 来源机型/SDK/平台 + 每条依据。`androidProps` 读镜像是 I/O，放在 `Dispatchers.IO` 跑，切图或重新检查时自动重算。
+- 分区名归一化：`system_a.img / vendor_a.img / boot_a.img` 都按 `system / vendor / boot` 计。
+- 测试：`PortedRomAdvisorTest` 12 条（真机 SoC 判 blocker、goldfish 放行、32 位 ABI、缺 boot、原机内核、SDK 31、super/vbmeta、无属性兜底、user 版、分区归一化、品牌不一致、字段透出）。全量 182 条通过。
