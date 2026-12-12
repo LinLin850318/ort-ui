@@ -6,7 +6,8 @@ import java.io.File
  * 从分区镜像里读出"它是谁"：build.prop、fstab、HDF 的设备描述。
  *
  * 这些信息原本只能靠猜文件名或看 zip 里的条目，而真正的判据在镜像内部。安卓应用没有
- * mount 权限，所以走 [Ext4Reader]；读不到就返回空，绝不用文件名兜底。
+ * mount 权限，所以走 [Ext4Reader] 与 [ErofsReader]（Android 12 之后这两个是主流）；两种都读
+ * 不到就返回空，绝不用文件名兜底。
  */
 object ImageContents {
 
@@ -27,28 +28,52 @@ object ImageContents {
     /** system.img 里的 build.prop：`/system/build.prop`、`/build.prop` 都试。 */
     fun androidProps(image: File): Map<String, String> {
         if (!image.isFile) return emptyMap()
-        return runCatching {
+        val text = propText(image) ?: return emptyMap()
+        return parseProps(text)
+    }
+
+    /** build.prop 的原文：先 ext4，再 erofs。两边都没有就 null。 */
+    fun propText(image: File): String? {
+        val candidates = listOf("system/build.prop", "build.prop", "etc/build.prop")
+        runCatching {
             Ext4Reader(image).use { reader ->
-                val text = listOf("system/build.prop", "build.prop", "etc/build.prop")
-                    .firstNotNullOfOrNull { reader.readText(it, 512 * 1024) }
-                    ?: return emptyMap()
-                parseProps(text)
+                candidates.firstNotNullOfOrNull { reader.readText(it, 512 * 1024) }?.let { return it }
             }
-        }.getOrDefault(emptyMap())
+        }
+        runCatching {
+            ErofsReader(image).use { reader ->
+                candidates.firstNotNullOfOrNull { reader.readText(it, 512 * 1024) }?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** 镜像是什么文件系统：给导入结果加一句实话，别只写"镜像"。 */
+    fun fileSystem(image: File): String = when {
+        ErofsReader.isErofs(image) -> "erofs"
+        else -> ImageProbe.of(image).fs
     }
 
     /** vendor.img 里 HDF 的编译产物个数；`.hcb` 在 `etc/hdfconfig` 下。 */
     fun hdfCount(vendor: File): Int {
         if (!vendor.isFile) return -1
-        return runCatching {
+        val dirs = listOf("etc/hdfconfig", "system/etc/hdfconfig", "vendor/etc/hdfconfig")
+        runCatching {
             Ext4Reader(vendor).use { reader ->
-                val dir = listOf("etc/hdfconfig", "system/etc/hdfconfig", "vendor/etc/hdfconfig")
-                    .firstOrNull { reader.lookup(it)?.let { ino -> reader.isDirectory(ino) } == true }
+                val dir = dirs.firstOrNull { reader.lookup(it)?.let { ino -> reader.isDirectory(ino) } == true }
                     ?: return -1
                 val inode = reader.lookup(dir) ?: return -1
-                reader.list(inode).count { it.name.endsWith(".hcb", true) }
+                return reader.list(inode).count { it.name.endsWith(".hcb", true) }
             }
-        }.getOrDefault(-1)
+        }
+        runCatching {
+            ErofsReader(vendor).use { reader ->
+                val dir = dirs.firstOrNull { reader.lookup(it)?.isDirectory == true } ?: return -1
+                val inode = reader.lookup(dir) ?: return -1
+                return reader.entries(inode).count { it.name.endsWith(".hcb", true) }
+            }
+        }
+        return -1
     }
 
     /** 一份镜像集合的整体判断，给导入流程用。 */
@@ -66,7 +91,7 @@ object ImageContents {
             when {
                 hdf > 0 -> add("vendor 内有 $hdf 个 HDF 配置（.hcb），可以按 virt 板级启动")
                 hdf == 0 -> add("vendor 里有 hdfconfig 目录但没有 .hcb：HDF 不完整")
-                vendor != null -> add("vendor 不是可读的 ext4，无法确认 HDF")
+                vendor != null -> add("vendor 既不是可读的 ext4 也不是 erofs，无法确认 HDF")
             }
         }.joinToString("；")
         return Facts(props, hdf, note)

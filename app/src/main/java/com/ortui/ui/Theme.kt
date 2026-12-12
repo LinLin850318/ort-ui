@@ -47,34 +47,34 @@ data class OrtPalette(
 
 val DarkPalette = OrtPalette(
     dark = true,
-    accent = Color(0xFF3DE8B0),
-    background = Color(0xFF07090B),
-    surface = Color(0xFF101317),
-    card = Color(0xFF15191E),
-    line = Color(0xFF252B31),
-    textMain = Color(0xFFF2F5F4),
-    textMuted = Color(0xFF8B969D),
-    panelTop = Color(0xFF191E24),
-    panelBottom = Color(0xFF101419),
+    accent = Color(0xFF3D8BFF),
+    background = Color(0xFF070A10),
+    surface = Color(0xFF0E131B),
+    card = Color(0xFF121924),
+    line = Color(0xFF222B38),
+    textMain = Color(0xFFF2F6FC),
+    textMuted = Color(0xFF8A98AB),
+    panelTop = Color(0xFF161E29),
+    panelBottom = Color(0xFF0E141D),
     panelLine = Color(0x0EFFFFFF),
-    backdropA = Color(0x263DE8B0),
+    backdropA = Color(0x263D8BFF),
     backdropB = Color(0x1A4C8DFF),
     scanline = Color(0x05FFFFFF)
 )
 
 val LightPalette = OrtPalette(
     dark = false,
-    accent = Color(0xFF0E8F6E),
-    background = Color(0xFFF4F6F5),
+    accent = Color(0xFF1668E3),
+    background = Color(0xFFF4F7FB),
     surface = Color(0xFFFFFFFF),
     card = Color(0xFFFFFFFF),
-    line = Color(0xFFDCE3E0),
-    textMain = Color(0xFF101614),
-    textMuted = Color(0xFF5C6A66),
+    line = Color(0xFFDCE4EF),
+    textMain = Color(0xFF0E141C),
+    textMuted = Color(0xFF5A6779),
     panelTop = Color(0xFFFFFFFF),
-    panelBottom = Color(0xFFF1F5F3),
+    panelBottom = Color(0xFFF0F4FA),
     panelLine = Color(0x14000000),
-    backdropA = Color(0x1F0E8F6E),
+    backdropA = Color(0x1F1668E3),
     backdropB = Color(0x140C5FD0),
     scanline = Color(0x08000000)
 )
@@ -87,7 +87,7 @@ val LocalOrtDarkTheme = staticCompositionLocalOf<Boolean?> { null }
 // Palette-backed colours. Each is read inside composition, so a light/dark switch
 // re-renders every caller; the raw constants below stay for the COUI scheme tables.
 val Jade: Color @Composable @ReadOnlyComposable get() = LocalOrtPalette.current.accent
-val JadeDeep: Color @Composable @ReadOnlyComposable get() = if (LocalOrtPalette.current.dark) Color(0xFF0B6B55) else Color(0xFF0A6E57)
+val JadeDeep: Color @Composable @ReadOnlyComposable get() = if (LocalOrtPalette.current.dark) Color(0xFF11408F) else Color(0xFF0F55C0)
 val Ink: Color @Composable @ReadOnlyComposable get() = LocalOrtPalette.current.background
 val InkRaised: Color @Composable @ReadOnlyComposable get() = LocalOrtPalette.current.surface
 val InkCard: Color @Composable @ReadOnlyComposable get() = LocalOrtPalette.current.card
@@ -104,7 +104,7 @@ private val DarkScheme = CouiColorScheme(
     onSurfaceVariant = DarkPalette.textMuted,
     outlineVariant = DarkPalette.line,
     accentOnSurface = DarkPalette.accent,
-    menuSurface = Color(0xFF1A1F24),
+    menuSurface = Color(0xFF151D28),
     checkboxAccent = DarkPalette.accent,
     menuCheckboxAccent = DarkPalette.accent,
     background = DarkPalette.background,
@@ -120,7 +120,7 @@ private val LightScheme = CouiColorScheme(
     onSurfaceVariant = LightPalette.textMuted,
     outlineVariant = LightPalette.line,
     accentOnSurface = LightPalette.accent,
-    menuSurface = Color(0xFFF7FAF8),
+    menuSurface = Color(0xFFF7FAFF),
     checkboxAccent = LightPalette.accent,
     menuCheckboxAccent = LightPalette.accent,
     background = LightPalette.background,
@@ -162,7 +162,7 @@ fun OrtBackdrop() {
             brush = Brush.radialGradient(
                 colors = listOf(
                     palette.backdropA,
-                    if (palette.dark) Color(0x080A2B24) else Color(0x060E8F6E),
+                    if (palette.dark) Color(0x080A1A3A) else Color(0x061668E3),
                     Color.Transparent
                 ),
                 center = Offset(size.width * (0.15f + drift * 0.08f), -size.height * 0.05f),

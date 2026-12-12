@@ -317,3 +317,26 @@ fun TerminalLine(text: String, color: Color = TextMuted) {
         )
     )
 }
+
+/** 进度条：导入页、ROM 市场共用一套，别各画一个。 */
+@Composable
+fun OrtProgressBar(value: Int, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(5.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(LocalOrtPalette.current.line.copy(alpha = 0.55f))
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth(value.coerceIn(0, 100) / 100f)
+                .height(5.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Jade, Jade.copy(alpha = 0.62f))
+                    )
+                )
+        )
+    }
+}

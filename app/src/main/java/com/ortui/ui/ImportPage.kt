@@ -322,7 +322,7 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    ProgressBar(progress)
+                    OrtProgressBar(progress)
                     Spacer(Modifier.height(10.dp))
                     ActionButton(
                         text = "取消",
@@ -479,24 +479,6 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ProgressBar(value: Int) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(5.dp)
-            .clip(RoundedCornerShape(3.dp))
-            .background(Color.White.copy(alpha = 0.07f))
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth(value.coerceIn(0, 100) / 100f)
-                .height(5.dp)
-                .background(Brush.horizontalGradient(listOf(Jade, Color(0xFF25B993))))
-        )
     }
 }
 

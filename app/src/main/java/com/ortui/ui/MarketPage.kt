@@ -1,6 +1,8 @@
 package com.ortui.ui
 
+import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -44,6 +46,8 @@ import com.ortui.OrtApp
 import com.ortui.data.RomImporter
 import com.ortui.data.RomMarket
 import com.ortui.model.human
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
@@ -59,7 +63,9 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
     val config by app.config.state.collectAsState()
     val main = remember { Handler(Looper.getMainLooper()) }
 
-    var indexUrl by rememberSaveable { mutableStateOf("") }
+    val prefs = remember { context.getSharedPreferences("ort-market", Context.MODE_PRIVATE) }
+    var saved by remember { mutableStateOf(savedSources(prefs)) }
+    var indexUrl by rememberSaveable { mutableStateOf(saved.firstOrNull()?.second.orEmpty()) }
     var remote by remember { mutableStateOf<List<RomMarket.Entry>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("内置 ${RomMarket.builtin.size} 个官方来源；索引填了直链才能下载") }
@@ -171,10 +177,14 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                     ) { pull(indexUrl) }
                     Spacer(Modifier.size(10.dp))
                     ActionButton(
-                        text = "收起",
+                        text = "保存此索引",
                         modifier = Modifier.weight(1f),
-                        primary = false
-                    ) { onClose() }
+                        primary = false,
+                        enabled = !busy && indexUrl.isNotBlank()
+                    ) {
+                        saved = rememberSource(prefs, saved, indexUrl)
+                        status = if (saved.any { it.second == indexUrl }) "已保存索引" else "这条已经在列表里"
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 BasicText(
@@ -183,7 +193,50 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                 )
                 if (busy) {
                     Spacer(Modifier.height(8.dp))
-                    Bar(progress)
+                    OrtProgressBar(progress)
+                }
+            }
+        }
+
+        if (saved.isNotEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            SectionLabel("常用索引", "${saved.size} SOURCES")
+            saved.forEachIndexed { index, source ->
+                if (index > 0) Spacer(Modifier.height(8.dp))
+                GlassPanel(Modifier.fillMaxWidth()) {
+                    Column {
+                        BasicText(
+                            source.first,
+                            style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                            maxLines = 1
+                        )
+                        BasicText(
+                            source.second,
+                            style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace),
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ActionButton(
+                                text = "载入",
+                                modifier = Modifier.weight(1f),
+                                enabled = !busy
+                            ) {
+                                indexUrl = source.second
+                                pull(source.second)
+                            }
+                            Spacer(Modifier.size(10.dp))
+                            ActionButton(
+                                text = "删除",
+                                modifier = Modifier.weight(1f),
+                                primary = false,
+                                enabled = !busy
+                            ) {
+                                saved = forgetSource(prefs, saved, source.second)
+                                status = "已删除 ${source.first}"
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -270,20 +323,42 @@ private fun EntryCard(entry: RomMarket.Entry, busy: Boolean, onAction: () -> Uni
     }
 }
 
-@Composable
-private fun Bar(value: Int) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(5.dp)
-            .clip(RoundedCornerShape(3.dp))
-            .background(Color.White.copy(alpha = 0.07f))
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth(value.coerceIn(0, 100) / 100f)
-                .height(5.dp)
-                .background(Brush.horizontalGradient(listOf(Jade, Color(0xFF25B993))))
-        )
+/** 常驻的索引列表：一份 JSON，读写都在这里，界面只拿 List。 */
+private fun savedSources(prefs: SharedPreferences): List<Pair<String, String>> = runCatching {
+    val raw = prefs.getString("sources", "[]") ?: "[]"
+    val arr = JSONArray(raw)
+    List(arr.length()) { i ->
+        val o = arr.getJSONObject(i)
+        o.optString("title").ifBlank { "索引 $i" } to o.optString("url")
+    }.filter { it.second.isNotBlank() }
+}.getOrDefault(emptyList())
+
+private fun writeSources(prefs: SharedPreferences, list: List<Pair<String, String>>) {
+    val arr = JSONArray()
+    list.forEach { (title, url) ->
+        arr.put(JSONObject().put("title", title).put("url", url))
     }
+    prefs.edit().putString("sources", arr.toString()).apply()
+}
+
+private fun rememberSource(
+    prefs: SharedPreferences,
+    current: List<Pair<String, String>>,
+    url: String
+): List<Pair<String, String>> {
+    if (current.any { it.second == url }) return current
+    val title = runCatching { Uri.parse(url).host ?: "索引" }.getOrDefault("索引")
+    val next = current + (title to url)
+    writeSources(prefs, next)
+    return next
+}
+
+private fun forgetSource(
+    prefs: SharedPreferences,
+    current: List<Pair<String, String>>,
+    url: String
+): List<Pair<String, String>> {
+    val next = current.filterNot { it.second == url }
+    writeSources(prefs, next)
+    return next
 }

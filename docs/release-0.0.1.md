@@ -29,6 +29,43 @@
 | 状态栏/overlay | QEMU 里没有容器系统，overlay 无对象可套 |
 | 免挂载读镜像 | 已用 Kotlin ext4 读取实现（1.5.0） |
 
+## 追加：EROFS 读取
+
+`data/ErofsReader.kt`：超级块（magic `0xE0F5E1E2` @1024、blocksize bits、meta_blkaddr、root_nid）、
+v0/v1 两种 inode、flat-plain 与 flat-inline 两种数据布局、目录项、软链接。压缩簇（lz4/lzma）与
+chunk 文件**不假装能读**：直接抛 `ErofsException` 说明原因。
+
+接进 `ImageContents`：`build.prop` 先走 ext4 再走 erofs；`hdfCount` 两条通道都试；`fileSystem()`
+返回镜像真实文件系统。
+
+测试：`tools/make_erofs_fixture.py` 按格式手写了一张 20 KB 镜像（根目录内联、两层子目录内联、
+三个 plain 文件），`ErofsReaderTest` 5 条断言全过——超级块、目录遍历、按路径读文件、经
+`ImageContents` 取 props 与 HDF 计数、非 erofs 文件被拒绝而不是猜。
+
+同时修了一个真问题：`Ext4ReaderTest` 之前一直是"跳过"状态（`mke2fs` 不存在于测试进程 PATH，
+且镜像写在源目录里导致 mke2fs 自我拷贝失败），现在按绝对路径找工具、镜像写到源目录之外，
+2 条断言真跑真过。
+
+## 追加：蓝色主题与 UI 一致性
+
+- 主色 `#3D8BFF`（深色）/ `#1668E3`（浅色），暗色底改为偏蓝中性（`#070A10 / #0E131B / #121924`），
+  浅色底 `#F4F7FB`，面板、描边、菜单一起换，避免只换强调色导致的"绿蓝混杂"。
+- 进度条统一为 `Components.OrtProgressBar`，导入页与 ROM 市场共用一套，不再各画一个。
+
+## 追加：ROM 市场支持多来源
+
+索引地址可保存为常用来源（`ort-market` prefs，JSON 落盘），支持载入 / 删除，默认预填上次保存的
+第一条。任何公开的 JSON 索引都能接入。
+
+## 未做与原因（明确写在这里）
+
+- **接入 AndVM 自己的 ROM 市场接口**：那是混淆 dex 里的私有接口，依赖其签名与密钥，随时失效，
+  属于对其服务端的未公开调用。不抓。市场做成可配置索引，公开索引都能接。
+- **把 AndVM 的容器运行时整包塞进来**：`libandvm_andbox_net.so`、`guest_init`、`gfxstream_backend`、
+  `*-hidl.zip`、overlay APK 绑定 andbox 容器框架与特定 Android ABI，本应用跑 QEMU，guest 侧是
+  virtio 设备，加载即崩。等价能力走 virtio 路线。
+- 来源与授权说明按新要求**只在仓库里完整披露**：见根目录 `NOTICE.md`；应用界面不出现第三方名称。
+
 ## 下一步
 
 EROFS 读取 → super 动态分区写回 → ADB 端口转发 → 快照 UI。按这个顺序做，每步都能在真机上验证，不写"已支持"。

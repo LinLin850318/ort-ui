@@ -14,16 +14,17 @@ import java.io.File
  */
 class Ext4ReaderTest {
 
-    private fun tool(name: String): Boolean =
-        runCatching {
-            ProcessBuilder("sh", "-c", "command -v $name").start().waitFor() == 0
-        }.getOrDefault(false)
+    /** 单测进程的 PATH 里常常没有 /usr/sbin，所以按绝对路径找，找不到才算没有。 */
+    private fun mke2fs(): String? = listOf(
+        "/usr/sbin/mke2fs", "/sbin/mke2fs", "/usr/bin/mke2fs", "/bin/mke2fs"
+    ).firstOrNull { File(it).canExecute() }
 
     private fun image(root: File): File {
-        val img = File(root, "system.img")
+        // 镜像必须写在源目录之外：写在里面 mke2fs 会把自己当素材拷，直接块不足。
+        val img = File(root.parentFile ?: root, "img-${System.nanoTime()}.ext4")
         val ok = runCatching {
             ProcessBuilder(
-                "mke2fs", "-q", "-t", "ext4", "-b", "1024", "-d", root.absolutePath,
+                mke2fs()!!, "-q", "-t", "ext4", "-b", "1024", "-d", root.absolutePath,
                 "-F", img.absolutePath, "16384"
             ).redirectErrorStream(true).start().waitFor()
         }.getOrDefault(-1)
@@ -33,7 +34,7 @@ class Ext4ReaderTest {
 
     @Test
     fun `build prop inside the image is read the way the importer needs it`() {
-        assumeTrue("没有 mke2fs", tool("mke2fs"))
+        assumeTrue("没有 mke2fs", mke2fs() != null)
         val root = File.createTempFile("ext4-", "-root").let { it.delete(); it.mkdirs(); it }
         File(root, "system").mkdirs()
         File(root, "system/build.prop").writeText(
@@ -59,7 +60,7 @@ class Ext4ReaderTest {
 
     @Test
     fun `hdf config count comes from the vendor image, not from a name`() {
-        assumeTrue("没有 mke2fs", tool("mke2fs"))
+        assumeTrue("没有 mke2fs", mke2fs() != null)
         val root = File.createTempFile("ext4-", "-vendor").let { it.delete(); it.mkdirs(); it }
         File(root, "etc/hdfconfig").mkdirs()
         File(root, "etc/hdfconfig/device_info.hcb").writeBytes(ByteArray(64))
@@ -67,9 +68,14 @@ class Ext4ReaderTest {
         val img = image(root)
 
         assertEquals(2, ImageContents.hdfCount(img))
-        // 一个没有 hdfconfig 的镜像必须是 0，而不是"看起来像"就当成有。
-        val empty = File(root, "empty").apply { mkdirs() }
-        val other = image(empty)
-        assertEquals(0, ImageContents.hdfCount(other))
+
+        // 目录存在但里面没有 .hcb：0，表示"HDF 配置不完整"。
+        val bare = File.createTempFile("ext4-", "-bare").let { it.delete(); it.mkdirs(); it }
+        File(bare, "etc/hdfconfig").mkdirs()
+        assertEquals(0, ImageContents.hdfCount(image(bare)))
+
+        // 根本没有 hdfconfig 目录：-1，表示"没有/读不到"，不是"有 0 个"。
+        val none = File.createTempFile("ext4-", "-none").let { it.delete(); it.mkdirs(); it }
+        assertEquals(-1, ImageContents.hdfCount(image(none)))
     }
 }
