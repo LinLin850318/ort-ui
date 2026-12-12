@@ -271,3 +271,13 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 **测试**：新增 `StorageGuardReclaimTest` 6 条、`IntegrityCheckTest` 5 条；全量 208 条通过。
 
 **仍未做（说清楚）**：真正的 guest 侧 HAL 设备模型（virtio-snd/virtio-camera/传感器）需要新 QEMU 设备模型 + guest 驱动；AndVM 的 gVisor 容器运行时是另一套 ABI，不可拼接。这两项不在本轮范围。
+
+## vc27（0.0.1）
+
+- super / product 以 **sparse** 格式存放时不再整份展开成临时 raw：新增 `ImageSource`（`RawImageSource` / `SparseImageSource`），liblp metadata 与 extent 读取直接走逻辑偏移，RAW / FILL / DON'T CARE / CRC32 四种 chunk 即时展开。此前展开需要第二份 8–12 GB 空间，空间不够时只写出几 MB 就失败（「解到 8 MB 就卡住」）就是这个原因。
+- 线刷包里单独出现的 sparse `product.img`、`vendor.img` 等在空间足够时自动展开成 raw 并保留原名；空间不足只记录原因，绝不写半张镜像。
+- sparse super 明确拒绝原位写回（`writeBack` 会提示先转 raw），避免把改写写进错误块布局。
+- 新增 `SparseImageSourceTest` 4 条（RAW/FILL/DONT CARE 读取、跨 chunk 读取、越界与写入拒绝、raw 判定）。总计 212 条用例通过。
+- 市场开发者录入（长按「ROM 市场」标题 + 密码 `Snowy`）：名称 / 厂商 / 版本 / 大小 / Android / 标签 / 直链 / 介绍 + 最多 6 张截图，写入 Gitee `Xie-2010/ort-ui-config` 的 `roms.json`，图片存 `roms/` 目录。
+- 主色改为浅蓝（dark accent `#7DD3FC`、light accent `#2AA7DB`），市场页在密码弹层与录入面板打开时对页面做 18dp 动态模糊。
+

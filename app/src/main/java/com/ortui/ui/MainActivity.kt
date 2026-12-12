@@ -121,6 +121,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     tag = if (consoleOpen) "LIVE" else null,
                                     navigation = if (consoleOpen || marketOpen) back else null,
+                                    onTitleLongPress = if (marketOpen) ({ MarketAdminGate.request() }) else null,
                                 )
                             }
                         },

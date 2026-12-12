@@ -47,8 +47,8 @@ data class OrtPalette(
 
 val DarkPalette = OrtPalette(
     dark = true,
-    accent = Color(0xFF3D8BFF),
-    background = Color(0xFF070A10),
+    accent = Color(0xFF7DD3FC),
+    background = Color(0xFF061018),
     surface = Color(0xFF0E131B),
     card = Color(0xFF121924),
     line = Color(0xFF222B38),
@@ -57,15 +57,15 @@ val DarkPalette = OrtPalette(
     panelTop = Color(0xFF161E29),
     panelBottom = Color(0xFF0E141D),
     panelLine = Color(0x0EFFFFFF),
-    backdropA = Color(0x263D8BFF),
-    backdropB = Color(0x1A4C8DFF),
+    backdropA = Color(0x267DD3FC),
+    backdropB = Color(0x1A5EC8F0),
     scanline = Color(0x05FFFFFF)
 )
 
 val LightPalette = OrtPalette(
     dark = false,
-    accent = Color(0xFF1668E3),
-    background = Color(0xFFF4F7FB),
+    accent = Color(0xFF2AA7DB),
+    background = Color(0xFFF2F8FC),
     surface = Color(0xFFFFFFFF),
     card = Color(0xFFFFFFFF),
     line = Color(0xFFDCE4EF),
@@ -74,8 +74,8 @@ val LightPalette = OrtPalette(
     panelTop = Color(0xFFFFFFFF),
     panelBottom = Color(0xFFF0F4FA),
     panelLine = Color(0x14000000),
-    backdropA = Color(0x1F1668E3),
-    backdropB = Color(0x140C5FD0),
+    backdropA = Color(0x1F2AA7DB),
+    backdropB = Color(0x1450BDE8),
     scanline = Color(0x08000000)
 )
 
@@ -87,7 +87,7 @@ val LocalOrtDarkTheme = staticCompositionLocalOf<Boolean?> { null }
 // Palette-backed colours. Each is read inside composition, so a light/dark switch
 // re-renders every caller; the raw constants below stay for the COUI scheme tables.
 val Jade: Color @Composable @ReadOnlyComposable get() = LocalOrtPalette.current.accent
-val JadeDeep: Color @Composable @ReadOnlyComposable get() = if (LocalOrtPalette.current.dark) Color(0xFF11408F) else Color(0xFF0F55C0)
+val JadeDeep: Color @Composable @ReadOnlyComposable get() = if (LocalOrtPalette.current.dark) Color(0xFF1E6E8C) else Color(0xFF1E7FA8)
 val Ink: Color @Composable @ReadOnlyComposable get() = LocalOrtPalette.current.background
 val InkRaised: Color @Composable @ReadOnlyComposable get() = LocalOrtPalette.current.surface
 val InkCard: Color @Composable @ReadOnlyComposable get() = LocalOrtPalette.current.card

@@ -251,6 +251,50 @@ class RomUnpacker(private val context: Context) {
         }
     }
 
+    /**
+     * Android sparse → raw。空间不足时保持 sparse 并写明原因，绝不写半张镜像。
+     */
+    private fun expandSparse(
+        file: File,
+        notes: MutableList<String>,
+        onProgress: (Int, String) -> Unit
+    ): File? {
+        if (!SparseImageSource.isSparse(file)) return file
+        val logical = runCatching { SparseImageSource(file).use { it.length } }.getOrNull() ?: return file
+        val free = file.parentFile?.usableSpace ?: 0
+        if (free in 1 until logical + (256L shl 20)) {
+            notes += "${file.name} 是 sparse 镜像（展开后 ${com.ortui.model.human(logical)}），" +
+                "可用空间 ${com.ortui.model.human(free)} 不足，已保持 sparse；QEMU 启动前需要先转 raw。"
+            return file
+        }
+        onProgress(85, "展开 ${file.name} sparse 镜像")
+        val raw = File(file.parentFile, file.nameWithoutExtension + ".raw")
+        raw.delete()
+        return try {
+            file.inputStream().use { input ->
+                raw.outputStream().use { output -> UnpackFormats.sparseToRaw(input, output) }
+            }
+            if (raw.length() != logical) {
+                raw.delete()
+                notes += "${file.name} sparse 展开长度不符（${raw.length()} ≠ $logical），已保留原文件。"
+                return file
+            }
+            file.delete()
+            val target = File(file.parentFile, file.name)
+            if (raw.renameTo(target)) {
+                notes += "${file.name} 已从 sparse 展开为 raw（${com.ortui.model.human(logical)}）。"
+                target
+            } else {
+                notes += "${file.name} 已展开为 ${raw.name}（sparse 原文件保留失败，未删除）。"
+                raw
+            }
+        } catch (e: Exception) {
+            raw.delete()
+            notes += "${file.name} sparse 展开失败：${e.message ?: e.javaClass.simpleName}"
+            file
+        }
+    }
+
     private data class SuperSplit(val files: List<File>, val failed: Set<File>)
 
     /**
@@ -267,7 +311,9 @@ class RomUnpacker(private val context: Context) {
         var exported = 0
         files.forEach { file ->
             if (!SuperImage.isSuper(file)) {
-                result += file
+                // 小米 / OPPO 线刷包里的 product.img 常是 sparse：QEMU 只认 raw，空间够就展开。
+                val expanded = expandSparse(file, notes, onProgress)
+                result += (expanded ?: file)
                 return@forEach
             }
             onProgress(86, "解析 ${file.name} 动态分区")

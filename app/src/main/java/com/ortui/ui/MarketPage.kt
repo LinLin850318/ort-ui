@@ -35,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -49,11 +50,13 @@ import com.ortui.OrtApp
 import com.ortui.data.RomImporter
 import com.ortui.data.LiveRomSource
 import com.ortui.data.RomMarket
+import com.ortui.data.MarketAdmin
 import com.ortui.model.human
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -77,6 +80,19 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
     val live = remember { mutableStateOf<LiveRomSource.Snapshot?>(null) }
     var liveBusy by remember { mutableStateOf(false) }
     var liveSource by remember { mutableIntStateOf(0) }
+    var askPassword by remember { mutableStateOf(false) }
+    var adminOpen by remember { mutableStateOf(false) }
+    var mine by remember { mutableStateOf<List<MarketAdmin.Entry>>(emptyList()) }
+    var mineStatus by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        mine = withContext(kotlinx.coroutines.Dispatchers.IO) { MarketAdmin.load(context) }
+    }
+    LaunchedEffect(MarketAdminGate.requested) {
+        if (MarketAdminGate.requested) {
+            MarketAdminGate.consume()
+            askPassword = true
+        }
+    }
 
     fun openUrl(url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -186,6 +202,9 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
+            // 弹层打开时页面本身实时做一次模糊（RenderEffect），不是盖一层半透明色，
+            // 这样背后内容在动也能看出来是"毛玻璃"，关掉弹层立刻恢复清晰。
+            .blur(if (askPassword || adminOpen) 18.dp else 0.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .padding(bottom = 24.dp)
@@ -228,6 +247,65 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                 if (busy) {
                     Spacer(Modifier.height(8.dp))
                     OrtProgressBar(progress)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("我的条目", if (mine.isEmpty()) "长按标题录入" else "${mine.size} ITEMS")
+        if (mine.isEmpty()) {
+            GlassPanel(Modifier.fillMaxWidth()) {
+                BasicText(
+                    "这里放维护者自己录入的系统（名称、版本、大小、标签、介绍、截图、直链）。长按页面标题并输入开发者密码即可新增。",
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp)
+                )
+            }
+        } else {
+            mine.forEachIndexed { index, entry ->
+                if (index > 0) Spacer(Modifier.height(10.dp))
+                GlassPanel(Modifier.fillMaxWidth()) {
+                    Column {
+                        BasicText(
+                            entry.name,
+                            style = TextStyle(color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        )
+                        BasicText(
+                            listOfNotNull(
+                                entry.vendor.ifBlank { null },
+                                entry.version.ifBlank { null },
+                                entry.sizeText().ifBlank { null },
+                                entry.android.ifBlank { "Android ${entry.android}" }
+                            ).joinToString(" · "),
+                            style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                        )
+                        if (entry.tags.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            BasicText(
+                                entry.tags.joinToString("  /  "),
+                                style = TextStyle(color = Jade, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                            )
+                        }
+                        if (entry.description.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            BasicText(
+                                entry.description,
+                                style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                            )
+                        }
+                        if (entry.images.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            BasicText(
+                                "截图 ${entry.images.size} 张：" + entry.images.joinToString("\n"),
+                                style = TextStyle(color = TextMuted.copy(alpha = 0.8f), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        ActionButton(
+                            text = "打开下载页",
+                            modifier = Modifier.fillMaxWidth(),
+                            primary = false
+                        ) { openUrl(entry.url) }
+                    }
                 }
             }
         }
@@ -371,6 +449,37 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
             EntryCard(entry, busy) {
                 entry.url?.let { install(entry) } ?: entry.page?.let { openUrl(it) }
             }
+        }
+    }
+
+    if (askPassword) {
+        PasswordDialog(
+            onDismiss = { askPassword = false },
+            onOk = { input ->
+                if (MarketAdmin.passwordOk(input)) {
+                    askPassword = false
+                    adminOpen = true
+                    mineStatus = ""
+                } else {
+                    mineStatus = "密码不对"
+                }
+            },
+            error = mineStatus
+        )
+    }
+
+    if (adminOpen) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0B1220))
+        ) {
+            RomAdminSheet(
+                onClose = { adminOpen = false },
+                onSaved = {
+                    mine = runCatching { MarketAdmin.load(context) }.getOrDefault(mine)
+                }
+            )
         }
     }
 }

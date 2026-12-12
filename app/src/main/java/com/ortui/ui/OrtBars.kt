@@ -3,6 +3,7 @@ package com.ortui.ui
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +51,7 @@ fun OrtTopBar(
     tag: String? = null,
     action: (@Composable () -> Unit)? = null,
     navigation: (@Composable () -> Unit)? = null,
+    onTitleLongPress: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -60,7 +63,15 @@ fun OrtTopBar(
             navigation()
             Spacer(Modifier.width(4.dp))
         }
-        Column(Modifier.weight(1f)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .then(
+                    if (onTitleLongPress != null) Modifier.pointerInput(Unit) {
+                        detectTapGestures(onLongPress = { onTitleLongPress() })
+                    } else Modifier
+                )
+        ) {
             BasicText(
                 text = title,
                 style = TextStyle(

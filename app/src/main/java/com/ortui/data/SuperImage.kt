@@ -24,8 +24,7 @@ class SuperImage private constructor(
     val slot: Int,
     val geometry: Geometry,
     val metadata: Metadata,
-    private val raf: RandomAccessFile,
-    private val temporaryRaw: File?
+    private val source: ImageSource
 ) : Closeable {
 
     data class Geometry(
@@ -122,17 +121,16 @@ class SuperImage private constructor(
                         if (extent.sizeBytes < 0 || offset + extent.sizeBytes < offset) {
                             throw SuperImageException("分区 ${partition.name} 的 extent $index 大小溢出")
                         }
-                        if (offset + extent.sizeBytes > raf.length()) {
+                        if (offset + extent.sizeBytes > source.length) {
                             throw SuperImageException(
                                 "分区 ${partition.name} 的 extent $index 超出文件：需要读取 " +
-                                    "$offset..${offset + extent.sizeBytes}，文件只有 ${raf.length()} 字节"
+                                    "$offset..${offset + extent.sizeBytes}，文件只有 ${source.length} 字节"
                             )
                         }
-                        raf.seek(offset)
                         var left = extent.sizeBytes
                         while (left > 0) {
                             val n = minOf(left, buffer.size.toLong()).toInt()
-                            raf.readFully(buffer, 0, n)
+                            source.readFullyAt(offset + (extent.sizeBytes - left), buffer, 0, n)
                             out.write(buffer, 0, n)
                             left -= n
                             written += n
@@ -161,11 +159,11 @@ class SuperImage private constructor(
      * 约束写死在代码里：新镜像不能大于分区已分配的 extent 总量；写完后剩余部分清零，
      * 避免旧数据尾巴被当成文件系统内容。分卷 super 或 zero extent 一律拒绝，不做猜测。
      */
-    fun writeBack(partition: Partition, source: File, onProgress: ((Long, Long) -> Unit)? = null): Long {
+    fun writeBack(partition: Partition, newImage: File, onProgress: ((Long, Long) -> Unit)? = null): Long {
         if (partition.extents.isEmpty()) throw SuperImageException("分区 ${partition.name} 没有 extent，无法写回")
-        if (!source.isFile) throw SuperImageException("找不到要写回的镜像：${source.name}")
+        if (!newImage.isFile) throw SuperImageException("找不到要写回的镜像：${newImage.name}")
         val capacity = partition.sizeBytes
-        val length = source.length()
+        val length = newImage.length()
         if (length > capacity) {
             throw SuperImageException(
                 "新镜像 ${length} 字节，超过分区 ${partition.name} 的 ${capacity} 字节；" +
@@ -185,13 +183,16 @@ class SuperImage private constructor(
                 )
             }
         }
+        if (!source.isWritable) {
+            throw SuperImageException("sparse super 不支持原位写回，请先把 super 转成 raw 再写回")
+        }
         // 一遍走完：先放新镜像的字节，剩下的按分区剩余空间清零，避免旧文件系统头被当成另一套系统。
         var remaining = length
         var done = 0L
         val buffer = ByteArray(1024 * 1024)
-        RandomAccessFile(source, "r").use { input ->
+        RandomAccessFile(newImage, "r").use { input ->
             partition.extents.forEach { extent ->
-                raf.seek(extent.targetData * LP_SECTOR_SIZE)
+                var writeOffset = extent.targetData * LP_SECTOR_SIZE
                 var left = extent.sizeBytes
                 while (left > 0) {
                     val n = minOf(left, buffer.size.toLong()).toInt()
@@ -203,14 +204,15 @@ class SuperImage private constructor(
                     } else {
                         buffer.fill(0, 0, n)
                     }
-                    raf.write(buffer, 0, n)
+                    source.writeFullyAt(writeOffset, buffer, 0, n)
+                    writeOffset += n
                     left -= n
                     done += n
                     onProgress?.invoke(done, capacity)
                 }
             }
         }
-        raf.fd.sync()
+        source.sync()
         return length
     }
 
@@ -238,8 +240,7 @@ class SuperImage private constructor(
     }
 
     override fun close() {
-        runCatching { raf.close() }
-        temporaryRaw?.delete()
+        runCatching { source.close() }
     }
 
     companion object {
@@ -267,53 +268,43 @@ class SuperImage private constructor(
          */
         fun open(file: File, slot: Int? = null, writable: Boolean = false): SuperImage {
             if (!file.isFile) throw SuperImageException("super 镜像不存在：${file.absolutePath}")
-            var temporaryRaw: File? = null
-            var raf: RandomAccessFile? = null
+            var source: ImageSource? = null
             try {
-                val head = ByteArray(4)
-                file.inputStream().use { input -> input.read(head) }
-                val source = if (leInt(head, 0) == SPARSE_MAGIC) {
-                    val raw = File(file.parentFile ?: File("."), "${file.name}.super-raw.tmp")
-                    raw.delete()
-                    temporaryRaw = raw
-                    file.inputStream().use { input ->
-                        raw.outputStream().use { output ->
-                            if (UnpackFormats.sparseToRaw(input, output) < 0) {
-                                throw SuperImageException("${file.name} 的 sparse 头无效")
-                            }
-                        }
+                source = if (SparseImageSource.isSparse(file)) {
+                    if (writable) {
+                        throw SuperImageException(
+                            "${file.name} 是 sparse 格式，不能原位写回；先用「转 raw」再改分区"
+                        )
                     }
-                    raw
+                    // 按逻辑偏移直接读 sparse，不再整份展开成临时 raw：手机上没有第二份 8–12 GB 空间。
+                    SparseImageSource(file)
                 } else {
-                    file
+                    RawImageSource(RandomAccessFile(file, if (writable) "rw" else "r"))
                 }
-                // 写回分区需要可写的句柄；sparse super 会先展开成临时 raw，同样要能写。
-                raf = RandomAccessFile(source, if (writable) "rw" else "r")
-                val geometry = readGeometry(raf, file)
+                val geometry = readGeometry(source, file)
                 val (chosenSlot, metadata) = if (slot != null) {
                     if (slot !in 0 until geometry.metadataSlotCount) {
                         throw SuperImageException(
                             "slot=$slot 超出范围：geometry 声明 ${geometry.metadataSlotCount} 个 metadata 槽位"
                         )
                     }
-                    slot to readMetadata(raf, geometry, slot, file)
+                    slot to readMetadata(source, geometry, slot, file)
                 } else {
-                    readAnyMetadata(raf, geometry, file)
+                    readAnyMetadata(source, geometry, file)
                 }
-                return SuperImage(file, chosenSlot, geometry, metadata, raf, temporaryRaw)
+                return SuperImage(file, chosenSlot, geometry, metadata, source)
             } catch (e: Exception) {
-                runCatching { raf?.close() }
-                temporaryRaw?.delete()
+                runCatching { source?.close() }
                 if (e is SuperImageException) throw e
                 throw SuperImageException("解析 super 镜像 ${file.name} 失败：${e.message ?: e.javaClass.simpleName}", e)
             }
         }
 
-        private fun readAnyMetadata(raf: RandomAccessFile, geometry: Geometry, file: File): Pair<Int, Metadata> {
+        private fun readAnyMetadata(src: ImageSource, geometry: Geometry, file: File): Pair<Int, Metadata> {
             val reasons = mutableListOf<String>()
             for (candidate in 0 until geometry.metadataSlotCount) {
                 try {
-                    return candidate to readMetadata(raf, geometry, candidate, file)
+                    return candidate to readMetadata(src, geometry, candidate, file)
                 } catch (e: SuperImageException) {
                     reasons += "槽位 $candidate：${e.message}"
                 }
@@ -321,20 +312,19 @@ class SuperImage private constructor(
             throw SuperImageException("${file.name} 没有有效的 super metadata（${reasons.joinToString("；")}）")
         }
 
-        private fun readGeometry(raf: RandomAccessFile, file: File): Geometry {
+        private fun readGeometry(src: ImageSource, file: File): Geometry {
             val reasons = mutableListOf<String>()
             val offsets = longArrayOf(
                 LP_PARTITION_RESERVED_BYTES,
                 LP_PARTITION_RESERVED_BYTES + LP_METADATA_GEOMETRY_SIZE
             )
             for (offset in offsets) {
-                if (offset + LP_METADATA_GEOMETRY_SIZE > raf.length()) {
-                    reasons += "偏移 $offset 超出文件长度 ${raf.length()}"
+                if (offset + LP_METADATA_GEOMETRY_SIZE > src.length) {
+                    reasons += "偏移 $offset 超出文件长度 ${src.length}"
                     continue
                 }
                 val buffer = ByteArray(LP_METADATA_GEOMETRY_SIZE.toInt())
-                raf.seek(offset)
-                raf.readFully(buffer)
+                src.readFullyAt(offset, buffer)
                 try {
                     return parseGeometry(buffer)
                 } catch (e: SuperImageException) {
@@ -372,7 +362,7 @@ class SuperImage private constructor(
             return Geometry(maxSize, slots, blockSize)
         }
 
-        private fun readMetadata(raf: RandomAccessFile, geometry: Geometry, slot: Int, file: File): Metadata {
+        private fun readMetadata(src: ImageSource, geometry: Geometry, slot: Int, file: File): Metadata {
             val primary = LP_PARTITION_RESERVED_BYTES + LP_METADATA_GEOMETRY_SIZE * 2 +
                 geometry.metadataMaxSize * slot
             val backup = LP_PARTITION_RESERVED_BYTES + LP_METADATA_GEOMETRY_SIZE * 2 +
@@ -381,7 +371,7 @@ class SuperImage private constructor(
             val reasons = mutableListOf<String>()
             for (offset in longArrayOf(primary, backup)) {
                 try {
-                    return parseMetadata(raf, geometry, slot, offset)
+                    return parseMetadata(src, geometry, slot, offset)
                 } catch (e: SuperImageException) {
                     reasons += "偏移 $offset：${e.message}"
                 }
@@ -390,17 +380,16 @@ class SuperImage private constructor(
         }
 
         private fun parseMetadata(
-            raf: RandomAccessFile,
+            src: ImageSource,
             geometry: Geometry,
             slot: Int,
             offset: Long
         ): Metadata {
-            if (offset + 128 > raf.length()) {
-                throw SuperImageException("metadata 偏移 $offset 超出文件长度 ${raf.length()}")
+            if (offset + 128 > src.length) {
+                throw SuperImageException("metadata 偏移 $offset 超出文件长度 ${src.length}")
             }
-            raf.seek(offset)
             val header = ByteArray(256)
-            raf.readFully(header, 0, 128)
+            src.readFullyAt(offset, header, 0, 128)
             if (leInt(header, 0) != LP_METADATA_HEADER_MAGIC) {
                 throw SuperImageException("metadata header magic 不匹配")
             }
@@ -414,7 +403,7 @@ class SuperImage private constructor(
             if (headerSize != expectedHeaderSize) {
                 throw SuperImageException("metadata header_size=$headerSize 与版本 $major.$minor 不符（期望 $expectedHeaderSize）")
             }
-            if (headerSize > 128) raf.readFully(header, 128, headerSize - 128)
+            if (headerSize > 128) src.readFullyAt(offset + 128, header, 128, headerSize - 128)
 
             val storedHeaderChecksum = header.copyOfRange(12, 44)
             val headerForChecksum = header.copyOf(headerSize)
@@ -428,11 +417,11 @@ class SuperImage private constructor(
             if (tablesSize > Int.MAX_VALUE.toLong() || headerSize + tablesSize > geometry.metadataMaxSize) {
                 throw SuperImageException("metadata tables_size=$tablesSize 超出 metadata 区大小 ${geometry.metadataMaxSize}")
             }
-            if (offset + headerSize + tablesSize > raf.length()) {
+            if (offset + headerSize + tablesSize > src.length) {
                 throw SuperImageException("metadata 表超出文件长度（偏移 $offset）")
             }
             val tables = ByteArray(tablesSize.toInt())
-            raf.readFully(tables)
+            src.readFullyAt(offset + headerSize, tables, 0, tables.size)
 
             val storedTablesChecksum = header.copyOfRange(48, 80)
             val actualTablesChecksum = MessageDigest.getInstance("SHA-256").digest(tables)
