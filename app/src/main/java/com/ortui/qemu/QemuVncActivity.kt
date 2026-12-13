@@ -111,13 +111,33 @@ class QemuVncActivity : ComponentActivity() {
     }
 
     /** Eight seconds of black is long enough to say why, without waiting for the fallback. */
+    /** 一行能截图发回来的现场：QEMU 活着没、退出码、固件在不在、端口占没占。 */
+    private fun bootSummary(): String {
+        val h = qemu
+        val dir = runCatching { QemuLocator.dataDir(this) }.getOrNull()
+        val code = dir?.resolve("edk2-aarch64-code.fd")
+        val vars = dir?.resolve("vars-aarch64.fd")
+        val state = when {
+            h == null -> "QEMU 未启动"
+            h.running -> "QEMU 在跑"
+            else -> "QEMU 已退出（${h.exitCode() ?: "?"}）"
+        }
+        val fw = if (code?.isFile == true) "${code.length() / 1048576}MB" else "缺失"
+        val vm = if (vars?.isFile == true) "有" else "缺失"
+        val tail = h?.tail(1)?.firstOrNull()?.take(60).orEmpty()
+        return "$state · 固件 $fw · vars $vm · 端口 ${h?.port ?: vncPortIfKnown()}" +
+            if (tail.isNotBlank()) "\n$tail" else ""
+    }
+
+    private fun vncPortIfKnown(): Int = qemu?.port ?: 0
+
     private val slowHint = Runnable {
-        if (!nativeFrameSeen) status.value = guestHint()
+        if (!nativeFrameSeen) status.value = bootSummary() + "\n" + guestHint()
     }
 
     private val nativeTimeout = Runnable {
         if (!nativeFrameSeen) {
-            status.value = guestHint()
+            status.value = bootSummary() + "\n" + guestHint()
             fallbackToWeb("原生 RFB ${NATIVE_TIMEOUT_MS / 1000}s 内没有收到像素")
         } else if (frame.brightPixels() == 0) {
             fallbackToWeb("原生 RFB 收到画面但全黑，自动切换 WebView RFB")
