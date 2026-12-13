@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "a3d.h"
+#include "agsl.h"
 
 #define A3D_PI 3.14159265358979f
 
@@ -33,9 +34,25 @@ int a3d_prog_imm(aprog *p, int op, int dst, int a, float i0, float i1, float i2,
     return 0;
 }
 
+static int find_else(const aprog *p, int from)
+{
+    int depth = 0;
+    for (int i = from; i < p->n; i++) {
+        int op = p->code[i].op;
+        if (op == AOP_IF) depth++;
+        else if (op == AOP_ENDIF) {
+            if (depth == 0) return i;
+            depth--;
+        } else if (op == AOP_ELSE && depth == 0) return -2 - i;   /* 负数编码：ELSE 位置 */
+    }
+    return p->n;
+}
+
 int a3d_prog_run(const aprog *p, float regs[16][4], const atex *tex)
 {
     if (!p) return -1;
+    ((aprog *)p)->skip = 0;
+    int skipping = 0;
     for (int pc = 0; pc < p->n; pc++) {
         const ainsn *in = &p->code[pc];
         if (in->op == AOP_END) break;
@@ -124,6 +141,63 @@ int a3d_prog_run(const aprog *p, float regs[16][4], const atex *tex)
             break;
         case AOP_SUB:
             for (int k = 0; k < 4; k++) d[k] = a[k] - b[k];
+            break;
+        case AOP_IF: {
+            if (!skipping) {
+                int target = find_else(p, pc + 1);
+                if (regs[in->a & 15][0] == 0.0f) {
+                    if (target < 0) pc = (-target - 2);      /* 有 ELSE：跳到 ELSE 之后的下一条 */
+                    else pc = target;                        /* 没有 ELSE：跳到 ENDIF */
+                }
+            }
+            break;
+        }
+        case AOP_ELSE: {
+            /* 走到 ELSE 说明 then 分支执行完，跳到本层 ENDIF（嵌套按深度配平） */
+            int depth = 0;
+            for (int i = pc + 1; i < p->n; i++) {
+                int op = p->code[i].op;
+                if (op == AOP_IF) depth++;
+                else if (op == AOP_ENDIF) {
+                    if (depth == 0) { pc = i; break; }
+                    depth--;
+                }
+            }
+            break;
+        }
+        case AOP_ENDIF:
+            break;
+        case AOP_KIL:
+            if (a[0] <= 0.0f) ((aprog *)p)->skip = 1;
+            break;
+        case AOP_CMP:
+            d[0] = d[1] = d[2] = d[3] = (a[0] < b[0]) ? 1.0f : 0.0f;
+            break;
+        case AOP_NEG:
+            for (int k = 0; k < 4; k++) d[k] = -a[k];
+            break;
+        case AOP_INS:          /* 只写一个分量，其余分量保留 dst 原值 */
+            d[(int)in->imm[0] & 3] = a[(int)in->imm[1] & 3];
+            break;
+        case AOP_SIN:
+            for (int k = 0; k < 4; k++) d[k] = sinf(a[k]);
+            break;
+        case AOP_COS:
+            for (int k = 0; k < 4; k++) d[k] = cosf(a[k]);
+            break;
+        case AOP_ABS:
+            for (int k = 0; k < 4; k++) d[k] = fabsf(a[k]);
+            break;
+        case AOP_FLOOR:
+            for (int k = 0; k < 4; k++) d[k] = floorf(a[k]);
+            break;
+        case AOP_FRAC:
+            for (int k = 0; k < 4; k++) { float f = floorf(a[k]); d[k] = a[k] - f; }
+            break;
+        case AOP_NOP:
+            break;
+        case AOP_SQRT:
+            for (int k = 0; k < 4; k++) d[k] = sqrtf(a[k] < 0 ? 0 : a[k]);
             break;
         case AOP_SWZ:
             for (int k = 0; k < 4; k++) d[k] = a[(int)in->imm[k] & 3];
@@ -417,6 +491,7 @@ static void shade_pixel(a3d_ctx *c, int px, int py, const svert *v0, const svert
     memcpy(regs[1], nrm, sizeof(nrm));
     memcpy(regs[3], col, sizeof(col));
     a3d_prog_run(c->fs, regs, c->tex);
+    if (c->fs && c->fs->skip) return;          /* KIL / discard */
     float r = regs[15][0], g = regs[15][1], b = regs[15][2], a = regs[15][3];
     if (r < 0.0f) r = 0.0f;
     if (r > 1.0f) r = 1.0f;
@@ -489,7 +564,7 @@ long a3d_draw_triangles(a3d_ctx *c, const a3d_vertex *verts, int count)
             float regs[16][4];
             memset(regs, 0, sizeof(regs));
             /* r0 = clip（C 先做 MVP，避免 VM 里塞矩阵） */
-            float *p = v->pos;
+            const float *p = v->pos;
             regs[0][0] = c->mvp.m[0] * p[0] + c->mvp.m[4] * p[1] + c->mvp.m[8] * p[2] + c->mvp.m[12] * p[3];
             regs[0][1] = c->mvp.m[1] * p[0] + c->mvp.m[5] * p[1] + c->mvp.m[9] * p[2] + c->mvp.m[13] * p[3];
             regs[0][2] = c->mvp.m[2] * p[0] + c->mvp.m[6] * p[1] + c->mvp.m[10] * p[2] + c->mvp.m[14] * p[3];
@@ -545,55 +620,222 @@ long a3d_draw_triangles(a3d_ctx *c, const a3d_vertex *verts, int count)
     return drawn;
 }
 
-/* ---------------- virgl-lite ----------------
- * virtio-gpu 的 3D 队列是一条 dword 流，命令头如下：
- *   dword0 = (长度 << 16) | 命令号
- * 这里按 virgl 的常用命令号解释，能执行的执行（CLEAR / SET_VIEWPORT / SET_FRAMEBUFFER），
- * 需要 TGSI 翻译的（DRAW_VBO 带 shader 对象）只记不支持数量，不假装成功。 */
+/* ---------------- virgl-lite v2 ----------------
+ * virtio-gpu 的 3D 队列是一条 dword 流，命令头 = (dword 长度 << 16) | 命令号。
+ * v2 补齐了三件事：真顶点缓冲（含索引绘制）、着色器对象（TGSI 文本）、
+ * 资源到纹理的自动绑定。命令体布局随命令给出。 */
 enum {
     VC_CREATE_OBJECT = 0x01,
     VC_BIND_OBJECT = 0x02,
     VC_DESTROY_OBJECT = 0x03,
+    VC_DRAW_VBO = 0x06,
+    VC_CLEAR = 0x07,
     VC_SET_VIEWPORT = 0x08,
     VC_SET_FRAMEBUFFER = 0x09,
-    VC_CLEAR = 0x07,
-    VC_DRAW_VBO = 0x06,
     VC_SET_VERTEX_BUFFERS = 0x0a,
+    VC_SET_INDEX_BUFFER = 0x0b,
+    VC_SET_TEXTURE_RESOURCE = 0x0c,
     VC_RESOURCE_COPY_REGION = 0x0d,
-    VC_BLIT = 0x0e
+    VC_BLIT = 0x0e,
+    VC_SET_MVP = 0x0f
 };
 
-int a3d_virgl_exec(a3d_ctx *c, const uint32_t *cmd, int dwords, int *unsupported)
+typedef struct {
+    int kind;                 /* 0 空 1 顶点 2 片元 */
+    char src[1024];
+} vobj;
+
+typedef struct {
+    vobj obj[8];
+    int bound_vs, bound_fs;
+    uint64_t vb_addr;
+    int vb_n, vb_stride;
+    uint64_t ib_addr;
+    int ib_n, ib_32;
+    uint64_t tex_addr;
+    int tex_w, tex_h;
+    uint32_t *tex_px;
+    aprog vs, fs;
+    int prog_ready;
+    float mvp[16];
+    int mvp_set;
+} vstate;
+
+static vstate g_vs_state;
+
+static void virgl_upload_texture(vstate *st, a3d_ctx *c, a3d_map_fn map, void *user)
+{
+    if (!st->tex_addr || st->tex_w <= 0 || st->tex_h <= 0) return;
+    size_t n = (size_t)st->tex_w * st->tex_h * 4;
+    const uint8_t *src = map ? (const uint8_t *)map(user, st->tex_addr, n) : NULL;
+    if (!src) return;
+    uint32_t *px = realloc(st->tex_px, n);
+    if (!px) return;
+    st->tex_px = px;
+    for (size_t i = 0; i < n / 4; i++)
+        px[i] = 0xff000000u | ((uint32_t)src[i * 4] << 16) |
+                ((uint32_t)src[i * 4 + 1] << 8) | src[i * 4 + 2];
+    static atex t;
+    t.w = st->tex_w;
+    t.h = st->tex_h;
+    t.px = px;
+    a3d_set_texture(c, &t);
+}
+
+static void virgl_compile(vstate *st, a3d_ctx *c)
+{
+    if (st->bound_vs > 0 && st->obj[st->bound_vs].kind == 1) {
+        if (agsl_compile_tgsi(st->obj[st->bound_vs].src, 0, &st->vs) == 0)
+            a3d_set_programs(c, &st->vs, NULL);
+    }
+    if (st->bound_fs > 0 && st->obj[st->bound_fs].kind == 2) {
+        if (agsl_compile_tgsi(st->obj[st->bound_fs].src, 1, &st->fs) == 0)
+            a3d_set_programs(c, NULL, &st->fs);
+    }
+}
+
+int a3d_virgl_exec2(a3d_ctx *c, const uint32_t *cmd, int dwords,
+                    a3d_map_fn map, void *user, int *unsupported)
 {
     if (!c || !cmd) return 0;
+    vstate *st = &g_vs_state;
     int i = 0, handled = 0, miss = 0;
     while (i < dwords) {
         uint32_t hdr = cmd[i];
         int len = (int)(hdr >> 16);
         int op = (int)(hdr & 0xff);
-        if (len <= 0) break;
+        if (len <= 0 || i + len > dwords) break;
+        const uint32_t *b = cmd + i + 1;
         switch (op) {
-        case VC_CLEAR: {
-            /* cl[0]=rgba, cl[1]=z */
-            if (i + 2 < dwords) {
-                uint32_t rgba = cmd[i + 1];
-                float z = (float)((int32_t)cmd[i + 2]) / 2147483648.0f;
+        case VC_CLEAR:
+            if (len >= 3) {
+                uint32_t rgba = b[0];
+                float z = (float)((int32_t)b[1]) / 2147483648.0f;
                 uint8_t a = (uint8_t)((rgba >> 24) & 0xff);
                 if (a == 0) a = 0xff;
                 a3d_clear(c, (uint32_t)a << 24 | (rgba & 0xffffff), z);
             }
             handled++;
             break;
-        }
-        case VC_SET_FRAMEBUFFER:
-        case VC_SET_VIEWPORT:
-        case VC_CREATE_OBJECT:
-        case VC_BIND_OBJECT:
-        case VC_DESTROY_OBJECT:
-        case VC_SET_VERTEX_BUFFERS:
+        case VC_CREATE_OBJECT: {
+            if (len >= 3) {
+                int h = (int)(b[0] & 7);
+                int kind = (int)b[1];
+                int bytes = (int)b[2];
+                if (bytes > (len - 3) * 4) bytes = (len - 3) * 4;
+                if (bytes > (int)sizeof(st->obj[0].src) - 1) bytes = (int)sizeof(st->obj[0].src) - 1;
+                memcpy(st->obj[h].src, b + 3, (size_t)bytes);
+                st->obj[h].src[bytes] = 0;
+                st->obj[h].kind = kind;
+            }
             handled++;
             break;
-        case VC_DRAW_VBO:
+        }
+        case VC_BIND_OBJECT: {
+            if (len >= 2) {
+                int h = (int)(b[0] & 7);
+                if (st->obj[h].kind == 1) st->bound_vs = h;
+                else if (st->obj[h].kind == 2) st->bound_fs = h;
+                virgl_compile(st, c);
+            }
+            handled++;
+            break;
+        }
+        case VC_DESTROY_OBJECT:
+            if (len >= 2) st->obj[b[0] & 7].kind = 0;
+            handled++;
+            break;
+        case VC_SET_VERTEX_BUFFERS:
+            if (len >= 5) {
+                uint64_t a;
+                memcpy(&a, b, 8);
+                st->vb_addr = a;
+                st->vb_stride = (int)b[2];
+                st->vb_n = (int)b[3];
+            }
+            handled++;
+            break;
+        case VC_SET_INDEX_BUFFER:
+            if (len >= 5) {
+                uint64_t a;
+                memcpy(&a, b, 8);
+                st->ib_addr = a;
+                st->ib_n = (int)b[2];
+                st->ib_32 = (int)b[3];
+            }
+            handled++;
+            break;
+        case VC_SET_TEXTURE_RESOURCE:
+            if (len >= 5) {
+                uint64_t a;
+                memcpy(&a, b, 8);
+                st->tex_addr = a;
+                st->tex_w = (int)b[2];
+                st->tex_h = (int)b[3];
+                virgl_upload_texture(st, c, map, user);
+            }
+            handled++;
+            break;
+        case VC_SET_MVP:
+            if (len >= 17) {
+                memcpy(st->mvp, b, 64);
+                amat4 m;
+                memcpy(m.m, st->mvp, sizeof(m.m));
+                a3d_set_mvp(c, &m);
+                st->mvp_set = 1;
+            }
+            handled++;
+            break;
+        case VC_SET_FRAMEBUFFER:
+        case VC_SET_VIEWPORT:
+            handled++;
+            break;
+        case VC_DRAW_VBO: {
+            /* b[0]=mode b[1]=start b[2]=count b[3]=flags(bit0 索引) */
+            int start = len >= 3 ? (int)b[1] : 0;
+            int count = len >= 3 ? (int)b[2] : st->vb_n;
+            int indexed = len >= 4 ? (int)(b[3] & 1) : 0;
+            if (count <= 0) count = indexed ? st->ib_n : st->vb_n;
+            int stride = st->vb_stride > 0 ? st->vb_stride : 12;
+            if (!map || !st->vb_addr || count < 3 || count > 4096) {
+                miss++;
+                break;
+            }
+            size_t vbytes = (size_t)(start + count) * stride * sizeof(float);
+            const float *vb = (const float *)map(user, st->vb_addr, vbytes);
+            if (!vb) { miss++; break; }
+            const uint16_t *ib16 = NULL;
+            const uint32_t *ib32 = NULL;
+            if (indexed && st->ib_addr && st->ib_n > 0) {
+                size_t ibytes = (size_t)st->ib_n * (st->ib_32 ? 4 : 2);
+                const void *ib = map(user, st->ib_addr, ibytes);
+                if (ib) {
+                    if (st->ib_32) ib32 = (const uint32_t *)ib;
+                    else ib16 = (const uint16_t *)ib;
+                }
+            }
+            int tri_n = indexed ? st->ib_n : count;
+            if (tri_n < 3 || tri_n > 65536) { miss++; break; }
+            a3d_vertex *out = calloc((size_t)tri_n, sizeof(a3d_vertex));
+            if (!out) { miss++; break; }
+            int ok = 1;
+            for (int k = 0; k < tri_n; k++) {
+                int idx = indexed ? (ib32 ? (int)ib32[k] : ib16 ? (int)ib16[k] : -1)
+                                  : start + k;
+                if (idx < 0 || idx >= start + count) { ok = 0; break; }
+                const float *f = vb + (size_t)idx * stride;
+                out[k].pos[0] = f[0]; out[k].pos[1] = f[1]; out[k].pos[2] = f[2]; out[k].pos[3] = 1.0f;
+                out[k].nrm[0] = f[3]; out[k].nrm[1] = f[4]; out[k].nrm[2] = f[5];
+                out[k].uv[0] = f[6]; out[k].uv[1] = f[7];
+                out[k].col[0] = f[8]; out[k].col[1] = f[9];
+                out[k].col[2] = f[10]; out[k].col[3] = f[11];
+            }
+            if (ok) a3d_draw_triangles(c, out, tri_n);
+            else miss++;
+            free(out);
+            handled++;
+            break;
+        }
         case VC_BLIT:
         case VC_RESOURCE_COPY_REGION:
             miss++;
@@ -606,4 +848,9 @@ int a3d_virgl_exec(a3d_ctx *c, const uint32_t *cmd, int dwords, int *unsupported
     }
     if (unsupported) *unsupported = miss;
     return handled;
+}
+
+int a3d_virgl_exec(a3d_ctx *c, const uint32_t *cmd, int dwords, int *unsupported)
+{
+    return a3d_virgl_exec2(c, cmd, dwords, NULL, NULL, unsupported);
 }

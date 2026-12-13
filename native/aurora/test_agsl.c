@@ -165,6 +165,36 @@ int main(void)
         return 1;
     }
     printf("tgsi: %d insns (op0=%d op1=%d)\n", t.n, t.code[0].op, t.code[1].op);
+    /* 分支 / 常数循环 / 任意四参构造：只要编译通过且指令数合理 */
+    const char *SRC2 =
+        "precision mediump float;\n"
+        "in vec2 vUv; in vec4 vCol; out vec4 oColor;\n"
+        "uniform sampler2D uTex;\n"
+        "void main(){\n"
+        "  vec4 c = texture(uTex, vUv) * vCol;\n"
+        "  float l = dot(c.rgb, vec3(0.33, 0.33, 0.34));\n"
+        "  if (l < 0.12) { c = vec4(0.25, 0.45, 0.85, 1.0); }\n"
+        "  else { for (int i = 0; i < 3; i++) { c = c * 0.92; } }\n"
+        "  if (c.a < 0.05) { discard; }\n"
+        "  oColor = c;\n"
+        "}\n";
+    aprog p2;
+    if (agsl_compile(SRC2, 1, &p2) != 0) {
+        printf("FAIL 分支/循环编译：%s\n", p2.error);
+        return 1;
+    }
+    int has_if = 0, has_kil = 0, has_ins = 0;
+    for (int i = 0; i < p2.n; i++) {
+        if (p2.code[i].op == AOP_IF) has_if = 1;
+        if (p2.code[i].op == AOP_KIL) has_kil = 1;
+        if (p2.code[i].op == AOP_INS) has_ins = 1;
+    }
+    if (!has_if || !has_kil || !has_ins || p2.n < 20) {
+        printf("FAIL 分支/丢弃/构造指令缺失 if=%d kil=%d ins=%d n=%d\n", has_if, has_kil, has_ins, p2.n);
+        return 1;
+    }
+    printf("branch ok: fs %d insns (IF/KIL/INS 齐)\n", p2.n);
+
     printf("PASS GLSL 子集与 TGSI 编译可用\n");
 
     a3d_free(ca);

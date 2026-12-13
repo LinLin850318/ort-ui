@@ -2,6 +2,7 @@
  * 跑法：./a3d_test  （没有 EGL 的机器只跑软件部分，GPU 段标记 SKIP） */
 #include "a3d.h"
 #include "agl.h"
+#include "agsl.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +55,29 @@ static void scene(a3d_vertex *v, int *n)
         memcpy(c, faces[f].c, sizeof(c));
         quad(v, n, c, faces[f].n, 0xffffffff);
     }
+}
+
+static int agpu_map_state;
+static const void *test_map(void *user, uint64_t addr, uint64_t len)
+{
+    (void)len;
+    if (addr == 0x1000) return user;                 /* 顶点缓冲 = quad 原始数据 */
+    if (addr == 0x2000) { static uint16_t idx[6] = {0, 1, 2, 0, 2, 3}; return idx; }
+    if (addr == 0x3000) {
+        static uint8_t tex[8 * 8 * 4];
+        static int init;
+        if (!init) {
+            for (int y = 0; y < 8; y++)
+                for (int x = 0; x < 8; x++) {
+                    uint8_t *q = tex + (y * 8 + x) * 4;
+                    int on = ((x / 2) + (y / 2)) & 1;
+                    q[0] = on ? 230 : 30; q[1] = on ? 60 : 30; q[2] = on ? 50 : 30; q[3] = 255;
+                }
+            init = 1;
+        }
+        return tex;
+    }
+    return NULL;
 }
 
 int main(void)
@@ -132,6 +156,185 @@ int main(void)
             printf("FAIL software/GPU disagree on %.2f%% pixels (mean %.2f)\n",
                    100.0 * diff / (W * H), mean);
             return 1;
+        }
+        /* 分支 + 循环 + 任意四参构造：同一份 GLSL，软件编译结果和 GPU 对比 */
+        const char *FS_BRANCH =
+            "#version 300 es\n"
+            "precision mediump float;\n"
+            "in vec2 vUv;\n"
+            "in vec3 vNrm;\n"
+            "in vec4 vCol;\n"
+            "uniform sampler2D uTex;\n"
+            "out vec4 oColor;\n"
+            "void main() {\n"
+            "  vec4 c = texture(uTex, vUv) * vCol;\n"
+            "  float l = dot(c.rgb, vec3(0.33, 0.33, 0.34));\n"
+            "  if (l < 0.12) {\n"
+            "    c = vec4(0.25, 0.45, 0.85, 1.0);\n"
+            "  } else {\n"
+            "    for (int i = 0; i < 3; i++) {\n"
+            "      c = c * 0.92;\n"
+            "    }\n"
+            "  }\n"
+            "  oColor = c;\n"
+            "}\n";
+        aprog fsb;
+        if (agsl_compile(FS_BRANCH, 1, &fsb) != 0) {
+            printf("FAIL branch glsl: %s\n", fsb.error);
+            return 1;
+        }
+        if (getenv("ISADUMP")) {
+            printf("fsb n=%d err=%s\n", fsb.n, fsb.error);
+            for (int i = 0; i < fsb.n; i++)
+                printf("  %d op=%d dst=%d a=%d b=%d imm=%g,%g\n", i, fsb.code[i].op,
+                       fsb.code[i].dst, fsb.code[i].a, fsb.code[i].b,
+                       fsb.code[i].imm[0], fsb.code[i].imm[1]);
+            float r[16][4];
+            memset(r, 0, sizeof(r));
+            r[0][0] = 0.3f; r[0][1] = 0.3f;
+            r[3][0] = r[3][1] = r[3][2] = 0.6f; r[3][3] = 1.0f;
+            a3d_prog_run(&fsb, r, tex);
+            printf("  shade -> %g %g %g %g skip=%d\n", r[15][0], r[15][1], r[15][2], r[15][3], fsb.skip);
+        }
+        a3d_clear(c, 0xff101820, 1.0f);
+        a3d_set_programs(c, NULL, &fsb);
+        a3d_draw_triangles(c, v, n);
+        agpu_clear(g, 0xff101820, 1.0f);
+        agpu_draw(g, mvp.m, v, n, tex, NULL, FS_BRANCH);
+        asurf *gb2 = asurf_new(W, H);
+        agpu_read(g, gb2);
+        long d2 = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                uint32_t p = sw->px[y * sw->stride + x], q = gb2->px[y * gb2->stride + x];
+                int d = abs((int)((p >> 16) & 0xff) - (int)((q >> 16) & 0xff)) +
+                        abs((int)((p >> 8) & 0xff) - (int)((q >> 8) & 0xff)) +
+                        abs((int)(p & 0xff) - (int)(q & 0xff));
+                if (d > 24) d2++;
+            }
+        printf("branch/loop: fs %d insns, diff_px=%ld\n", fsb.n, d2);
+        if (getenv("DUMP")) {
+            FILE *o = fopen("/tmp/branch_sw.ppm", "wb");
+            fprintf(o, "P6\n%d %d\n255\n", W, H);
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+                uint32_t p = sw->px[y * sw->stride + x];
+                fputc((p >> 16) & 0xff, o); fputc((p >> 8) & 0xff, o); fputc(p & 0xff, o);
+            }
+            fclose(o);
+            o = fopen("/tmp/branch_gpu.ppm", "wb");
+            fprintf(o, "P6\n%d %d\n255\n", W, H);
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+                uint32_t p = gb2->px[y * gb2->stride + x];
+                fputc((p >> 16) & 0xff, o); fputc((p >> 8) & 0xff, o); fputc(p & 0xff, o);
+            }
+            fclose(o);
+        }
+        if (d2 > (long)W * H * 8 / 100) {
+            printf("FAIL 分支/循环着色器与 GPU 不一致\n");
+            return 1;
+        }
+        asurf_free(gb2);
+        /* virgl v2：真顶点缓冲 + 索引绘制 + 资源自动绑纹理，和直接调用的结果必须逐像素一致 */
+        {
+            static uint8_t texbuf[8 * 8 * 4];
+            for (int y = 0; y < 8; y++)
+                for (int x = 0; x < 8; x++) {
+                    uint8_t *q = texbuf + (y * 8 + x) * 4;
+                    int on = ((x / 2) + (y / 2)) & 1;
+                    q[0] = on ? 230 : 30; q[1] = on ? 60 : 30; q[2] = on ? 50 : 30; q[3] = 255;
+                }
+            static a3d_vertex quad[4];
+            memset(quad, 0, sizeof(quad));
+            float P[4][3] = {{-2, -1, 1}, {2, -1, 1}, {2, 1, 1}, {-2, 1, 1}};
+            for (int i = 0; i < 4; i++) {
+                quad[i].pos[0] = P[i][0]; quad[i].pos[1] = P[i][1]; quad[i].pos[2] = P[i][2];
+                quad[i].pos[3] = 1.0f;
+                quad[i].nrm[1] = 1.0f;
+                quad[i].uv[0] = i == 1 || i == 2 ? 1.0f : 0.0f;
+                quad[i].uv[1] = i >= 2 ? 1.0f : 0.0f;
+                quad[i].col[0] = quad[i].col[1] = quad[i].col[2] = quad[i].col[3] = 1.0f;
+            }
+            static float vbuf[4 * 12];
+            for (int i = 0; i < 4; i++) {
+                float *f = vbuf + i * 12;
+                f[0] = quad[i].pos[0]; f[1] = quad[i].pos[1]; f[2] = quad[i].pos[2];
+                f[3] = quad[i].nrm[0]; f[4] = quad[i].nrm[1]; f[5] = quad[i].nrm[2];
+                f[6] = quad[i].uv[0]; f[7] = quad[i].uv[1];
+                f[8] = 1.0f; f[9] = 1.0f; f[10] = 1.0f; f[11] = 1.0f;
+            }
+            static uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
+            atex t2;
+            t2.w = 8; t2.h = 8;
+            t2.px = malloc(64 * 4);
+            for (int i = 0; i < 64; i++)
+                t2.px[i] = 0xff000000u | ((uint32_t)texbuf[i * 4] << 16) |
+                           ((uint32_t)texbuf[i * 4 + 1] << 8) | texbuf[i * 4 + 2];
+
+            static a3d_vertex refv[6];
+            for (int k = 0; k < 6; k++) refv[k] = quad[idx[k]];
+            asurf *ref = asurf_new(W, H);
+            a3d_ctx *rc = a3d_new(ref, W, H);
+            a3d_set_mvp(rc, &mvp);
+            a3d_set_texture(rc, &t2);
+            a3d_set_cull(rc, 0);
+            a3d_clear(rc, 0xff101820, 1.0f);
+            long rd = a3d_draw_triangles(rc, refv, 6);
+            if (getenv("ISADUMP")) printf("  ref px=%ld tris=%ld mvp0=%g\n", a3d_pixels(rc), rd, mvp.m[0]);
+
+            static uint32_t cmdbuf[128];
+            int n = 0;
+#define VH(op, l) (cmdbuf[n++] = ((uint32_t)(l) << 16) | (uint32_t)(op))
+            VH(0x0f, 17);                      /* SET_MVP */
+            for (int k = 0; k < 16; k++) memcpy(&cmdbuf[n++], &mvp.m[k], 4);
+            VH(0x0c, 5);                       /* SET_TEXTURE_RESOURCE(addr,w,h) */
+            uint64_t ta = 0x3000; memcpy(&cmdbuf[n], &ta, 8); n += 2;
+            cmdbuf[n++] = 8; cmdbuf[n++] = 8;
+            VH(0x0a, 5);                       /* SET_VERTEX_BUFFERS(addr,stride,n) */
+            uint64_t va = 0x1000; memcpy(&cmdbuf[n], &va, 8); n += 2;
+            cmdbuf[n++] = 12; cmdbuf[n++] = 4;
+            VH(0x0b, 5);                       /* SET_INDEX_BUFFER(addr,count,32bit) */
+            uint64_t ia = 0x2000; memcpy(&cmdbuf[n], &ia, 8); n += 2;
+            cmdbuf[n++] = 6; cmdbuf[n++] = 0;
+            VH(0x06, 4);                       /* DRAW_VBO(mode,start,count,flags) */
+            cmdbuf[n++] = 0; cmdbuf[n++] = 0; cmdbuf[n++] = 4; cmdbuf[n++] = 1;
+            int miss = 0;
+            a3d_clear(c, 0xff101820, 1.0f);
+            a3d_set_programs(c, a3d_default_vertex(), a3d_default_fragment());
+            a3d_set_texture(c, NULL);
+            a3d_set_cull(c, 0);
+            agpu_map_state = 1;
+            long p0 = a3d_pixels(c);
+            int done = a3d_virgl_exec2(c, cmdbuf, n, test_map, vbuf, &miss);
+            if (getenv("ISADUMP")) printf("  exec2 px=%ld handled=%d\n", a3d_pixels(c) - p0, done);
+            agpu_map_state = 0;
+            long d3 = 0;
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++)
+                    if (ref->px[y * ref->stride + x] != sw->px[y * sw->stride + x]) d3++;
+            printf("virgl v2: cmd=%d handled=%d miss=%d diff_px=%ld\n", n, done, miss, d3);
+            if (getenv("DUMP")) {
+                FILE *o = fopen("/tmp/v2_ref.ppm", "wb");
+                fprintf(o, "P6\n%d %d\n255\n", W, H);
+                for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+                    uint32_t q = ref->px[y * ref->stride + x];
+                    fputc((q >> 16) & 0xff, o); fputc((q >> 8) & 0xff, o); fputc(q & 0xff, o);
+                }
+                fclose(o);
+                o = fopen("/tmp/v2_got.ppm", "wb");
+                fprintf(o, "P6\n%d %d\n255\n", W, H);
+                for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+                    uint32_t q = sw->px[y * sw->stride + x];
+                    fputc((q >> 16) & 0xff, o); fputc((q >> 8) & 0xff, o); fputc(q & 0xff, o);
+                }
+                fclose(o);
+            }
+            if (done < 5 || miss != 0 || d3 != 0) {
+                printf("FAIL virgl v2 顶点缓冲/索引绘制/纹理绑定\n");
+                return 1;
+            }
+            free(t2.px);
+            asurf_free(ref);
+            a3d_free(rc);
         }
         printf("PASS software == GPU, virgl CLEAR ok\n");
         asurf_free(gb);

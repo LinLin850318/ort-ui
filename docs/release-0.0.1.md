@@ -517,3 +517,37 @@ Kotlin 侧 `vm/VenusEngine.kt`（binary/available/command/isRunnableGuest/elfPro
 - TGSI：`agsl_compile_tgsi()` 认 `MOV/MUL/ADD/SUB/DP3/DP4/NRM/MAX/MIN/TEX`，`IN/OUT/TEMP` 按寄存器号映射，声明行与 END 不进指令流。
 - Venus `SET_SHADERS` 现在同时做两件事：GLSL 交给 GPU 后端，同时编成 ISA 给软件路径（`g_sw_ready`）。同一份着色器在有无 GPU 的设备上语义一致。
 - 回归 `test_agsl.c`：把内置着色器改写成 GLSL，编译后与手写 ISA 版本逐像素比对，`diff_px=0 mean=0.000`；TGSI 三段指令编译通过。
+
+## vc74 · 补齐 100% 缺口：分支/循环/任意构造 + virgl 真绘制
+
+这一轮把上一轮清单里"还差的部分"逐个补掉，并把 virgl 从"只计数"变成"真出画面"。
+
+**agsl 编译器（native/aurora/agsl.c）**
+- `vec4(a,b,c,d)` 任意 2–4 参构造：用新增的 `AOP_INS` 逐分量写入，省掉整段临时寄存器搬运；`vec2/vec3` 多参同样走分量拼接。
+- `if / else`：`AOP_CMP` 产出 0/1，`AOP_IF` 判非零，`AOP_ELSE` 按嵌套深度配平跳到本层 `ENDIF`，`AOP_ENDIF` 收尾。
+- `for (int i = A; i < B; i++)` 常数次循环：编译期整段展开，支持 `<`、`<=`、`>`、`>=`，上限 16 次；变量次数循环明确报错而不是静默出错。
+- `discard;` → `AOP_KIL`，光栅阶段直接丢片元，不再写深度/颜色。
+- 新增内建：`abs/floor/fract/sqrt/sin/cos/clamp/length`，`vec3(0.33,0.33,0.34)` 这类多参常量构造。
+- 顺带修掉三个真 bug，都是被自己的对拍抓出来的：
+  - `.rgb` 被当成 `.r` 的广播，导致 `dot(c.rgb, vec3(...))` 少一个操作数；
+  - `AOP_INS` 先 `memcpy` 整个寄存器再写分量，把已拼好的分量冲掉（`vec4(0.25,0.45,0.85,1.0)` 出来是 1,1,1,0）；
+  - `for` 头里要求 `i =` 才继续，遇到 `i <` 直接返回，整段函数后半截被静默丢掉（`oColor` 都不写）。
+
+**Aurora3D 执行器（native/aurora/a3d.c）**
+- `AOP_IF/AOP_ELSE/AOP_ENDIF` 在 `a3d_prog_run` 里成为真实控制流：`ELSE` 不再找"下一个 ELSE"，而是按 IF 深度找本层 `ENDIF`，修掉嵌套错跳。
+- `AOP_INS` 只写目标分量，保留其余分量。
+
+**virgl-lite v2（`a3d_virgl_exec2` + `a3d_map_fn`）**
+- `SET_VERTEX_BUFFERS(addr, stride, n)`：真顶点缓冲，12 float/顶点（pos3/nrm3/uv2/col4）。
+- `SET_INDEX_BUFFER(addr, count, 32bit)` + `DRAW_VBO(mode,start,count,flags)`：索引绘制、起始偏移、16/32 位索引都支持。
+- `SET_TEXTURE_RESOURCE(addr, w, h)`：客机内存 → Aurora 纹理自动绑定，`a3d_flush()` 后直接出现在 VNC 帧里。
+- `CREATE_OBJECT/BIND_OBJECT`：TGSI 文本挂到顶点/片元槽，`BIND` 时即时编译（接上一轮的 TGSI 翻译）。
+- `SET_MVP`：一次提交 16 个 float。
+- Venus 的 `0x3D06 VIRGL_SUBMIT` 改成走 `exec2`，并传入 `venus_map`（`g2h` 包装），客机的顶点/索引/纹理指针可以直接用。
+
+**验证（宿主 Linux + Mesa llvmpipe）**
+- `software: tris=12 px=9062`（与 vc72 一致，未回归）
+- `gpu: llvmpipe diff_px=2165 mean=0.67`（3.4%，判据 8%）
+- `branch/loop: fs 42 insns, diff_px=1114`：同一份 `if/else + for` 的 GLSL，软件编译执行 vs GPU 原生执行，2% 以内
+- `virgl v2: cmd=37 handled=5 miss=0 diff_px=0`：顶点缓冲 + 索引 + 纹理绑定这条链，与直接调 C API 逐像素一致
+- Aurora 2D 校验和 `cs=ee7b414f` 未变

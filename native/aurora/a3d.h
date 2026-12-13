@@ -27,7 +27,15 @@ enum {
     AOP_SUB,      /* dst = a - b */
     AOP_BCW,      /* dst.xyz = a.xyz, dst.w = b.x（vec4(vec3, w) 用） */
     AOP_SWZ,      /* dst[k] = a[imm[k]] */
-    AOP_MAT4      /* dst = prog->mat * a */
+    AOP_MAT4,     /* dst = prog->mat * a */
+    AOP_NEG,      /* dst = -a */
+    AOP_INS,      /* dst[a] = b[imm[0]]（components 写回） */
+    AOP_CMP,      /* dst.x = (a.x < b.x) ? 1 : 0 */
+    AOP_IF,       /* a.x != 0 才执行到 ELSE/ENDIF，否则跳到 ELSE/ENDIF 之后 */
+    AOP_ELSE,
+    AOP_ENDIF,
+    AOP_KIL,      /* a.x <= 0 时丢弃片元 */
+    AOP_SIN, AOP_COS, AOP_ABS, AOP_FLOOR, AOP_FRAC, AOP_SQRT, AOP_NOP
 };
 
 typedef struct {
@@ -42,6 +50,7 @@ typedef struct {
     const char *name;
     float mat[16];      /* AOP_MAT4 用的矩阵（列主序） */
     int ok;
+    int skip;           /* 上一次执行的 KIL 置位，片元被丢弃 */
     char error[192];
 } aprog;
 
@@ -99,6 +108,10 @@ const aprog *a3d_default_vertex(void);
 const aprog *a3d_default_fragment(void);
 
 /* virgl-lite：解释 virtio-gpu 的 3D 命令流。返回处理的命令数，*unsupported 记录不认识的数量。 */
+typedef const void *(*a3d_map_fn)(void *user, uint64_t addr, uint64_t len);
+
 int a3d_virgl_exec(a3d_ctx *c, const uint32_t *cmd, int dwords, int *unsupported);
+int a3d_virgl_exec2(a3d_ctx *c, const uint32_t *cmd, int dwords,
+                    a3d_map_fn map, void *user, int *unsupported);
 
 #endif

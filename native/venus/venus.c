@@ -64,6 +64,13 @@ static void die(const char *m) { fprintf(stderr, "venus: %s\n", m); exit(2); }
 
 static uint8_t *g2h(uint64_t a, uint64_t len);
 
+/* virgl-lite v2：把客机物理地址映射成宿主指针给 Aurora3D 直接读顶点/索引/纹理 */
+static const void *venus_map(void *user, uint64_t addr, uint64_t len)
+{
+    (void)user;
+    return g2h(addr, len);
+}
+
 static cpu_t *g_cpu;        /* ld/st 需要 MMU 状态，单独留一个指针 */
 static jmp_buf g_fault;     /* 翻译失败直接跳回主循环，投递 data abort */
 
@@ -490,11 +497,12 @@ static uint32_t gpu_ctrl(vdev_t *d)
         }
         break;
     }
-    case 0x3D06: {                             /* VIRGL_SUBMIT：virgl-lite 命令流 */
+    case 0x3D06: {                             /* VIRGL_SUBMIT：virgl-lite v2 命令流 */
         a3d_ctx *c = a3d_ensure();
         if (c && clen > 24) {
-            int miss = 0;
-            a3d_virgl_exec(c, (const uint32_t *)(cmd + 24), (int)((clen - 24) / 4), &miss);
+            int miss = 0, done = a3d_virgl_exec2(c, (const uint32_t *)(cmd + 24),
+                                                 (int)((clen - 24) / 4), venus_map, NULL, &miss);
+            (void)done;
             a3d_flush();
         }
         break;
