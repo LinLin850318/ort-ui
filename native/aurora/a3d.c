@@ -556,7 +556,7 @@ int a3d_virgl_exec(a3d_ctx *c, const uint32_t *cmd, int dwords, int *unsupported
         switch (op) {
         case VC_CLEAR: {
             /* cl[0]=rgba, cl[1]=z */
-            if (i + 3 < dwords) {
+            if (i + 2 < dwords) {
                 uint32_t rgba = cmd[i + 1];
                 float z = (float)((int32_t)cmd[i + 2]) / 2147483648.0f;
                 uint8_t a = (uint8_t)((rgba >> 24) & 0xff);

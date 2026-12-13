@@ -501,3 +501,10 @@ Kotlin 侧 `vm/VenusEngine.kt`（binary/available/command/isRunnableGuest/elfPro
 - Aurora3D（`native/aurora/a3d.{c,h}`）：自研着色器 VM（16 个 vec4 寄存器、MOV/IMM/MUL/ADD/MAD/DP3/DP4/NRM/SAMPLE/LERP/POW/MAX/MIN）、六平面齐次裁剪、透视校正光栅、深度缓冲、双线性 + repeat 纹理采样、Blinn-Phong 顶点光照、alpha 混合、背面剔除。
 - virgl-lite：按 `(长度<<16)|命令号` 解析 virtio-gpu 的 3D 命令流，CLEAR/VIEWPORT/FRAMEBUFFER/CREATE/BIND 记执行，DRAW_VBO/BLIT/COPY_REGION 记不支持数（没有 TGSI 翻译，不假装成功）。
 - Venus 控制面新增 3D 段：GET_CAPSET_INFO 广告 virgl + Aurora3D capset；CLEAR / SET_MVP / SET_LIGHT / SET_TEXTURE / DRAW / VIRGL_SUBMIT 直接画进扫描输出并推 VNC。自检场景 `cs=8d6f6b61`（640×360，旋转立方体 + 地面 + 棋盘纹理）。
+
+## vc70 · GPU 后端（EGL/GLES3 + GLSL）
+
+- `native/aurora/agl.{c,h}`：EGL pbuffer + GLES3 离屏 FBO（RGBA8 + DEPTH24），真 GLSL 编译链路（`glShaderSource`/`glLinkProgram`），顶点属性 pos/nrm/uv/col，纹理 RGBA 上传 + REPEAT/LINEAR，`glReadPixels` 回读成 `asurf`。拿不到 EGL 时返回未就绪，调用方回落软件光栅。
+- Venus 3D 段默认走 GPU：首次 3D 命令时初始化，成功后 `CLEAR/DRAW` 在 GPU 上累积，每帧读回扫描输出再推 VNC；`AURORA_SOFT=1` 强制软件路径。
+- 新增 `0x3D07 SET_SHADERS(vs_addr, vs_len, fs_addr, fs_len)`：客机可以直接提交 GLSL 源码，GPU 路径用它替换内置着色器。
+- 回归 `native/aurora/test_a3d.c` + `run-tests.sh`：同一场景软件光栅与 GPU 渲染逐像素对比（320×200，差异像素 3.4%、平均误差 0.67/255，判据 8% / 2.0），virgl-lite 的 CLEAR 断言真的清屏；2D 场景校验和仍是 `ee7b414f`。

@@ -1,6 +1,7 @@
 /* Aurora3D 自检：旋转立方体 + 地面 + 纹理 + 双光源 → PPM + 校验和。
  * 三维路径不经任何 GL，属于引擎自己的光栅器；VNC 可选。 */
 #include "a3d.h"
+#include "agl.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,17 +54,25 @@ static atex *make_tex(int w, int h)
 int main(int argc, char **argv)
 {
     const char *ppm = NULL;
-    int vnc_port = 0, frames = 1;
+    int vnc_port = 0, frames = 1, use_gpu = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm = argv[++i];
         else if (!strcmp(argv[i], "--vnc") && i + 1 < argc) vnc_port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--gpu")) use_gpu = 1;
     }
 
     asurf *s = asurf_new(640, 360);
     atex *tex = make_tex(128, 128);
     a3d_ctx *c = a3d_new(s, s->w, s->h);
     if (!s || !tex || !c) return 2;
+
+    agpu *gp = use_gpu ? agpu_new(s->w, s->h) : NULL;
+    asurf *gs = use_gpu ? asurf_new(s->w, s->h) : NULL;
+    if (use_gpu) {
+        if (!agpu_ok(gp)) fprintf(stderr, "gpu: %s\n", agpu_error(gp));
+        else fprintf(stderr, "gpu: %s\n", agpu_renderer(gp));
+    }
 
     vnc_server *vs = NULL;
     if (vnc_port > 0) {
@@ -128,6 +137,41 @@ int main(int argc, char **argv)
         a3d_vertex gv[8];
         quad(gv, &gn2, gc, gn, 0xff50607a);
         a3d_draw_triangles(c, gv, gn2);
+
+        if (gs && agpu_ok(gp)) {
+            agpu_clear(gp, 0xff0a1020, 1.0f);
+            agpu_draw(gp, mvp.m, v, n, tex, NULL, NULL);
+            agpu_draw(gp, gmvp.m, gv, gn2, tex, NULL, NULL);
+            agpu_read(gp, gs);
+            if (ppm && f == 0) {
+                char gp2[512];
+                snprintf(gp2, sizeof(gp2), "%s.gpu.ppm", ppm);
+                FILE *o = fopen(gp2, "wb");
+                if (o) {
+                    fprintf(o, "P6\n%d %d\n255\n", gs->w, gs->h);
+                    for (int y = 0; y < gs->h; y++)
+                        for (int x = 0; x < gs->w; x++) {
+                            uint32_t p = gs->px[y * gs->stride + x];
+                            fputc((p >> 16) & 0xff, o); fputc((p >> 8) & 0xff, o); fputc(p & 0xff, o);
+                        }
+                    fclose(o);
+                }
+            }
+            long diff = 0;
+            double sum = 0;
+            for (int y = 0; y < s->h; y++)
+                for (int x = 0; x < s->w; x++) {
+                    uint32_t a = s->px[y * s->stride + x], b = gs->px[y * gs->stride + x];
+                    int dr = (int)((a >> 16) & 0xff) - (int)((b >> 16) & 0xff);
+                    int dg = (int)((a >> 8) & 0xff) - (int)((b >> 8) & 0xff);
+                    int db = (int)(a & 0xff) - (int)(b & 0xff);
+                    int d = abs(dr) + abs(dg) + abs(db);
+                    if (d > 24) diff++;
+                    sum += d;
+                }
+            printf("gpu  cs=%08x diff_px=%ld/%.0f mean=%.2f\n",
+                   checksum(gs), diff, (double)s->w * s->h, sum / ((double)s->w * s->h * 3));
+        }
 
         if (ppm && f == 0) {
             FILE *o = fopen(ppm, "wb");

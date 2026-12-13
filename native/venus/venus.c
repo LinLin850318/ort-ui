@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include "aurora.h"
 #include "a3d.h"
+#include "agl.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -159,8 +160,37 @@ static asurf *g_fb;             /* 扫描输出的合成目标 */
 static vnc_server *g_vnc;
 static uint32_t g_scanout_res;
 static uint64_t g_gpu_frames;
-static a3d_ctx *g_a3d;          /* 3D 管线：和 2D 共用同一块扫描输出 */
+static a3d_ctx *g_a3d;          /* 软件 3D 管线：和 2D 共用同一块扫描输出 */
 static atex g_a3d_tex;
+static agpu *g_agpu;            /* GPU 后端：EGL/GLES3，拿不到就回落到软件 */
+static int g_agpu_tried;
+static char g_vs_src[4096], g_fs_src[4096];
+static float g_a3d_mvp[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+
+static agpu *agpu_ensure(void)
+{
+    if (g_agpu_tried) return g_agpu;
+    g_agpu_tried = 1;
+    if (getenv("AURORA_SOFT")) return NULL;
+    if (!g_fb) return NULL;
+    g_agpu = agpu_new(g_fb->w, g_fb->h);
+    if (g_agpu && !agpu_ok(g_agpu)) {
+        fprintf(stderr, "venus: gpu 后端不可用（%s），用软件光栅\n", agpu_error(g_agpu));
+        agpu_free(g_agpu);
+        g_agpu = NULL;
+    } else if (g_agpu) {
+        fprintf(stderr, "venus: 3D 走 GPU（%s）\n", agpu_renderer(g_agpu));
+    }
+    return g_agpu;
+}
+
+/* GPU 渲染完把帧读回扫描输出，VNC 侧不需要知道用的哪条路径。 */
+static void agpu_present(void)
+{
+    if (!g_agpu || !g_fb) return;
+    agpu_read(g_agpu, g_fb);
+    vnc_dirty(g_vnc, 0, 0, g_fb->w, g_fb->h);
+}
 
 static a3d_ctx *a3d_ensure(void)
 {
@@ -334,8 +364,11 @@ static uint32_t gpu_ctrl(vdev_t *d)
         memcpy(&color, cmd + 24, 4);
         memcpy(&depth_bits, cmd + 28, 4);
         float dz = (float)(int32_t)depth_bits / 2147483648.0f;
-        a3d_ctx *c = a3d_ensure();
-        if (c) { a3d_clear(c, color, dz); a3d_flush(); }
+        if (agpu_ensure()) { agpu_clear(g_agpu, color, dz); agpu_present(); }
+        else {
+            a3d_ctx *c = a3d_ensure();
+            if (c) { a3d_clear(c, color, dz); a3d_flush(); }
+        }
         break;
     }
     case 0x3D02: {                             /* SET_MVP：16 个 float */
@@ -344,6 +377,7 @@ static uint32_t gpu_ctrl(vdev_t *d)
             amat4 m;
             memcpy(m.m, cmd + 24, 64);
             a3d_set_mvp(c, &m);
+            memcpy(g_a3d_mvp, m.m, sizeof(g_a3d_mvp));
         }
         break;
     }
@@ -386,6 +420,24 @@ static uint32_t gpu_ctrl(vdev_t *d)
         memcpy(&n, cmd + 24, 4);
         a3d_ctx *c = a3d_ensure();
         size_t need = 28 + (size_t)n * 48;
+        if (agpu_ensure() && n >= 3 && n <= 60 && clen >= need) {
+            a3d_vertex *v = calloc(n, sizeof(a3d_vertex));
+            if (v) {
+                const float *f = (const float *)(cmd + 28);
+                for (uint32_t i = 0; i < n; i++) {
+                    const float *b = f + i * 12;
+                    v[i].pos[0] = b[0]; v[i].pos[1] = b[1]; v[i].pos[2] = b[2]; v[i].pos[3] = 1.0f;
+                    v[i].nrm[0] = b[3]; v[i].nrm[1] = b[4]; v[i].nrm[2] = b[5];
+                    v[i].uv[0] = b[6]; v[i].uv[1] = b[7];
+                    v[i].col[0] = b[8]; v[i].col[1] = b[9]; v[i].col[2] = b[10]; v[i].col[3] = b[11];
+                }
+                agpu_draw(g_agpu, g_a3d_mvp, v, (int)n, &g_a3d_tex,
+                          g_vs_src[0] ? g_vs_src : NULL, g_fs_src[0] ? g_fs_src : NULL);
+                free(v);
+                agpu_present();
+            }
+            break;
+        }
         if (c && n >= 3 && n <= 60 && clen >= need) {
             a3d_vertex *v = calloc(n, sizeof(a3d_vertex));
             if (v) {
@@ -401,6 +453,22 @@ static uint32_t gpu_ctrl(vdev_t *d)
                 free(v);
                 a3d_flush();
             }
+        }
+        break;
+    }
+    case 0x3D07: {                             /* SET_SHADERS(vs_addr, vs_len, fs_addr, fs_len) */
+        uint64_t va, fa; uint32_t vl, fl;
+        memcpy(&va, cmd + 24, 8);
+        memcpy(&vl, cmd + 32, 4);
+        memcpy(&fa, cmd + 36, 8);
+        memcpy(&fl, cmd + 44, 4);
+        if (vl > 0 && vl < sizeof(g_vs_src)) {
+            uint8_t *p = g2h(va, vl);
+            if (p) { size_t k = vl < sizeof(g_vs_src) - 1 ? vl : sizeof(g_vs_src) - 1; memcpy(g_vs_src, p, k); g_vs_src[k] = 0; }
+        }
+        if (fl > 0 && fl < sizeof(g_fs_src)) {
+            uint8_t *p = g2h(fa, fl);
+            if (p) { size_t k = fl < sizeof(g_fs_src) - 1 ? fl : sizeof(g_fs_src) - 1; memcpy(g_fs_src, p, k); g_fs_src[k] = 0; }
         }
         break;
     }
