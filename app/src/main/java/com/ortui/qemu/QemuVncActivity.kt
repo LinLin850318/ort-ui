@@ -254,11 +254,31 @@ class QemuVncActivity : ComponentActivity() {
                         choice.kind == com.ortui.vm.EngineKind.VENUS_KERNEL) && guestFile != null) {
                     // 无 root 的静态 ELF 客机：不走 QEMU，直接在进程内解释执行。
                     val venus = com.ortui.vm.VenusEngine.binary(this@QemuVncActivity)
+                    // Aurora：Venus 自己起 RFB 服务，画面走同一套 RfbClient 显示，
+                    // 不再依赖 QEMU 的 -vnc。
+                    val vncPort = com.ortui.qemu.QemuConfig.freePort()
+                    val gpu = com.ortui.vm.VenusEngine.DEFAULT_GPU_WIDTH to
+                        com.ortui.vm.VenusEngine.DEFAULT_GPU_HEIGHT
                     val cmd = if (choice.kind == com.ortui.vm.EngineKind.VENUS_KERNEL)
-                        com.ortui.vm.VenusEngine.kernelCommand(venus, guestFile, memMb = 512)
+                        com.ortui.vm.VenusEngine.kernelCommand(
+                            venus, guestFile, memMb = 512, vncPort = vncPort, gpu = gpu
+                        )
                     else
-                        com.ortui.vm.VenusEngine.command(venus, guestFile)
+                        com.ortui.vm.VenusEngine.command(
+                            venus, guestFile, vncPort = vncPort, gpu = gpu
+                        )
                     val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+                    // 等 RFB 端口真的起来再连，避免第一帧连不上就判失败。
+                    runCatching {
+                        repeat(40) {
+                            val ok = runCatching {
+                                java.net.Socket("127.0.0.1", vncPort).close()
+                                true
+                            }.getOrDefault(false)
+                            if (ok) return@repeat
+                            Thread.sleep(100)
+                        }
+                    }
                     val reader = Thread {
                         proc.inputStream.bufferedReader().forEachLine { line ->
                             Log.i("venus", line)
@@ -267,6 +287,10 @@ class QemuVncActivity : ComponentActivity() {
                     }
                     reader.isDaemon = true
                     reader.start()
+                    withContext(Dispatchers.Main) {
+                        status.value = "Aurora 画面：127.0.0.1:$vncPort"
+                        startNative(vncPort)
+                    }
                     val code = proc.waitFor()
                     withContext(Dispatchers.Main) {
                         status.value = "Venus 客机退出（$code）"

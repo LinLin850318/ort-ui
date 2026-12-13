@@ -32,6 +32,9 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         /** 超过这么久没有新字节就当卡死，而不是慢；测试里可以调小。 */
         @Volatile internal var STALL_MS: Long = 30_000
 
+        /** 单个分区的总时长上限：慢可以，卡死不行。 */
+        @Volatile internal var PARTITION_BUDGET_MS: Long = 120_000
+
         /**
          * 虚拟机不接基带/不看 dtbo 之外的私有固件：这些分区对启动没有任何作用，
          * 但在厂商 payload 里常常是「XZ 流与声明长度不符」的常客，卡在 2–10 MB 一动不动。
@@ -180,6 +183,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         val stamp = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
         val result = java.util.concurrent.atomic.AtomicReference<Extracted?>()
         val handle = java.util.concurrent.atomic.AtomicReference<RandomAccessFile?>()
+        val startedAt = System.currentTimeMillis()
         val worker = Thread({
             result.set(
                 extractPartition(payload, manifest, part, isActive, abort, { raf -> handle.set(raf) }) { wrote ->
@@ -189,10 +193,16 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
             )
         }, "extract-${part.name}").apply { isDaemon = true; start() }
         while (worker.isAlive) {
-            worker.join(2_000)
-            val idle = System.currentTimeMillis() - stamp.get()
-            if (worker.isAlive && idle >= STALL_MS) {
-                abort.reason = "${part.name} 解包停滞 ${idle / 1000}s（包不完整或解压卡住），已跳过"
+            worker.join(1_000)
+            if (!worker.isAlive) break
+            val now = System.currentTimeMillis()
+            val idle = now - stamp.get()
+            val spent = now - startedAt
+            if (idle >= STALL_MS || spent >= PARTITION_BUDGET_MS) {
+                abort.reason = if (idle >= STALL_MS)
+                    "${part.name} 解包停滞 ${idle / 1000}s（包不完整或解压卡住），已跳过"
+                else
+                    "${part.name} 解包超过 ${spent / 1000}s 仍未完成，已跳过（可重试该分区）"
                 abort.aborted = true
                 runCatching { handle.get()?.channel?.close() }
                 worker.join(5_000)
@@ -303,7 +313,13 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
             }
         } catch (e: Exception) {
             target.delete()
-            return Extracted(part.name, null, expected, false, e.message ?: "解包失败")
+            val kinds = part.ops.groupingBy { it.type }.eachCount()
+                .entries.joinToString(", ") { "${it.key}×${it.value}" }
+            val why = e.message ?: e.javaClass.simpleName
+            return Extracted(
+                part.name, null, expected, false,
+                "$why（分区 ${gb(expected)}，操作类型 $kinds）"
+            )
         }
         }
         if (unsupported.isNotEmpty()) {
@@ -334,7 +350,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
     ): Long {
         var remaining = length
         var total = 0L
-        var nextReport = 16L * 1024 * 1024
+        var nextReport = 1024L * 1024
         val wrapped = java.nio.ByteBuffer.wrap(buffer)
         for (extent in dst) {
             var pos = extent.startBlock * blockSize
@@ -355,7 +371,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 remaining -= read
                 total += read
                 if (already + total >= nextReport) {
-                    nextReport = already + total + 16L * 1024 * 1024
+                    nextReport = already + total + 1024L * 1024
                     onProgress(total)
                 }
             }

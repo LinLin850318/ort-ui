@@ -458,3 +458,37 @@ Kotlin 侧 `vm/VenusEngine.kt`（binary/available/command/isRunnableGuest/elfPro
 仍然没有的：浮点/SIMD（NEON）、二级页表权限检查（AP/PXN/UXN 只记不判）、
 多核（只有 CPU0）、以及真 Android 用户态所需的 linker/bionic 级别 HLE。
 所以现在的 Venus 能引导一个**自编译的最小 Linux Image**，还不能直接跑 Android 的 Zygote/SurfaceFlinger。
+
+## vc49–vc58（Aurora 图形系统 + 十轮量）
+
+- **vc49–vc52 渲染核心**：`native/aurora` 自研软件光栅——ARGB 合成（src-over 整数混合）、
+  实心/圆角矩形、圆、直线（Bresenham）、线性渐变、原尺寸/双线性缩放/2×3 仿射采样、
+  裁剪区、纹理。自检场景输出 `cs=ee7b414f`，PPM 目视确认圆角、缩放、旋转都正确。
+- **vc53–vc55 RFB 3.8 服务端**：no-auth 握手、ServerInit（32bpp truecolor）、
+  SetPixelFormat/SetEncodings/FramebufferUpdateRequest/KeyEvent/PointerEvent/CutText、
+  Raw 编码按请求矩形回帧、只监听 127.0.0.1。用 Python RFB 客户端拉到整帧并与 PPM 逐像素一致。
+- **vc56–vc57 virtio-gpu 接入**：引擎新增设备槽 4（device id 16），控制队列解析
+  GET_DISPLAY_INFO / RESOURCE_CREATE_2D / ATTACH_BACKING / SET_SCANOUT / TRANSFER_TO_HOST_2D /
+  RESOURCE_FLUSH / RESOURCE_UNREF，把客机 B8G8R8A8 backing 直接合成进 Aurora 画面。
+  顺带补了三个真 bug：MOVK 32 位被掩码漏掉、逻辑立即数（AND/ORR/EOR/ANDS）整个缺失、
+  寄存器偏移访存（`str w15,[x13,x14,lsl #2]`）没有实现。
+- **vc58 打通链路**：客机建 64×64 资源 → 扫描输出 → flush，VNC 侧取到
+  `(10,10)=(64,40,40)`、`(63,63)=(64,252,252)`，通道序与坐标完全对得上；
+  安卓侧 Venus 分支用 `QemuConfig.freePort()` 起 `--vnc <port>`，等端口就绪后复用
+  `startNative(port)` 的 RfbClient 显示，不再依赖 QEMU。
+
+边界：Aurora 目前是 2D 光栅 + 合成，没有 3D/着色器；virtio-gpu 只走控制队列的 2D 路径，
+没有 virgl；VNC 是 Raw 编码，弱网下带宽偏高（下一步上 ZRLE/ Tight）。
+
+## vc58 追加：modem 卡解包是系统性问题，不是某个厂商包
+
+用户反馈「所有镜像都卡在 modem 2–10 MB」，说明问题不在单个 ROM，而在解包器本身：
+
+- 进度回调原来 16 MB 才报一次，小分区/慢解压在界面上就是「数字不动」，看起来像卡死；
+  现在每 1 MB 报一次。
+- 新增**分区级墙钟预算**（默认 120s）：慢可以，卡死不行。超预算只跳过这一个分区，
+  其余分区照常解，导入一定走完。
+- 停滞判定 30s，且说明里带上「分区大小 + 操作类型统计」（例如 `8×3` 表示三条 REPLACE_XZ），
+  下次报障能直接定位是哪种 op。
+- `modem` / `modem_ab` / `mdtp` / `tz` / `xbl` / `aop` 等私有固件默认整体跳过
+  （虚拟机不接基带，这些分区对启动无用），需要时 `includeOptional = true`。

@@ -34,12 +34,23 @@ object VenusEngine {
 
     fun available(context: Context): Boolean = binary(context).let { it.isFile && it.canExecute() }
 
-    fun command(binary: File, guest: File, trace: Boolean = false): List<String> =
-        buildList {
-            add(binary.absolutePath)
-            add(guest.absolutePath)
-            if (trace) add("--trace")
-        }
+    fun command(
+        binary: File,
+        guest: File,
+        trace: Boolean = false,
+        vncPort: Int = 0,
+        gpu: Pair<Int, Int>? = null
+    ): List<String> = buildList {
+        add(binary.absolutePath)
+        add(guest.absolutePath)
+        if (vncPort > 0) { add("--vnc"); add(vncPort.toString()) }
+        if (gpu != null) { add("--gpu"); add("${gpu.first}x${gpu.second}") }
+        if (trace) add("--trace")
+    }
+
+    /** Aurora 的画面端口：Venus 自己起 RFB，界面用 RfbClient 连 127.0.0.1:port。 */
+    const val DEFAULT_GPU_WIDTH = 640
+    const val DEFAULT_GPU_HEIGHT = 360
 
     /** 整机模式：直接引导 arm64 Linux/Android 内核 Image，DTB 由引擎自建（也可自带）。 */
     fun kernelCommand(
@@ -48,7 +59,9 @@ object VenusEngine {
         dtb: File? = null,
         disk: File? = null,
         memMb: Int = 512,
-        trace: Boolean = false
+        trace: Boolean = false,
+        vncPort: Int = 0,
+        gpu: Pair<Int, Int>? = null
     ): List<String> = buildList {
         add(binary.absolutePath)
         add("--kernel")
@@ -56,6 +69,8 @@ object VenusEngine {
         if (dtb != null) { add("--dtb"); add(dtb.absolutePath) }
         if (disk != null) { add("--disk"); add(disk.absolutePath) }
         add("--mem"); add(memMb.coerceIn(64, 4096).toString())
+        if (vncPort > 0) { add("--vnc"); add(vncPort.toString()) }
+        if (gpu != null) { add("--gpu"); add("${gpu.first}x${gpu.second}") }
         if (trace) add("--trace")
     }
 

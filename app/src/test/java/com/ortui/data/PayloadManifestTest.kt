@@ -215,6 +215,19 @@ class PayloadManifestTest {
         assertTrue(File(out, "modem.img").exists())
     }
 
+    @Test fun brokenCompressedPartitionSaysWhichOpsItHad() {
+        // type 8 = REPLACE_XZ，但数据不是 xz：解压立刻失败，说明里要带操作类型统计。
+        val body = ByteArrayOutputStream()
+        body.write(intField(3, 4096))
+        body.write(lenField(13, partition("modem", 8192, listOf(operation(8, 0, data.size.toLong(), listOf(extent(0, 2)))))))
+        val file = payload(2, body.toByteArray(), data)
+        val result = PayloadExtractor(file, tmp.newFolder("out-xz-bad"))
+            .extract(includeOptional = true)
+        val modem = result.first { it.name == "modem" }
+        assertTrue(!modem.supported)
+        assertTrue(modem.note.contains("操作类型"))
+    }
+
     @Test fun optionalNamesCoverAbAndSlotSuffixes() {
         assertTrue(PayloadExtractor.isOptional("modem"))
         assertTrue(PayloadExtractor.isOptional("modem_ab"))

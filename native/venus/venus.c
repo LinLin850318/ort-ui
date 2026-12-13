@@ -19,6 +19,7 @@
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "aurora.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -116,10 +117,11 @@ static uint64_t mmu_walk(uint64_t va)
 
 #define VIRTIO_PHYS 0x0A000000ull
 #define VIRTIO_STRIDE 0x200
-#define VIRTIO_NDEV 4
+#define VIRTIO_NDEV 5
 #define VIRTIO_ID_NET 1
 #define VIRTIO_ID_BLK 2
 #define VIRTIO_ID_CONSOLE 3
+#define VIRTIO_ID_GPU 16
 
 #define UART_PHYS 0x09000000ull
 #define UART_SPAN 0x1000ull
@@ -142,6 +144,179 @@ typedef struct {
 } vdev_t;
 
 static vdev_t g_vdev[VIRTIO_NDEV];
+
+/* ---- Aurora 图形：virtio-gpu 控制队列 → 软件合成 → RFB ---- */
+#define GPU_MAX_RES 8
+typedef struct {
+    uint32_t id, w, h, format;
+    uint64_t base;          /* 客机 backing 内存起始物理地址 */
+    int used;
+} gpu_res_t;
+
+static gpu_res_t g_res[GPU_MAX_RES];
+static asurf *g_fb;             /* 扫描输出的合成目标 */
+static vnc_server *g_vnc;
+static uint32_t g_scanout_res;
+static uint64_t g_gpu_frames;
+
+static gpu_res_t *res_find(uint32_t id, int create, uint32_t w, uint32_t h, uint32_t fmt)
+{
+    for (int i = 0; i < GPU_MAX_RES; i++)
+        if (g_res[i].used && g_res[i].id == id) return &g_res[i];
+    if (!create) return NULL;
+    for (int i = 0; i < GPU_MAX_RES; i++) {
+        if (!g_res[i].used) {
+            g_res[i].used = 1;
+            g_res[i].id = id;
+            g_res[i].w = w; g_res[i].h = h; g_res[i].format = fmt;
+            return &g_res[i];
+        }
+    }
+    return NULL;
+}
+
+static void gpu_present(const gpu_res_t *r)
+{
+    if (!g_fb || !r || !r->base) return;
+    int w = r->w < (uint32_t)g_fb->w ? (int)r->w : g_fb->w;
+    int h = r->h < (uint32_t)g_fb->h ? (int)r->h : g_fb->h;
+    for (int y = 0; y < h; y++) {
+        uint8_t *src = g2h(r->base + (uint64_t)y * r->w * 4, (uint64_t)w * 4);
+        if (!src) break;
+        for (int x = 0; x < w; x++) {
+            uint32_t b0 = src[x * 4 + 0], b1 = src[x * 4 + 1];
+            uint32_t b2 = src[x * 4 + 2], b3 = src[x * 4 + 3];
+            /* virtio-gpu 默认 B8G8R8A8_UNORM */
+            g_fb->px[(size_t)y * g_fb->stride + x] = (b3 << 24) | (b2 << 16) | (b1 << 8) | b0;
+        }
+    }
+    g_gpu_frames++;
+    vnc_dirty(g_vnc, 0, 0, w, h);
+}
+
+/* 控制队列：把只读描述符串起来当命令，写回答进可写描述符。 */
+static uint32_t gpu_ctrl(vdev_t *d)
+{
+    uint64_t desc = d->desc;
+    uint16_t head = (uint16_t)ld(d->avail + 4 + (uint64_t)(d->used_idx % (d->qnum ? d->qnum : 1)) * 2, 2);
+    uint8_t cmd[4096];
+    size_t clen = 0;
+    uint64_t out_addr = 0;
+    uint32_t out_len = 0;
+
+    uint16_t idx = head;
+    for (int hop = 0; hop < 32; hop++) {
+        uint64_t da = ld(desc + (uint64_t)idx * 16, 8);
+        uint32_t dl = (uint32_t)ld(desc + (uint64_t)idx * 16 + 8, 4);
+        uint16_t flags = (uint16_t)ld(desc + (uint64_t)idx * 16 + 12, 2);
+        uint16_t nextd = (uint16_t)ld(desc + (uint64_t)idx * 16 + 14, 2);
+        if (flags & 2) {                       /* DEVICE_WRITE：回答缓冲区 */
+            out_addr = da;
+            out_len = dl;
+        } else if (clen + dl <= sizeof(cmd)) {
+            uint8_t *p = g2h(da, dl);
+            if (p) { memcpy(cmd + clen, p, dl); clen += dl; }
+        }
+        if (!(flags & 1)) break;
+        idx = nextd;
+    }
+    if (clen < 24) return 0;
+
+    uint32_t t;
+    memcpy(&t, cmd, 4);
+    uint32_t resp_type = 0x1100;               /* OK_NODATA */
+    uint8_t resp[512];
+    size_t rlen = 24;
+    memcpy(resp, cmd, 24);                     /* 回显 hdr（type 换成响应类型） */
+    memset(resp, 0, sizeof(resp));
+
+    switch (t) {
+    case 0x0100: {                             /* GET_DISPLAY_INFO */
+        resp_type = 0x1101;
+        rlen = 24 + 16 * 24;
+        for (int i = 0; i < 16; i++) {
+            uint8_t *e = resp + 24 + i * 24;
+            if (i == 0 && g_fb) {
+                memcpy(e, &(uint32_t){ 0 }, 4);
+                memcpy(e + 4, &(uint32_t){ 0 }, 4);
+                uint32_t w = (uint32_t)g_fb->w, h = (uint32_t)g_fb->h;
+                memcpy(e + 8, &w, 4); memcpy(e + 12, &h, 4);
+                uint32_t en = 1; memcpy(e + 16, &en, 4);
+            }
+        }
+        break;
+    }
+    case 0x0101: {                             /* RESOURCE_CREATE_2D */
+        uint32_t id, fmt, w, h;
+        memcpy(&id, cmd + 24, 4);
+        memcpy(&fmt, cmd + 28, 4);
+        memcpy(&w, cmd + 32, 4);
+        memcpy(&h, cmd + 36, 4);
+        if (w > 4096 || h > 4096) { resp_type = 0x1202; break; }
+        res_find(id, 1, w, h, fmt);
+        break;
+    }
+    case 0x0102: {                             /* RESOURCE_UNREF */
+        uint32_t id; memcpy(&id, cmd + 24, 4);
+        gpu_res_t *r = res_find(id, 0, 0, 0, 0);
+        if (r) r->used = 0;
+        break;
+    }
+    case 0x0103: {                             /* SET_SCANOUT：r(16) 之后是 scanout_id，再 resource_id */
+        uint32_t id; memcpy(&id, cmd + 44, 4);
+        gpu_res_t *r = res_find(id, 0, 0, 0, 0);
+        if (!r) { resp_type = 0x1202; break; }
+        g_scanout_res = id;
+        gpu_present(r);
+        break;
+    }
+    case 0x0104: {                             /* RESOURCE_FLUSH：hdr + r(16) + resource_id */
+        uint32_t id; memcpy(&id, cmd + 40, 4);
+        gpu_res_t *r = res_find(id, 0, 0, 0, 0);
+        if (r) gpu_present(r);
+        break;
+    }
+    case 0x0105: {                             /* TRANSFER_TO_HOST_2D：offset(8) 之后是 resource_id */
+        uint32_t id; memcpy(&id, cmd + 48, 4);
+        gpu_res_t *r = res_find(id, 0, 0, 0, 0);
+        if (!r) { resp_type = 0x1202; break; }
+        if (!g_fb) break;
+        gpu_present(r);
+        break;
+    }
+    case 0x0106: {                             /* RESOURCE_ATTACH_BACKING */
+        uint32_t id, n;
+        memcpy(&id, cmd + 24, 4);
+        memcpy(&n, cmd + 28, 4);
+        gpu_res_t *r = res_find(id, 0, 0, 0, 0);
+        if (!r) { resp_type = 0x1202; break; }
+        if (n >= 1 && clen >= 32 + 16) {
+            uint64_t addr; memcpy(&addr, cmd + 32, 8);
+            r->base = addr;
+        }
+        break;
+    }
+    case 0x0107:                               /* DETACH_BACKING */
+        break;
+    case 0x0108:                               /* GET_CAPSET_INFO */
+        resp_type = 0x1102;
+        rlen = 24 + 16;
+        break;
+    default:
+        resp_type = 0x1202;                    /* ERR_INVALID_PARAM */
+        break;
+    }
+
+    memcpy(resp, &(uint32_t){ resp_type }, 4);
+    uint64_t fence = 0;
+    memcpy(&fence, cmd + 8, 8);
+    memcpy(resp + 8, &fence, 8);
+    if (out_addr && out_len) {
+        uint8_t *o = g2h(out_addr, out_len < rlen ? out_len : rlen);
+        if (o) memcpy(o, resp, out_len < rlen ? out_len : rlen);
+    }
+    return (uint32_t)rlen;
+}
 static int g_disk_fd = -1;
 static uint64_t g_virtio_base = VIRTIO_PHYS;
 
@@ -190,6 +365,16 @@ static void virtio_handle(vdev_t *d)
     uint64_t total = 0;
     uint16_t idx = head;
 
+    if (d->dev_id == VIRTIO_ID_GPU) {
+        total = gpu_ctrl(d);
+        uint64_t ue = d->used + 4 + (uint64_t)(d->used_idx % (d->qnum ? d->qnum : 1)) * 8;
+        st(ue, (uint64_t)head, 4);
+        st(ue + 4, total, 4);
+        d->used_idx++;
+        st(d->used + 2, (uint64_t)d->used_idx, 2);
+        d->isr |= 1;
+        return;
+    }
     if (d->dev_id == VIRTIO_ID_CONSOLE) {
         for (int hop = 0; hop < 64; hop++) {
             uint64_t da = ld(d->desc + (uint64_t)idx * 16, 8);
@@ -428,6 +613,25 @@ static uint64_t rreg(cpu_t *c, int n) { return n == 31 ? c->sp : c->x[n]; }
 static void wreg(cpu_t *c, int n, uint64_t v)
 {
     if (n == 31) c->sp = v; else c->x[n] = v;
+}
+
+/* AArch64 逻辑立即数解码（ARM ARM DecodeBitMasks） */
+static uint64_t decode_bit_masks(unsigned n, unsigned imms, unsigned immr, int bits)
+{
+    unsigned x = (n << 6) | ((~imms) & 0x3f);
+    int len = 31 - __builtin_clz(x);
+    if (len < 1) return 0;
+    unsigned size = 1u << len;
+    unsigned S = imms & (size - 1);
+    unsigned R = immr & (size - 1);
+    uint64_t welem = (S == size - 1) ? ~0ull : ((1ull << (S + 1)) - 1);
+    uint64_t elem;
+    if (R == 0) elem = welem;
+    else elem = (welem >> R) | (welem << (size - R));
+    if (size < 64) elem &= ((1ull << size) - 1);
+    uint64_t out = 0;
+    for (int i = 0; i < bits; i += (int)size) out |= elem << i;
+    return out;
 }
 
 static uint32_t bswap32(uint32_t v)
@@ -747,8 +951,34 @@ static int step(cpu_t *c)
     }
     if ((insn & 0xfffffc1f) == 0xd65f0000) { c->pc = c->x[rn]; return -1; }
 
+    /* AND / ORR / EOR / ANDS 立即数（位掩码形式） */
+    if ((insn & 0x1f800000) == 0x12000000) {
+        uint32_t opc = (insn >> 29) & 3;
+        unsigned n = (insn >> 22) & 1;
+        unsigned immr = (insn >> 16) & 0x3f;
+        unsigned imms = (insn >> 10) & 0x3f;
+        unsigned bits = is64 ? 64 : 32;
+        uint64_t mask = decode_bit_masks(n, imms, immr, (int)bits);
+        if (bits == 32) mask &= 0xffffffffull;
+        uint64_t a = is64 ? c->x[rn] : (uint32_t)c->x[rn];
+        uint64_t r;
+        if (opc == 0) r = a & mask;
+        else if (opc == 1) r = a | mask;
+        else if (opc == 2) r = a ^ mask;
+        else {
+            /* ANDS：C=V=0，N/Z 按结果宽度 */
+            r = a & mask;
+            uint64_t sign = is64 ? (r >> 63) & 1 : (((uint32_t)r) >> 31) & 1;
+            uint64_t zero = (is64 ? r == 0 : (uint32_t)r == 0) ? 1 : 0;
+            c->nzcv = (uint32_t)((sign << 3) | (zero << 2));
+        }
+        c->x[rd] = is64 ? r : (uint32_t)r;
+        c->pc = next;
+        return -1;
+    }
+
     /* MOVZ / MOVN / MOVK */
-    if ((insn & 0x7f800000) == 0x52800000) {
+    if ((insn & 0x1f800000) == 0x12800000) {
         int opc = (insn >> 29) & 3;
         uint32_t hw = (insn >> 21) & 3;
         uint64_t imm = (uint64_t)((insn >> 5) & 0xffff) << (hw * 16);
@@ -957,6 +1187,27 @@ static int step(cpu_t *c)
             for (int i = 0; i < (is64 ? 8 : 4); i++) r |= ((v >> (8 * i)) & 0xff) << (8 * ((is64 ? 7 : 3) - i));
         }
         c->x[rd] = is64 ? r : (uint32_t)r;
+        c->pc = next;
+        return -1;
+    }
+
+    /* LDR / STR 寄存器偏移（[Xn, Xm, LSL #s / UXTW / SXTW]） */
+    if ((insn & 0x3b200c00) == 0x38200800) {
+        unsigned size = 1u << ((insn >> 30) & 3);
+        int load = (insn >> 22) & 1;
+        uint32_t option = (insn >> 13) & 7;
+        uint32_t S = (insn >> 12) & 1;
+        uint64_t off = c->x[rm];
+        if (option == 6) off = (uint64_t)(int64_t)(int32_t)(uint32_t)off;   /* SXTW */
+        else if (option == 2) off = (uint32_t)off;                          /* UXTW */
+        if (S) off <<= (size == 8 ? 3 : size == 4 ? 2 : size == 2 ? 1 : 0);
+        uint64_t addr = c->x[rn] + off;
+        if (load) {
+            uint64_t v = ld(addr, size);
+            c->x[rd] = is64 ? v : (uint32_t)v;
+        } else {
+            st(addr, c->x[rd], size);
+        }
         c->pc = next;
         return -1;
     }
@@ -1186,7 +1437,7 @@ static uint64_t build_fdt(uint64_t ramsize)
     fdt_begin("virtio_mmio@a000000");
     fdt_prop_str("compatible", "virtio,mmio");
     {
-        uint32_t reg[4] = { 0, 0x0A000000, 0, 0x800 };
+        uint32_t reg[4] = { 0, 0x0A000000, 0, 0xA00 };   /* 5 个 mmio 槽 */
         fdt_prop_cells("reg", reg, 4);
     }
     fdt_end();
@@ -1277,11 +1528,15 @@ int main(int argc, char **argv)
 {
     const char *kernel = NULL, *elf = NULL, *dtb_path = NULL, *disk = NULL;
     uint64_t mem_mb = 64;
+    int vnc_port = 0;
+    int gpu_w = 640, gpu_h = 360;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(argv[i], "--dtb") && i + 1 < argc) dtb_path = argv[++i];
         else if (!strcmp(argv[i], "--disk") && i + 1 < argc) disk = argv[++i];
         else if (!strcmp(argv[i], "--mem") && i + 1 < argc) mem_mb = strtoull(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--vnc") && i + 1 < argc) vnc_port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) sscanf(argv[++i], "%dx%d", &gpu_w, &gpu_h);
         else if (!strcmp(argv[i], "--trace")) g_trace = 1;
         else elf = argv[i];
     }
@@ -1305,7 +1560,28 @@ int main(int argc, char **argv)
     g_vdev[1].dev_id = VIRTIO_ID_BLK;
     g_vdev[2].dev_id = VIRTIO_ID_NET;
     g_vdev[3].dev_id = VIRTIO_ID_CONSOLE;
+    g_vdev[4].dev_id = VIRTIO_ID_GPU;
     g_disk_fd = -1;
+
+    /* Aurora：客户机一上电就有一块可扫描输出的画面，VNC 不会是一片黑 */
+    if (gpu_w < 64) gpu_w = 64;
+    if (gpu_h < 64) gpu_h = 64;
+    if (gpu_w > 4096) gpu_w = 4096;
+    if (gpu_h > 4096) gpu_h = 4096;
+    g_fb = asurf_new(gpu_w, gpu_h);
+    if (g_fb) {
+        a_gradient(g_fb, 0, 0, gpu_w, gpu_h, 0xff12203a, 0xff05070d);
+        a_fill_round(g_fb, gpu_w / 12, gpu_h / 6, gpu_w - gpu_w / 6, gpu_h / 3, 24, 0x33ffffffu);
+        a_circle(g_fb, gpu_w / 6, gpu_h / 3, gpu_h / 10, 0xff3ea0ff);
+        a_line(g_fb, gpu_w / 4, gpu_h / 2, gpu_w * 3 / 4, gpu_h / 2, 0x66ffffffu);
+    }
+    if (vnc_port > 0) {
+        g_vnc = vnc_start(vnc_port, g_fb);
+        if (!g_vnc)
+            fprintf(stderr, "venus: VNC 起不来（%s）\n", vnc_last_error());
+        else
+            fprintf(stderr, "venus: Aurora VNC 127.0.0.1:%d（%dx%d）\n", vnc_port, gpu_w, gpu_h);
+    }
     if (disk) {
         g_disk_fd = open(disk, O_RDWR);
         if (g_disk_fd < 0) g_disk_fd = open(disk, O_RDONLY);
@@ -1378,8 +1654,18 @@ int main(int argc, char **argv)
         cpu.sp_el0 = cpu.sp;
     }
 
+    uint64_t next_pump = 0;
     for (;;) {
         if (cpu.pc == 0) return (int)cpu.x[0];
+        {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            uint64_t now_ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+            if (g_vnc && now_ms >= next_pump) {
+                next_pump = now_ms + 16;
+                vnc_pump(g_vnc, 0);
+            }
+        }
         if (setjmp(g_fault)) {
             uint64_t vec = cpu.vbar & ~0x7ffull;
             uint64_t spsr = ((uint64_t)cpu.nzcv << 28) | 0x5;

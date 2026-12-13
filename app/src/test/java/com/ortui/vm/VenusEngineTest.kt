@@ -86,6 +86,27 @@ class VenusEngineTest {
     }
 
     @Test
+    fun `vnc and gpu flags are appended in order`() {
+        val bin = File(tmp.root, "libvenus.so")
+        val guest = elf()
+        val cmd = VenusEngine.command(bin, guest, vncPort = 5901, gpu = 640 to 360)
+        assertEquals("--vnc", cmd[2])
+        assertEquals("5901", cmd[3])
+        assertEquals("--gpu", cmd[4])
+        assertEquals("640x360", cmd[5])
+    }
+
+    @Test
+    fun `kernel command carries aurora flags`() {
+        val bin = File(tmp.root, "libvenus.so")
+        val cmd = VenusEngine.kernelCommand(
+            bin, kernelFile(), vncPort = 5902, gpu = 1280 to 720
+        )
+        assertTrue(cmd.contains("--vnc"))
+        assertEquals("1280x720", cmd[cmd.indexOf("--gpu") + 1])
+    }
+
+    @Test
     fun `command puts guest after binary`() {
         val bin = File(tmp.root, "libvenus.so")
         val guest = elf()
