@@ -53,7 +53,8 @@ fun DevicePage(
     onThemeMode: (Int) -> Unit = {},
     root: RootState = RootState(rooted = false),
     policy: DevicePolicy = DevicePolicy(),
-    onPolicy: (GuestDevice, AccessMode) -> Unit = { _, _ -> }
+    onPolicy: (GuestDevice, AccessMode) -> Unit = { _, _ -> },
+    onLaunchVenusDemo: () -> Unit = {}
 ) {
     val qemuReport by QemuSelfCheck.report.collectAsState()
     Column(
@@ -139,6 +140,36 @@ fun DevicePage(
             qemuReport?.let { report ->
                 HLine()
                 MetaRow("页大小 / 16 KB 兼容", report.pageSizeSummary)
+            }
+        }
+
+        SectionLabel("自研引擎", "无需 root")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                BasicText(
+                    "Venus 演示系统（图形动画）",
+                    style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                )
+                Spacer(Modifier.height(4.dp))
+                BasicText(
+                    "客机裸机启动，自建 virtio-gpu 队列，每帧提交 CLEAR / SET_MVP / DRAW，引擎实时合成到画面。",
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp)
+                )
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Jade.copy(alpha = 0.16f))
+                        .clickable { onLaunchVenusDemo() }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        "运行图形动画系统包",
+                        style = TextStyle(color = Jade, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    )
+                }
             }
         }
 

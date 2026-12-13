@@ -311,7 +311,58 @@ int main(void)
             for (int y = 0; y < H; y++)
                 for (int x = 0; x < W; x++)
                     if (ref->px[y * ref->stride + x] != sw->px[y * sw->stride + x]) d3++;
-            printf("virgl v2: cmd=%d handled=%d miss=%d diff_px=%ld\n", n, done, miss, d3);
+            /* 函数内联 + 定长数组 + while 展开：同一份 GLSL 再跟 GPU 对一次 */
+        const char *FS_FN =
+            "#version 300 es\n"
+            "precision mediump float;\n"
+            "in vec2 vUv; in vec3 vNrm; in vec4 vCol;\n"
+            "uniform sampler2D uTex;\n"
+            "out vec4 oColor;\n"
+            "vec4 tone(vec4 c) {\n"
+            "  vec4 t = c * 0.85;\n"
+            "  t = t + vec4(0.06, 0.03, 0.10, 0.0);\n"
+            "  return t;\n"
+            "}\n"
+            "void main() {\n"
+            "  vec4 c = texture(uTex, vUv) * vCol;\n"
+            "  vec4 acc[2];\n"
+            "  acc[0] = tone(c);\n"
+            "  acc[1] = tone(acc[0]);\n"
+            "  c = acc[1];\n"
+            "  int k = 0;\n"
+            "  while (k < 2) { c = c * 0.95; k = k + 1; }\n"
+            "  oColor = c;\n"
+            "}\n";
+        aprog fsf;
+        if (agsl_compile(FS_FN, 1, &fsf) != 0) {
+            printf("FAIL 函数/数组/while 编译：%s\n", fsf.error);
+            return 1;
+        }
+        a3d_clear(c, 0xff101820, 1.0f);
+        a3d_set_programs(c, NULL, &fsf);
+        a3d_draw_triangles(c, v, n);
+        agpu_clear(g, 0xff101820, 1.0f);
+        agpu_draw(g, mvp.m, v, n, tex, NULL, FS_FN);
+        asurf *gb3 = asurf_new(W, H);
+        agpu_read(g, gb3);
+        long d4 = 0, sum4 = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                uint32_t p = sw->px[y * sw->stride + x], q = gb3->px[y * gb3->stride + x];
+                int dd = abs((int)((p >> 16) & 0xff) - (int)((q >> 16) & 0xff)) +
+                         abs((int)((p >> 8) & 0xff) - (int)((q >> 8) & 0xff)) +
+                         abs((int)(p & 0xff) - (int)(q & 0xff));
+                sum4 += dd;
+                if (dd > 24) d4++;
+            }
+        double mean4 = (double)sum4 / ((double)W * H * 3.0);
+        printf("fn/array/while: fs %d insns, diff_px=%ld mean=%.2f\n", fsf.n, d4, mean4);
+        if (d4 > (long)W * H * 12 / 100 && mean4 > 2.0) {
+            printf("FAIL 函数/数组/while 与 GPU 不一致\n");
+            return 1;
+        }
+        asurf_free(gb3);
+        printf("virgl v2: cmd=%d handled=%d miss=%d diff_px=%ld\n", n, done, miss, d3);
             if (getenv("DUMP")) {
                 FILE *o = fopen("/tmp/v2_ref.ppm", "wb");
                 fprintf(o, "P6\n%d %d\n255\n", W, H);

@@ -63,6 +63,7 @@ static int g_trace;
 static void die(const char *m) { fprintf(stderr, "venus: %s\n", m); exit(2); }
 
 static uint8_t *g2h(uint64_t a, uint64_t len);
+static void shot_dump(void);
 
 /* virgl-lite v2：把客机物理地址映射成宿主指针给 Aurora3D 直接读顶点/索引/纹理 */
 static const void *venus_map(void *user, uint64_t addr, uint64_t len)
@@ -200,6 +201,7 @@ static void agpu_present(void)
     if (!g_agpu || !g_fb) return;
     agpu_read(g_agpu, g_fb);
     vnc_dirty(g_vnc, 0, 0, g_fb->w, g_fb->h);
+    shot_dump();
 }
 
 static a3d_ctx *a3d_ensure(void)
@@ -212,10 +214,33 @@ static a3d_ctx *a3d_ensure(void)
     return g_a3d;
 }
 
+/* 帧序列落盘：VENUS_SHOTS=/tmp/shot 时，每次提交后写一张 PPM，用来做动画证据。 */
+static void shot_dump(void)
+{
+    static const char *base;
+    static int ready, idx;
+    if (!ready) { base = getenv("VENUS_SHOTS"); ready = 1; }
+    if (!base || !g_fb) return;
+    char path[512];
+    snprintf(path, sizeof(path), "%s_%03d.ppm", base, idx++);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", g_fb->w, g_fb->h);
+    for (int y = 0; y < g_fb->h; y++)
+        for (int x = 0; x < g_fb->w; x++) {
+            uint32_t p = g_fb->px[y * g_fb->stride + x];
+            fputc((p >> 16) & 0xff, f);
+            fputc((p >> 8) & 0xff, f);
+            fputc(p & 0xff, f);
+        }
+    fclose(f);
+}
+
 /* 3D 命令直接改扫描输出，画完就把脏矩形推给 VNC。 */
 static void a3d_flush(void)
 {
     if (g_fb) vnc_dirty(g_vnc, 0, 0, g_fb->w, g_fb->h);
+    shot_dump();
 }
 
 static gpu_res_t *res_find(uint32_t id, int create, uint32_t w, uint32_t h, uint32_t fmt)
@@ -1226,6 +1251,36 @@ static int step(cpu_t *c)
         int carry = sub ? 1 : 0;
         uint32_t f = 0;
         uint64_t r = addc(a, b, carry, is64, &f);
+        if (!is64) r = (uint32_t)r;
+        if (setf) c->nzcv = f;
+        if (rd == 31 && !setf) { wreg(c, 31, r); } else if (rd != 31) { c->x[rd] = r; }
+        c->pc = next;
+        return -1;
+    }
+
+    /* ADD/SUB 扩展寄存器：cmp w3, w11, uxth 这类由 C 代码的窄类型比较生成 */
+    if ((insn & 0x1f200000) == 0x0b200000) {
+        int sub = (insn >> 30) & 1;
+        int setf = (insn >> 29) & 1;
+        unsigned option = (insn >> 22) & 7;
+        unsigned shift = (insn >> 10) & 7;
+        uint64_t raw = (rm == 31) ? 0 : c->x[rm];
+        unsigned width = 8u << (option & 3);
+        uint64_t v;
+        if (width >= 64) v = raw;
+        else {
+            uint64_t m = (1ull << width) - 1;
+            v = raw & m;
+            if (option & 4) {                        /* 有符号扩展 */
+                if (v & (1ull << (width - 1))) v |= ~m;
+            }
+        }
+        v <<= shift;
+        if (!is64) v = (uint32_t)v;
+        uint64_t a = rreg(c, (int)rn);
+        if (!is64) a = (uint32_t)a;
+        uint32_t f = 0;
+        uint64_t r = addc(a, sub ? ~v : v, sub ? 1 : 0, is64, &f);
         if (!is64) r = (uint32_t)r;
         if (setf) c->nzcv = f;
         if (rd == 31 && !setf) { wreg(c, 31, r); } else if (rd != 31) { c->x[rd] = r; }

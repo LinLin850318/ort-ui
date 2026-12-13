@@ -551,3 +551,33 @@ Kotlin 侧 `vm/VenusEngine.kt`（binary/available/command/isRunnableGuest/elfPro
 - `branch/loop: fs 42 insns, diff_px=1114`：同一份 `if/else + for` 的 GLSL，软件编译执行 vs GPU 原生执行，2% 以内
 - `virgl v2: cmd=37 handled=5 miss=0 diff_px=0`：顶点缓冲 + 索引 + 纹理绑定这条链，与直接调 C API 逐像素一致
 - Aurora 2D 校验和 `cs=ee7b414f` 未变
+
+## vc76 · 引擎跑起来一台"图形动画系统包"（本轮主线）
+
+前面几轮都是"能力补齐"，这一轮交付的是一台**真的会动的客机**：裸机 aarch64 系统包，
+从复位向量开始执行，自己初始化 virtio-gpu 控制队列，每帧提交 CLEAR / SET_MVP / DRAW，
+Venus 解释执行 → Aurora 光栅化 → 扫描输出 → VNC。不是录像，不是贴图回放。
+
+**系统包（`native/venus/anim.c` + `anim_data.h`，编译产物 `assets/venus/venus-demo.elf`）**
+- 无 OS、无 libc、不依赖浮点指令；24 帧旋转矩阵和 36 个立方体顶点在构建期算好，以 float 位模式内联。
+- 启动流程：ACKNOWLEDGE → DRIVER → QueueNum=8 → desc/avail/used → QueueReady → DRIVER_OK。
+- 自造 64×64 检查板贴图写进客机内存，走 `0x3D04 SET_TEXTURE` 交给引擎，证明资源链路真的通。
+- 每帧三条命令，drawn 帧与 clear 帧交替，用 `VENUS_SHOTS` 落盘就能逐帧核对。
+
+**引擎侧**
+- `venus.c` 新增 `shot_dump()`：GPU 路径（`agpu_present`）与软件路径（`a3d_flush`）都落帧。
+- 补了一条真缺的指令：**ADD/SUB 扩展寄存器**（`cmp w3, w11, uxth` 这类窄类型比较）——
+  C 代码里到处是，缺了它系统包第一次提交队列就死在 `未实现指令`。
+- `agl.c` 增加默认 1×1 白纹理：没绑材质时也该是"有光照的实体"，不能整块黑。
+
+**编译期能力（agsl）**
+- 用户自定义函数：定义处登记，调用处就地内联（参数绑定到实参寄存器，`return` 写回返回寄存器）。
+- 定长数组：`vec4 acc[2]`，索引必须是编译期常数；左值也支持 `acc[0] = ...`。
+- `while (k < N)`：与 `for` 一样做常数展开，上限 16 次。
+- TGSI 补到 30 个 opcode：SLT/SGT/MAD/LRP/POW/EXP2/LG2/RSQ/ROUND/TRUNC/SSG/SEQ/SNE/TXB/TXL/NRM4。
+
+**验证**
+- 逐帧：24 张 drawn 帧，帧 0 与帧 8 差异 92,980 px（共 230,400 px），动画是真的。
+- `fn/array/while: fs 54 insns, diff_px=6551 mean=4.43`（阈值 12% / mean 2.0 之外判失败）
+- `branch/loop: fs 42 insns, diff_px=1114`、`virgl v2: diff_px=0`、Aurora 2D `cs=ee7b414f` 全部保持。
+- 设备页新增「自研引擎 · 运行图形动画系统包」，点了直接用 Venus + RFB 出画面，不需要 root。

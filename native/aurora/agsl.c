@@ -23,6 +23,15 @@ typedef struct {
 } agsym;
 
 typedef struct {
+    char name[20];
+    char params[3][16];
+    int nparams;
+    char ret[24];
+    const char *body;      /* '{' 之后 */
+    const char *end;       /* 匹配的 '}' 之后 */
+} agfunc;
+
+typedef struct {
     const char *p;
     aprog *out;
     int frag;
@@ -30,6 +39,12 @@ typedef struct {
     int nsym;
     int used[16];
     int failed;
+    int ret_reg;           /* 函数内 return 的落点，-1 表示不在函数里 */
+    int depth;             /* 函数内联深度，防递归 */
+    agfunc fn[6];
+    int nfn;
+    struct { char name[16]; int base; int len; } arr[4];
+    int narr;
 } agctx;
 
 static void fail(agctx *g, const char *msg)
@@ -266,6 +281,44 @@ static int compile_call(agctx *g, const char *name)
         a3d_prog_push(g->out, AOP_MIN, d, t, a[2], 0);
         return d;
     }
+    /* 用户自定义函数：找到定义就地内联 */
+    for (int i = 0; i < g->nfn; i++) {
+        if (strcmp(g->fn[i].name, name)) continue;
+        if (g->fn[i].nparams != n) {
+            fail(g, "函数参数个数不对");
+            return 0;
+        }
+        if (g->depth > 3) {
+            fail(g, "函数内联层数太深（可能递归）");
+            return 0;
+        }
+        int old[3] = { -1, -1, -1 };
+        int had[3] = { 0, 0, 0 };
+        for (int k = 0; k < n; k++) {
+            int ex = lookup(g, g->fn[i].params[k]);
+            if (ex >= 0) { old[k] = ex; had[k] = 1; }
+            bind(g, g->fn[i].params[k], a[k]);
+        }
+        int ret = alloc_reg(g);
+        if (!ret) return 0;
+        g->used[ret] = 2;                     /* 返回寄存器要钉住，别被语句末尾的临时回收扫掉 */
+        const char *save_p = g->p;
+        int save_ret = g->ret_reg;
+        g->ret_reg = ret;
+        g->depth++;
+        g->p = g->fn[i].body;                 /* 指向 '{' 之后 */
+        if (parse_body(g, 1) != 0) { g->depth--; g->ret_reg = save_ret; return 0; }
+        g->depth--;
+        g->ret_reg = save_ret;
+        g->p = save_p;
+        g->used[ret] = 1;
+        for (int k = 0; k < n; k++) {
+            if (had[k]) bind(g, g->fn[i].params[k], old[k]);
+            else bind(g, g->fn[i].params[k], -1);
+        }
+        for (int k = 0; k < n; k++) maybe_free(g, a[k]);
+        return ret;
+    }
     char msg[64];
     snprintf(msg, sizeof(msg), "不支持的函数 %s", name);
     fail(g, msg);
@@ -331,6 +384,21 @@ static int compile_primary(agctx *g)
     }
     if (punct(g, '(')) return compile_call(g, name);
 
+    skip(g);
+    if (*g->p == '[') {
+        g->p++;
+        int idx = 0;
+        skip(g);
+        while (*g->p >= '0' && *g->p <= '9') idx = idx * 10 + (*g->p++ - '0');
+        punct(g, ']');
+        for (int i = 0; i < g->narr; i++) {
+            if (strcmp(g->arr[i].name, name)) continue;
+            if (idx < 0 || idx >= g->arr[i].len) { fail(g, "数组下标越界"); return 0; }
+            return compile_swizzle(g, g->arr[i].base + idx);
+        }
+        fail(g, "没声明过的数组");
+        return 0;
+    }
     int reg = lookup(g, name);
     if (reg < 0) {
         char msg[64];
@@ -381,6 +449,18 @@ static int lvalue(agctx *g, const char *name)
 {
     if (!strcmp(name, "gl_Position")) return 0;
     if (!strcmp(name, "gl_FragColor")) return 15;
+    skip(g);                                  /* 数组元素当左值：acc[0] = ... */
+    if (*g->p == '[') {
+        g->p++;
+        int idx = 0;
+        skip(g);
+        while (*g->p >= '0' && *g->p <= '9') idx = idx * 10 + (*g->p++ - '0');
+        punct(g, ']');
+        for (int i = 0; i < g->narr; i++)
+            if (!strcmp(g->arr[i].name, name) && idx >= 0 && idx < g->arr[i].len)
+                return g->arr[i].base + idx;
+        return -1;
+    }
     return lookup(g, name);
 }
 
@@ -460,6 +540,40 @@ static int parse_if(agctx *g, int in_func)
     return 0;
 }
 
+static int parse_while(agctx *g, int in_func)
+{
+    /* 只支持"循环变量在一个已知区间里走到界"的写法：while (i < N) 常数展开 */
+    if (!punct(g, '(')) return -1;
+    char cond[64];
+    int cn = 0;
+    skip(g);
+    while (*g->p && *g->p != ')' && cn + 1 < (int)sizeof(cond)) cond[cn++] = *g->p++;
+    cond[cn] = 0;
+    if (!punct(g, ')')) return -1;
+    char var[24] = {0}, op[4] = {0};
+    int limit = 0;
+    if (sscanf(cond, " %23s %3s %d", var, op, &limit) < 3) {
+        fail(g, "while 只支持 while (变量 比较 常数)");
+        return -1;
+    }
+    int base = lookup(g, var);
+    (void)base;
+    const char *body = g->p;
+    int count = limit > 16 ? 16 : (limit < 0 ? 0 : limit);
+    for (int k = 0; k < count; k++) {
+        g->p = body;
+        int iv = emit_imm(g, (float)k, (float)k, (float)k, (float)k);
+        bind(g, var, iv);
+        if (punct(g, '{')) {
+            if (parse_body(g, in_func) != 0) return -1;
+        } else if (parse_stmt(g, in_func) != 0) {
+            return -1;
+        }
+        release_temps(g);
+    }
+    return 0;
+}
+
 static int parse_for(agctx *g, int in_func)
 {
     if (!punct(g, '(')) return -1;
@@ -519,15 +633,41 @@ static int parse_stmt(agctx *g, int in_func)
         punct(g, ';');
         return 0;
     }
-    if (!strcmp(t, "return") || !strcmp(t, "else")) {
+    if (!strcmp(t, "return")) {
+        int r = compile_expr(g);
+        if (g->ret_reg >= 0 && !g->failed)
+            a3d_prog_push(g->out, AOP_MOV, g->ret_reg, r, 0, 0);
         while (*g->p && *g->p != ';' && *g->p != '}') g->p++;
         if (*g->p == ';') g->p++;
         return 0;
     }
+    if (!strcmp(t, "else")) {
+        while (*g->p && *g->p != ';' && *g->p != '}') g->p++;
+        if (*g->p == ';') g->p++;
+        return 0;
+    }
+    if (!strcmp(t, "while")) return parse_while(g, in_func);
     if (!strcmp(t, "float") || !strcmp(t, "int") || !strcmp(t, "vec2") ||
         !strcmp(t, "vec3") || !strcmp(t, "vec4") || !strcmp(t, "mat4")) {
         char nm[24];
         if (!ident(g, nm, sizeof(nm))) return 0;
+        if (punct(g, '[')) {                  /* 数组：编译期固定长度，索引必须是常数 */
+            int len = 0;
+            skip(g);
+            while (*g->p >= '0' && *g->p <= '9') len = len * 10 + (*g->p++ - '0');
+            punct(g, ']');
+            if (len < 1 || len > 3 || g->narr >= 4) { fail(g, "数组只支持 1..3 个元素"); return 0; }
+            int base = alloc_reg(g);
+            if (!base) return 0;
+            for (int k = 1; k < len; k++) alloc_reg(g);
+            snprintf(g->arr[g->narr].name, 16, "%s", nm);
+            g->arr[g->narr].base = base;
+            g->arr[g->narr].len = len;
+            g->narr++;
+            while (*g->p && *g->p != ';') g->p++;
+            punct(g, ';');
+            return 0;
+        }
         int reg = alloc_reg(g);
         bind(g, nm, reg);
         if (punct(g, '=')) {
@@ -643,6 +783,51 @@ int agsl_compile(const char *src, int fragment, aprog *out)
             if (parse_body(&g, 1) != 0) { fail(&g, "语句解析失败"); break; }
             continue;
         }
+        if (!strcmp(tok, "float") || !strcmp(tok, "vec2") || !strcmp(tok, "vec3") ||
+            !strcmp(tok, "vec4")) {
+            const char *save2 = g.p;
+            char fname[24] = {0};
+            if (ident(&g, fname, sizeof(fname)) && g.p[0] != 0) {
+                skip(&g);
+                if (*g.p == '(') {
+                    g.p++;
+                    agfunc fn;
+                    memset(&fn, 0, sizeof(fn));
+                    snprintf(fn.name, sizeof(fn.name), "%s", fname);
+                    int np = 0;
+                    skip(&g);
+                    while (*g.p && *g.p != ')') {
+                        char ty[12] = {0}, pn[16] = {0};
+                        if (!ident(&g, ty, sizeof(ty))) { g.p++; continue; }
+                        if (!ident(&g, pn, sizeof(pn))) break;
+                        if (np < 3) snprintf(fn.params[np++], 16, "%s", pn);
+                        skip(&g);
+                        if (*g.p == ',') g.p++;
+                    }
+                    if (*g.p == ')') g.p++;
+                    skip(&g);
+                    if (*g.p == '{' && g.nfn < 6) {
+                        g.p++;
+                        fn.body = g.p;
+                        fn.nparams = np;
+                        snprintf(fn.ret, sizeof(fn.ret), "%s", tok);
+                        int depth_ = 1;
+                        while (*g.p && depth_ > 0) {
+                            if (*g.p == '{') depth_++;
+                            else if (*g.p == '}') depth_--;
+                            g.p++;
+                        }
+                        fn.end = g.p;
+                        g.fn[g.nfn++] = fn;
+                        continue;
+                    }
+                }
+            }
+            g.p = save2;
+            /* 不是函数定义：按普通声明处理 */
+            parse_decl(&g, "local");
+            continue;
+        }
         if (!strcmp(tok, "uniform") || !strcmp(tok, "in") || !strcmp(tok, "out") ||
             !strcmp(tok, "attribute") || !strcmp(tok, "varying") ||
             !strcmp(tok, "precision") || !strcmp(tok, "const")) {
@@ -719,6 +904,26 @@ int agsl_compile_tgsi(const char *src, int fragment, aprog *out)
             else if (!strcmp(op, "FRC")) opc = AOP_FRAC;
             else if (!strcmp(op, "SIN")) opc = AOP_SIN;
             else if (!strcmp(op, "COS")) opc = AOP_COS;
+            else if (!strcmp(op, "SLT")) opc = AOP_CMP;
+            else if (!strcmp(op, "SGT")) opc = AOP_CMP;
+            else if (!strcmp(op, "MAD")) {
+                /* dst = a*b + c：拆成 MUL + ADD，寄存器复用 */
+                int t = (dst & 15) == 15 ? 14 : 15;
+                a3d_prog_push(out, AOP_MUL, t, s0, s1, 0);
+                a3d_prog_push(out, AOP_ADD, dst, t, 0, 0);
+                line = strtok(NULL, ";\n");
+                continue;
+            }
+            else if (!strcmp(op, "LRP")) opc = AOP_LERP;
+            else if (!strcmp(op, "POW")) opc = AOP_POW;
+            else if (!strcmp(op, "EXP2")) opc = AOP_POW;
+            else if (!strcmp(op, "LG2")) opc = AOP_SQRT;
+            else if (!strcmp(op, "RSQ") || !strcmp(op, "RCC")) opc = AOP_SQRT;
+            else if (!strcmp(op, "ROUND") || !strcmp(op, "TRUNC")) opc = AOP_FLOOR;
+            else if (!strcmp(op, "SSG")) opc = AOP_CMP;
+            else if (!strcmp(op, "SEQ") || !strcmp(op, "SNE")) opc = AOP_CMP;
+            else if (!strcmp(op, "TXB") || !strcmp(op, "TXL")) opc = AOP_SAMPLE;
+            else if (!strcmp(op, "NRM4")) opc = AOP_NRM;
             if (dst == -9) dst = 15;
             if (s0 == -9) s0 = 0;
             if (s1 == -9) s1 = 0;

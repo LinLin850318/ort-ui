@@ -151,6 +151,10 @@ agpu *agpu_new(int w, int h)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    {   /* 默认 1x1 白纹理：没绑材质时也要"有光照的实体"，不能整块黑 */
+        const uint8_t white[4] = { 255, 255, 255, 255 };
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    }
 
     glGenVertexArrays(1, &g->vao);
     glGenBuffers(1, &g->vbo);

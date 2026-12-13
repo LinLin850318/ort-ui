@@ -231,6 +231,11 @@ class MainActivity : ComponentActivity() {
                                                     profile
                                                 )
                                                 consoleOpen = true
+                                            },
+                                            onLaunchVenusDemo = {
+                                                val demo = com.ortui.data.VenusDemoSystem
+                                                    .ensure(this@MainActivity, app.repo)
+                                                QemuVncActivity.open(this@MainActivity, demo.id)
                                             }
                                         )
                                         AppTab.IOS -> IosPage(onOpenConsole = { consoleOpen = true })
