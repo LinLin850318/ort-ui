@@ -79,8 +79,23 @@ data class QemuConfig(
             // ARM virt 没有默认 BIOS，必须显式加载包内的 edk2 aarch64 固件，
             // 否则 CPU 从 0 地址执行空内存，VNC 会一直显示
             // "Display output is not active."。
-            dataDir?.resolve("edk2-aarch64-code.fd")?.takeIf { it.isFile }?.let {
-                add("-bios"); add(it.absolutePath)
+            // ARM virt 的 UEFI 需要 code + 可写 vars 两块 pflash：只把 code 当 -bios
+            // 加载时 EDK2 写不了 NVRAM，会停在启动早期，VNC 就是一片黑。
+            val code = dataDir?.resolve("edk2-aarch64-code.fd")?.takeIf { it.isFile }
+            val varsSrc = dataDir?.resolve("edk2-arm-vars.fd")?.takeIf { it.isFile }
+            if (code != null && varsSrc != null) {
+                val vars = dataDir.resolve("vars-aarch64.fd")
+                if (!vars.isFile || vars.length() != varsSrc.length()) {
+                    runCatching { varsSrc.copyTo(vars, overwrite = true) }
+                }
+                if (vars.isFile && vars.length() == code.length()) {
+                    add("-drive"); add("if=pflash,format=raw,readonly=on,file=${code.absolutePath}")
+                    add("-drive"); add("if=pflash,format=raw,file=${vars.absolutePath}")
+                } else {
+                    add("-bios"); add(code.absolutePath)
+                }
+            } else if (code != null) {
+                add("-bios"); add(code.absolutePath)
             }
         }
         dataDir?.let { add("-L"); add(it.absolutePath) }

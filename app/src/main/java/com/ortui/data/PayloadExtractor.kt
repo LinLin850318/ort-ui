@@ -331,7 +331,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                                             }
                                         }.apply { isDaemon = true; name = "xz-watchdog"; start() }
                                         try {
-                                            written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, abort, onProgress)
+                                            written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, abort, onProgress, strict = false)
                                         } finally {
                                             stop[0] = true
                                             dog.interrupt()
@@ -386,7 +386,8 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         already: Long,
         buffer: ByteArray,
         abort: Abort,
-        onProgress: (Long) -> Unit
+        onProgress: (Long) -> Unit,
+        strict: Boolean = true
     ): Long {
         var remaining = length
         var total = 0L
@@ -417,6 +418,13 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 }
             }
             if (remaining <= 0) break
+        }
+        // extents 装不下声明的数据量：多半是 op 的 dst 解析与 payload 实际不符。
+        // 以前这里静默返回，进度就停在"已写几 MB"再也不动，看上去像卡死。
+        if (remaining > 0 && strict) {
+            throw IOException(
+                "extent 容量不足：尚有 $remaining 字节无处写（op 声明 $length，extents 共 $total 字节）"
+            )
         }
         onProgress(total)
         return total

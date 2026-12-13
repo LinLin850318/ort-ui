@@ -11,6 +11,8 @@ import androidx.activity.compose.setContent
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
@@ -181,7 +183,7 @@ class QemuVncActivity : ComponentActivity() {
                     onRestore = { loadSnapshot(it) },
                     snapshots = snapshots.value,
                     onAdb = { controlNote.value = ADB_HINT },
-                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
+                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 74.dp, end = 8.dp)
                 )
                 if (qmpReady.value) {
                     BasicText(
@@ -637,7 +639,9 @@ private fun ControlStrip(
         modifier,
         horizontalAlignment = Alignment.End
     ) {
-        androidx.compose.foundation.layout.Row {
+        androidx.compose.foundation.layout.Row(
+            Modifier.horizontalScroll(rememberScrollState())
+        ) {
             ControlChip(if (paused) "继续" else "暂停", hasQmp, onPause)
             androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
             ControlChip("快照", hasQmp, onSnapshot)

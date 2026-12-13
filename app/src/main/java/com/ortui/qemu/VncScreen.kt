@@ -9,6 +9,9 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -320,17 +323,24 @@ fun VncScreen(
             }
         }
 
-        Row(
+        androidx.compose.foundation.layout.Column(
             Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(8.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .fillMaxWidth()
         ) {
             BasicText(
                 status,
                 style = TextStyle(color = Color(0xFFB0BEC5), fontSize = 12.sp),
-                modifier = Modifier.padding(end = 12.dp)
+                maxLines = 2,
+                modifier = Modifier.padding(bottom = 6.dp)
             )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+        ) {
             ToolbarButton("键盘") { showKeyboard = !showKeyboard }
             if (onToggleGl != null) {
                 if (useGl) {
@@ -344,6 +354,7 @@ fun VncScreen(
             }
             ToolbarButton("全屏") { onFullscreen() }
             ToolbarButton("断开") { onDisconnect() }
+        }
         }
 
         if (showKeyboard) {
