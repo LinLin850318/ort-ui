@@ -72,10 +72,12 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
 
     val prefs = remember { context.getSharedPreferences("ort-market", Context.MODE_PRIVATE) }
     var saved by remember { mutableStateOf(savedSources(prefs)) }
+    // 开发者状态长期保留：解锁一次之后重启仍然有效，普通用户看不到任何索引/录入入口。
+    var devMode by remember { mutableStateOf(prefs.getBoolean("dev", false)) }
     var indexUrl by rememberSaveable { mutableStateOf(saved.firstOrNull()?.second.orEmpty()) }
     var remote by remember { mutableStateOf<List<RomMarket.Entry>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("内置 ${RomMarket.builtin.size} 个官方来源；索引填了直链才能下载") }
+    var status by remember { mutableStateOf("内置 ${RomMarket.builtin.size} 个官方来源，正在加载在线索引…") }
     var progress by remember { mutableIntStateOf(0) }
     val live = remember { mutableStateOf<LiveRomSource.Snapshot?>(null) }
     var liveBusy by remember { mutableStateOf(false) }
@@ -121,6 +123,11 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                 busy = false
             }
         }
+    }
+
+    // 索引地址写死成仓库里的 roms.json，用户不用再填任何地址。
+    LaunchedEffect(Unit) {
+        pull("https://gitee.com/Xie-2010/ort-ui-config/raw/main/roms.json")
     }
 
     LaunchedEffect(Unit) {
@@ -209,49 +216,70 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .padding(bottom = 24.dp)
     ) {
-        GlassPanel(Modifier.fillMaxWidth()) {
-            Column {
-                BasicText(
-                    "索引",
-                    style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.4.sp)
-                )
-                Spacer(Modifier.height(6.dp))
-                TextField(
-                    value = indexUrl,
-                    onValueChange = { indexUrl = it },
-                    maxLines = 1
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ActionButton(
-                        text = if (busy) "处理中" else "拉取索引",
-                        modifier = Modifier.weight(1f),
-                        enabled = !busy
-                    ) { pull(indexUrl) }
-                    Spacer(Modifier.size(10.dp))
-                    ActionButton(
-                        text = "保存此索引",
-                        modifier = Modifier.weight(1f),
-                        primary = false,
-                        enabled = !busy && indexUrl.isNotBlank()
-                    ) {
-                        saved = rememberSource(prefs, saved, indexUrl)
-                        status = if (saved.any { it.second == indexUrl }) "已保存索引" else "这条已经在列表里"
+        if (devMode) {
+            GlassPanel(Modifier.fillMaxWidth()) {
+                Column {
+                    BasicText(
+                        "索引（开发者）",
+                        style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.4.sp)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    TextField(
+                        value = indexUrl,
+                        onValueChange = { indexUrl = it },
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ActionButton(
+                            text = if (busy) "处理中" else "拉取索引",
+                            modifier = Modifier.weight(1f),
+                            enabled = !busy
+                        ) { pull(indexUrl) }
+                        Spacer(Modifier.size(10.dp))
+                        ActionButton(
+                            text = "保存此索引",
+                            modifier = Modifier.weight(1f),
+                            primary = false,
+                            enabled = !busy && indexUrl.isNotBlank()
+                        ) {
+                            saved = rememberSource(prefs, saved, indexUrl)
+                            status = if (saved.any { it.second == indexUrl }) "已保存索引" else "这条已经在列表里"
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    BasicText(
+                        status,
+                        style = TextStyle(color = TextMain.copy(alpha = 0.82f), fontSize = 11.sp)
+                    )
+                    if (busy) {
+                        Spacer(Modifier.height(8.dp))
+                        OrtProgressBar(progress)
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                BasicText(
-                    status,
-                    style = TextStyle(color = TextMain.copy(alpha = 0.82f), fontSize = 11.sp)
-                )
-                if (busy) {
-                    Spacer(Modifier.height(8.dp))
-                    OrtProgressBar(progress)
+            }
+        } else {
+            GlassPanel(Modifier.fillMaxWidth()) {
+                Column {
+                    BasicText(
+                        "在线索引",
+                        style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.4.sp)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    BasicText(
+                        status,
+                        style = TextStyle(color = TextMain.copy(alpha = 0.82f), fontSize = 11.sp)
+                    )
+                    if (busy) {
+                        Spacer(Modifier.height(8.dp))
+                        OrtProgressBar(progress)
+                    }
                 }
             }
         }
 
         Spacer(Modifier.height(14.dp))
+        if (devMode) {
         SectionLabel("我的条目", if (mine.isEmpty()) "长按标题录入" else "${mine.size} ITEMS")
         if (mine.isEmpty()) {
             GlassPanel(Modifier.fillMaxWidth()) {
@@ -276,7 +304,7 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                                 entry.sizeText().ifBlank { null },
                                 entry.android.ifBlank { "Android ${entry.android}" }
                             ).joinToString(" · "),
-                            style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                            style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace)
                         )
                         if (entry.tags.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
@@ -308,6 +336,7 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                     }
                 }
             }
+        }
         }
 
         Spacer(Modifier.height(14.dp))
@@ -397,7 +426,7 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                         )
                         BasicText(
                             source.second,
-                            style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace),
+                            style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace),
                             maxLines = 1
                         )
                         Spacer(Modifier.height(10.dp))
@@ -460,6 +489,8 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                     askPassword = false
                     adminOpen = true
                     mineStatus = ""
+                    devMode = true
+                    prefs.edit().putBoolean("dev", true).apply()
                 } else {
                     mineStatus = "密码不对"
                 }

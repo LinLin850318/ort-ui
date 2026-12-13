@@ -1,6 +1,8 @@
 package com.ortui.ui
 
 import android.os.Bundle
+import com.ortui.ui.liquid.backdrop.backdrops.layerBackdrop
+import com.ortui.ui.liquid.backdrop.backdrops.rememberLayerBackdrop
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -81,6 +83,8 @@ class MainActivity : ComponentActivity() {
                     vmManageOpen = false
                 }
 
+                // 液态玻璃底栏需要采样它背后的页面内容，所以页面区域挂一层 layerBackdrop。
+                val liquidBackdrop = rememberLayerBackdrop()
                 Box(Modifier.fillMaxSize().background(Ink)) {
                     OrtBackdrop()
                     Scaffold(
@@ -135,6 +139,7 @@ class MainActivity : ComponentActivity() {
                                 OrtBottomBar(
                                     selected = tab,
                                     onSelect = { chosen -> tabIndex = chosen.ordinal },
+                                    backdrop = liquidBackdrop,
                                 )
                             }
                         }
@@ -158,7 +163,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             label = "page",
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .layerBackdrop(liquidBackdrop)
                         ) { target ->
                             val overlay = target.first
                             val current = target.second

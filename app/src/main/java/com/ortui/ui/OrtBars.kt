@@ -35,6 +35,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ortui.ui.liquid.tabs.LiquidBottomTab
+import com.ortui.ui.liquid.tabs.LiquidBottomTabs
 
 /**
  * The bars of this app, as the MyTools home draws them: a flat top bar with the page name on
@@ -105,22 +107,51 @@ fun OrtTopBar(
 fun OrtBottomBar(
     selected: AppTab,
     onSelect: (AppTab) -> Unit,
+    backdrop: com.ortui.ui.liquid.backdrop.Backdrop,
     modifier: Modifier = Modifier,
 ) {
-    // 底栏用 COUI 自带的 NavigationBar（与 MyTools 同一套实现），不再手写胶囊与指示条。
-    val items = AppTab.entries.map { tab ->
-        com.itos.coui.navigation.CouiNavigationItem(
-            title = tab.label,
-            icon = tab.icon(),
-            selectedIcon = tab.icon(),
-        )
+    // MyTools（MoYun-Toolbox）那套液态玻璃底栏：LiquidBottomTabs 负责指示药丸跟随手指、
+    // 阻尼回弹与背景折射，这里只提供图标和文字，不再画任何胶囊或指示条。
+    val tabs = AppTab.entries
+    LiquidBottomTabs(
+        selectedTabIndex = { selected.ordinal },
+        onTabSelected = { index -> tabs.getOrNull(index)?.let(onSelect) },
+        backdrop = backdrop,
+        tabsCount = tabs.size,
+        containerColor = InkRaised.copy(alpha = 0.72f),
+        accentColor = Jade,
+        isLightTheme = false,
+        blurRadius = 12.dp,
+        modifier = modifier.navigationBarsPadding().fillMaxWidth().height(72.dp).padding(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+        tabs.forEach { tab ->
+            val active = tab == selected
+            LiquidBottomTab(
+                onClick = { if (!active) onSelect(tab) },
+                selected = active,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    androidx.compose.foundation.Image(
+                        painter = rememberVectorPainter(tab.icon()),
+                        contentDescription = tab.label,
+                        colorFilter = ColorFilter.tint(if (active) Color(0xFF07120D) else TextMuted),
+                        modifier = Modifier.size(20.dp),
+                    )
+                    BasicText(
+                        text = tab.label,
+                        style = TextStyle(
+                            color = if (active) Color(0xFF07120D) else TextMuted,
+                            fontSize = 10.sp,
+                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                        ),
+                    )
+                }
+            }
+        }
     }
-    com.itos.coui.navigation.NavigationBar(
-        items = items,
-        selectedIndex = selected.ordinal,
-        onSelection = { index: Int -> AppTab.entries.getOrNull(index)?.let(onSelect) },
-        modifier = modifier.navigationBarsPadding(),
-    )
 }
 
 @Composable

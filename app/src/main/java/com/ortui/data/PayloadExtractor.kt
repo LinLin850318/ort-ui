@@ -27,6 +27,17 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
     )
 
     private data class Extent(val startBlock: Long, val numBlocks: Long)
+    companion object {
+        /** 超过这么久没有新字节就当卡死，而不是慢；测试里可以调小。 */
+        @Volatile internal var STALL_MS: Long = 120_000
+    }
+
+    /** 解包停滞时用来打断当前分区：置位后写入循环在下一个缓冲就退出。 */
+    private class Abort {
+        @Volatile var aborted = false
+        @Volatile var reason = "解包停滞"
+    }
+
     private data class Operation(
         val type: Int,
         val dataOffset: Long,
@@ -96,7 +107,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                     // product or system_ext; the other nine images are still usable, so the
                     // failure is recorded against that one partition and extraction goes on.
                     val produced = try {
-                        extractPartition(source, manifest, part, isActive) { wrote ->
+                        extractGuarded(manifest, part, isActive) { wrote ->
                             beat.at(base + wrote)
                             val percent = (((base + wrote) * 100) / totalBytes).toInt().coerceIn(0, 99)
                             onProgress("解包 ${part.name} · ${beat.amount(base + wrote)}", percent)
@@ -122,6 +133,43 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
     }
 
     /**
+     * 一个分区在独立线程里解；主线程盯着「多久没有新字节」，超过 [STALL_MS] 就置中止标志、
+     * 关掉这路 payload 句柄，让该分区干净失败，接着解下一个。以前 vendor 的 XZ 流卡住时
+     * 只是界面停在 61%，现在会明确写「vendor 解包停滞 … 已跳过」，导入能走完。
+     */
+    private fun extractGuarded(
+        manifest: Manifest,
+        part: Partition,
+        isActive: () -> Boolean,
+        onWrote: (Long) -> Unit
+    ): Extracted {
+        val abort = Abort()
+        val stamp = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+        val result = java.util.concurrent.atomic.AtomicReference<Extracted?>()
+        val handle = java.util.concurrent.atomic.AtomicReference<RandomAccessFile?>()
+        val worker = Thread({
+            result.set(
+                extractPartition(payload, manifest, part, isActive, abort, { raf -> handle.set(raf) }) { wrote ->
+                    stamp.set(System.currentTimeMillis())
+                    onWrote(wrote)
+                }
+            )
+        }, "extract-${part.name}").apply { isDaemon = true; start() }
+        while (worker.isAlive) {
+            worker.join(2_000)
+            val idle = System.currentTimeMillis() - stamp.get()
+            if (worker.isAlive && idle >= STALL_MS) {
+                abort.reason = "${part.name} 解包停滞 ${idle / 1000}s（包不完整或解压卡住），已跳过"
+                abort.aborted = true
+                runCatching { handle.get()?.channel?.close() }
+                worker.join(5_000)
+                break
+            }
+        }
+        return result.get() ?: Extracted(part.name, null, part.size, false, abort.reason)
+    }
+
+    /**
      * One partition. Writes go through a channel positioned per extent instead of
      * seek+write per megabyte, progress is reported while the bytes move, and ZERO
      * operations write nothing at all: the file was extended with setLength, so those
@@ -129,10 +177,12 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
      * them, and writing zeros was what made the page look hung.
      */
     private fun extractPartition(
-        source: RandomAccessFile,
+        payloadFile: File,
         manifest: Manifest,
         part: Partition,
         isActive: () -> Boolean,
+        abort: Abort,
+        register: (RandomAccessFile) -> Unit = {},
         onProgress: (Long) -> Unit
     ): Extracted {
         val target = File(outDir, "${part.name}.img")
@@ -151,22 +201,26 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         // hundreds of thousands of small operations; a fresh 8 MB array per operation turned
         // "system" into an allocation storm that looked exactly like a hang.
         val buffer = ByteArray(8 * 1024 * 1024)
+        val source = RandomAccessFile(payloadFile, "r")
+        register(source)
+        source.use {
         try {
             RandomAccessFile(target, "rw").use { out ->
                 out.setLength(expected)
                 out.channel.use { sink ->
                     for (op in part.ops) {
                         if (!isActive()) throw IOException("已取消")
+                        if (abort.aborted) throw IOException(abort.reason)
                         if (op.dataLength > 0 && manifest.dataStart + op.dataOffset + op.dataLength > payload.length())
                             throw IOException("payload 数据区不完整：" + part.name + " 的操作超出文件末尾")
                         when (op.type) {
                             0 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { data ->
-                                written += copyExtents(sink, op.dst, manifest.blockSize, data, op.dataLength, expected, written, buffer, onProgress)
+                                written += copyExtents(sink, op.dst, manifest.blockSize, data, op.dataLength, expected, written, buffer, abort, onProgress)
                             }
                             1 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { raw ->
                                 java.io.BufferedInputStream(raw, 256 * 1024).use { buffered ->
                                     BZip2CompressorInputStream(buffered).use { data ->
-                                        written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, onProgress)
+                                        written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, abort, onProgress)
                                     }
                                 }
                             }
@@ -185,15 +239,16 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                                             while (!stop[0]) {
                                                 try { Thread.sleep(10_000) } catch (interrupted: InterruptedException) { return@Thread }
                                                 if (stop[0]) return@Thread
-                                                if (written == mark[0]) {
-                                                    runCatching { data.close() }
+                                                if (written == mark[0] && !abort.aborted) {
+                                                    abort.reason = "XZ 流停滞 90s，image 与声明长度不符"
+                                                    abort.aborted = true
                                                     return@Thread
                                                 }
                                                 mark[0] = written
                                             }
                                         }.apply { isDaemon = true; name = "xz-watchdog"; start() }
                                         try {
-                                            written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, onProgress)
+                                            written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, abort, onProgress)
                                         } finally {
                                             stop[0] = true
                                             dog.interrupt()
@@ -216,6 +271,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         } catch (e: Exception) {
             target.delete()
             return Extracted(part.name, null, expected, false, e.message ?: "解包失败")
+        }
         }
         if (unsupported.isNotEmpty()) {
             target.delete()
@@ -240,6 +296,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         partitionSize: Long,
         already: Long,
         buffer: ByteArray,
+        abort: Abort,
         onProgress: (Long) -> Unit
     ): Long {
         var remaining = length
@@ -250,6 +307,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
             var pos = extent.startBlock * blockSize
             var capacity = extent.numBlocks * blockSize
             while (capacity > 0 && remaining > 0) {
+                if (abort.aborted) throw IOException(abort.reason)
                 val room = if (partitionSize > 0) (partitionSize - pos).coerceAtMost(capacity) else capacity
                 if (room <= 0) return total
                 val want = minOf(room, remaining, buffer.size.toLong()).toInt()

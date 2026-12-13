@@ -304,3 +304,13 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 - 设备树下载：`openRange` 现在区分 206/200，服务器忽略 Range 时按 `start` 跳过前缀再读，`fetch` 按闭区间读满；下载后校验 IM4P magic，错包删除并报「不是 IM4P」。新增 `IpadFirmwareRangeTest` 3 条覆盖 206 / 200 / 越界。
 - 总计 244 条用例通过。
 
+## vc31（0.0.1）
+
+- 解包 vendor 卡 61%：每个分区改为独立线程解包，主线程只看「多久没有新字节」，超过 120 秒就置中止标志、关掉该分区自己的 payload 句柄，让 vendor 干净失败并继续解后面的分区；状态栏会显示「vendor 解包停滞 Ns（包不完整或解压卡住），已跳过」。XZ 看门狗从「关流」改成同一套中止标志，不会再出现关流关不掉、一直挂着的死锁。
+- 底栏换成 MyTools（MoYun-Toolbox）里的液态玻璃实现：整包 liquid/backdrop + liquid/tabs 引擎拷入 `ui/liquid`，`OrtBottomBar` 只提供图标和文字，指示药丸跟随手指、阻尼回弹、实时采样页面内容，不再由本仓库自绘。
+- 启动图标恢复：vc25 同步 iDroid 上游时把 `ic_launcher_foreground` 换成了安卓机器人，现从 vc25 之前一版还原 ORT-UI 原图标与深色底 `#0A1219`。
+- ROM 市场索引不再要用户填写：启动即从 `Xie-2010/ort-ui-config` 的 `roms.json` 拉取；索引地址输入框只对开发者显示。
+- 开发者状态长期保留（`ort-market` 的 `dev` 布尔量），解锁后重启仍然有效；未解锁时不显示「我的条目」与索引维护入口。
+- 卡片小字补行高，解决窄屏下多行文字压叠。
+- 244 条用例通过。
+
