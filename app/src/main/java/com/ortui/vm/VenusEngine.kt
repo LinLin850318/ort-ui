@@ -48,6 +48,16 @@ object VenusEngine {
         if (trace) add("--trace")
     }
 
+    /** KVM 能力握手：整机线要硬件虚拟化时先问一次（有 root + /dev/kvm 才有戏）。 */
+    fun kvmProbe(context: Context, timeoutMs: Long = 4000): String = runCatching {
+        val bin = binary(context)
+        if (!bin.isFile) return "不可用：引擎库缺失"
+        val proc = ProcessBuilder(bin.absolutePath, "--kvm-probe").redirectErrorStream(true).start()
+        val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+        proc.waitFor()
+        out.ifBlank { "不可用：无输出" }
+    }.getOrElse { "不可用：${it.message ?: "启动失败"}" }
+
     /** Aurora 的画面端口：Venus 自己起 RFB，界面用 RfbClient 连 127.0.0.1:port。 */
     const val DEFAULT_GPU_WIDTH = 640
     const val DEFAULT_GPU_HEIGHT = 360

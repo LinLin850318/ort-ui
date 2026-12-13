@@ -129,7 +129,7 @@ fun DevicePage(
             Column {
                 MetaRow("系统", "Android ${caps.release}")
                 HLine()
-                MetaRow("虚拟化", if (caps.kvmAvailable) "KVM / 硬件" else "TCG / 软件")
+                MetaRow("虚拟化", if (caps.kvmAvailable) "KVM / 硬件" else "TCG / 软件（无 /dev/kvm）")
                 HLine()
                 MetaRow(
                     "QEMU",
@@ -147,12 +147,12 @@ fun DevicePage(
         GlassPanel(Modifier.fillMaxWidth()) {
             Column {
                 BasicText(
-                    "Venus 演示系统（图形动画）",
+                    "MoYun OS · 演示系统",
                     style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 )
                 Spacer(Modifier.height(4.dp))
                 BasicText(
-                    "客机裸机启动，自建 virtio-gpu 队列，每帧提交 CLEAR / SET_MVP / DRAW，引擎实时合成到画面。",
+                    "来自 MoYun-OS 仓库的演示系统包：裸机启动、自建 virtio-gpu 队列，每帧提交 CLEAR / SET_MVP / DRAW，引擎实时合成到画面。",
                     style = TextStyle(color = TextMuted, fontSize = 11.sp)
                 )
                 Spacer(Modifier.height(10.dp))
@@ -166,7 +166,7 @@ fun DevicePage(
                     contentAlignment = Alignment.Center
                 ) {
                     BasicText(
-                        "运行图形动画系统包",
+                        "运行 MoYun OS 演示系统",
                         style = TextStyle(color = Jade, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     )
                 }

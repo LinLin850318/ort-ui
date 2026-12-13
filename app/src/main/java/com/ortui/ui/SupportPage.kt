@@ -30,6 +30,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.ortui.data.ConfigRepository
+import com.ortui.data.UpdateService
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import android.content.Intent
+import android.net.Uri
 import com.ortui.data.PlatformDoctor
 import com.ortui.model.PlatformSupport
 import com.ortui.model.SupportState
@@ -38,6 +44,24 @@ import com.ortui.model.SupportState
 fun SupportPage(config: ConfigRepository.State) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var expanded by remember { mutableStateOf<String?>(null) }
+    var updateState by remember { mutableStateOf("正在检查更新…") }
+    var latest by remember { mutableStateOf<UpdateService.Release?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    var tick by remember { mutableStateOf(0) }
+    val currentCode = com.ortui.BuildConfig.VERSION_CODE
+    LaunchedEffect(tick) {
+        checking = true
+        val r = withContext(Dispatchers.IO) { UpdateService.fetch() }
+        checking = false
+        latest = r.getOrNull()
+        updateState = r.fold(
+            onSuccess = { rel ->
+                if (rel.newerThan(currentCode)) "发现新版本 ${rel.versionName}（当前 0.0.1 / $currentCode）"
+                else "已是最新（${rel.versionName} / ${rel.versionCode}）"
+            },
+            onFailure = { e -> "检查失败：${e.message ?: "网络不可用"}" }
+        )
+    }
     val checks = remember {
         PlatformDoctor.platforms.map { (id, _) -> PlatformDoctor.check(context, id) }
     }
@@ -48,6 +72,54 @@ fun SupportPage(config: ConfigRepository.State) {
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .padding(bottom = 18.dp)
     ) {
+        SectionLabel("更新", "统一更新服务")
+        GlassPanel(Modifier.fillMaxWidth(), accent = Jade) {
+            Column {
+                MetaRow("当前版本", "0.0.1 · $currentCode")
+                SupportDivider()
+                MetaRow(
+                    "最新版本",
+                    latest?.let { "${it.versionName} · ${it.versionCode}" } ?: "—",
+                    if (latest != null && latest!!.newerThan(currentCode)) Jade else TextMuted
+                )
+                SupportDivider()
+                BasicText(
+                    updateState,
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                )
+                val rel = latest
+                if (rel != null && rel.newerThan(currentCode) && rel.downloadUrl.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Jade.copy(alpha = 0.16f))
+                            .clickable {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.downloadUrl)))
+                                }
+                            }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(
+                            "下载 ${rel.versionName}",
+                            style = TextStyle(color = Jade, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                BasicText(
+                    if (checking) "检查中…" else "点这里重新检查",
+                    style = TextStyle(color = Jade.copy(alpha = 0.9f), fontSize = 11.sp),
+                    modifier = Modifier.clickable {
+                        if (!checking) tick++
+                    }
+                )
+            }
+        }
+
         SectionLabel("Apple", "设备树 2 台")
         GlassPanel(Modifier.fillMaxWidth(), accent = Jade) {
             Column {

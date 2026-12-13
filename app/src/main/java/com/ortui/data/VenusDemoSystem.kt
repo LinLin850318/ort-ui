@@ -28,7 +28,7 @@ object VenusDemoSystem {
         }
         val image = SystemImage(
             id = ID,
-            name = "Venus 演示系统（图形动画）",
+            name = "MoYun OS 演示系统",
             kind = ImageKind.DEMO,
             arch = "arm64-v8a",
             format = "elf",
@@ -39,7 +39,7 @@ object VenusDemoSystem {
             bootDisk = FILE,
             files = listOf(FILE),
             bootable = true,
-            note = "裸机 aarch64 客机：自建 virtio-gpu 队列，每帧 CLEAR/SET_MVP/DRAW，引擎实时出画面。"
+            note = "MoYun-OS 仓库 venus/ 构建的裸机 aarch64 系统包：自建 virtio-gpu 队列，每帧 CLEAR/SET_MVP/DRAW，引擎实时出画面。"
         )
         if (repo.byId(ID) == null) repo.upsert(image) else repo.reload()
         return image

@@ -27,6 +27,10 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
+#if defined(__linux__)
+#include <linux/kvm.h>
+#endif
 
 typedef struct {
     unsigned char e_ident[16];
@@ -1784,6 +1788,35 @@ static uint64_t load_image(const uint8_t *buf, size_t len)
 
 /* ---- 入口 ---- */
 
+/* ---- KVM 探测：整机线（GSI/内核镜像）在有 root 的真机上走硬件虚拟化 ----
+ * 这里只做能力握手（API 版本 + 建 VM + 建内存槽 + 建 vCPU），拿到句柄才认为可用；
+ * 本机是解释执行后端，探测结果仅用于告诉用户/上层"换成 KVM 后端"这条路通不通。 */
+static int kvm_probe(char *out, size_t n)
+{
+#if defined(__linux__) && defined(KVM_GET_API_VERSION)
+    int fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
+    if (fd < 0) { snprintf(out, n, "不可用：/dev/kvm 打不开（%s）", strerror(errno)); return -1; }
+    int ver = ioctl(fd, KVM_GET_API_VERSION, 0);
+    if (ver < 0) { snprintf(out, n, "不可用：GET_API_VERSION 失败（%s）", strerror(errno)); close(fd); return -1; }
+    int vm = ioctl(fd, KVM_CREATE_VM, 0);
+    if (vm < 0) { snprintf(out, n, "API r%d，但 CREATE_VM 失败（%s）", ver, strerror(errno)); close(fd); return -1; }
+    struct kvm_userspace_memory_region mem = {0};
+    mem.slot = 0; mem.guest_phys_addr = 0x40000000ULL; mem.memory_size = 0x02000000ULL;
+    void *ram = calloc(1, 0x02000000ULL);
+    int mem_ok = ram && ioctl(vm, KVM_SET_USER_MEMORY_REGION, &mem) == 0;
+    int vcpufd = ioctl(vm, KVM_CREATE_VCPU, 0);
+    snprintf(out, n, "可用：API r%d · CREATE_VM ok · 内存槽 %s · vCPU %s",
+             ver, mem_ok ? "ok" : "失败", vcpufd >= 0 ? "ok" : "失败");
+    if (vcpufd >= 0) close(vcpufd);
+    if (ram) free(ram);
+    close(vm); close(fd);
+    return 0;
+#else
+    snprintf(out, n, "不可用：本平台无 KVM 头文件");
+    return -1;
+#endif
+}
+
 int main(int argc, char **argv)
 {
     const char *kernel = NULL, *elf = NULL, *dtb_path = NULL, *disk = NULL;
@@ -1798,6 +1831,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--vnc") && i + 1 < argc) vnc_port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) sscanf(argv[++i], "%dx%d", &gpu_w, &gpu_h);
         else if (!strcmp(argv[i], "--trace")) g_trace = 1;
+        else if (!strcmp(argv[i], "--kvm-probe")) { char b[256]; kvm_probe(b, sizeof b); printf("KVM %s\n", b); return 0; }
         else elf = argv[i];
     }
     if (!kernel && !elf) {

@@ -581,3 +581,10 @@ Venus 解释执行 → Aurora 光栅化 → 扫描输出 → VNC。不是录像�
 - `fn/array/while: fs 54 insns, diff_px=6551 mean=4.43`（阈值 12% / mean 2.0 之外判失败）
 - `branch/loop: fs 42 insns, diff_px=1114`、`virgl v2: diff_px=0`、Aurora 2D `cs=ee7b414f` 全部保持。
 - 设备页新增「自研引擎 · 运行图形动画系统包」，点了直接用 Venus + RFB 出画面，不需要 root。
+
+## vc77（0.0.1）
+
+- 预置演示系统改为来自 **MoYun-OS** 仓库 `venus/` 构建的 `venus-demo.elf`（8228 B 源码 → 9832 B ELF），"设备 → 自研引擎"卡片显示为 MoYun OS · 演示系统。
+- 墨云统一更新服务接入：`config/ort-ui.json` + `apps.json` 的 OrtUI 条目已推送，支持页"更新"面板显示当前/最新版本、更新说明与下载按钮，可手动重检。
+- `libvenus.so` 新增 `--kvm-probe`：open /dev/kvm → GET_API_VERSION → CREATE_VM → 内存槽 → CREATE_VCPU 全链路握手，为整机线判断硬件虚拟化是否可用；无 /dev/kvm 时设备页明确显示"TCG / 软件（无 /dev/kvm）"。
+- 版本号 versionCode 76 → 77。
