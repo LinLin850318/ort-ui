@@ -22,6 +22,7 @@
 #include "aurora.h"
 #include "a3d.h"
 #include "agl.h"
+#include "agsl.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -165,6 +166,8 @@ static atex g_a3d_tex;
 static agpu *g_agpu;            /* GPU 后端：EGL/GLES3，拿不到就回落到软件 */
 static int g_agpu_tried;
 static char g_vs_src[4096], g_fs_src[4096];
+static aprog g_sw_vs, g_sw_fs;      /* GLSL 编译产物：没有 GPU 时用它 */
+static int g_sw_ready;
 static float g_a3d_mvp[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
 
 static agpu *agpu_ensure(void)
@@ -439,6 +442,7 @@ static uint32_t gpu_ctrl(vdev_t *d)
             break;
         }
         if (c && n >= 3 && n <= 60 && clen >= need) {
+            if (g_sw_ready) a3d_set_programs(c, &g_sw_vs, &g_sw_fs);
             a3d_vertex *v = calloc(n, sizeof(a3d_vertex));
             if (v) {
                 const float *f = (const float *)(cmd + 28);
@@ -469,6 +473,20 @@ static uint32_t gpu_ctrl(vdev_t *d)
         if (fl > 0 && fl < sizeof(g_fs_src)) {
             uint8_t *p = g2h(fa, fl);
             if (p) { size_t k = fl < sizeof(g_fs_src) - 1 ? fl : sizeof(g_fs_src) - 1; memcpy(g_fs_src, p, k); g_fs_src[k] = 0; }
+        }
+        /* 同一份 GLSL 也编成 ISA 给软件路径；两边语义一致，没 GPU 的设备不会掉画面。 */
+        if (g_vs_src[0] && g_fs_src[0]) {
+            aprog vs, fs;
+            int ok = agsl_compile(g_vs_src, 0, &vs) == 0 && agsl_compile(g_fs_src, 1, &fs) == 0;
+            if (ok) {
+                g_sw_vs = vs;
+                g_sw_fs = fs;
+                g_sw_ready = 1;
+            } else {
+                fprintf(stderr, "venus: GLSL 编译失败，继续用内置着色器（%s / %s）\n",
+                        vs.error, fs.error);
+                g_sw_ready = 0;
+            }
         }
         break;
     }

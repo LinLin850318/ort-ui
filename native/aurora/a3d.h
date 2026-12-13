@@ -23,7 +23,11 @@ enum {
     AOP_LERP,     /* dst = lerp(a, b, imm.x) */
     AOP_POW,      /* dst.x = pow(a.x, imm.x) */
     AOP_MAX,      /* dst = max(a, b) 逐分量 */
-    AOP_MIN       /* dst = min(a, b) 逐分量 */
+    AOP_MIN,      /* dst = min(a, b) 逐分量 */
+    AOP_SUB,      /* dst = a - b */
+    AOP_BCW,      /* dst.xyz = a.xyz, dst.w = b.x（vec4(vec3, w) 用） */
+    AOP_SWZ,      /* dst[k] = a[imm[k]] */
+    AOP_MAT4      /* dst = prog->mat * a */
 };
 
 typedef struct {
@@ -36,6 +40,9 @@ typedef struct {
     ainsn code[A3D_MAX_SHADER];
     int n;
     const char *name;
+    float mat[16];      /* AOP_MAT4 用的矩阵（列主序） */
+    int ok;
+    char error[192];
 } aprog;
 
 typedef struct {

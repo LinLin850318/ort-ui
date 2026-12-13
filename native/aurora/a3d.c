@@ -119,6 +119,23 @@ int a3d_prog_run(const aprog *p, float regs[16][4], const atex *tex)
         case AOP_MIN:
             for (int k = 0; k < 4; k++) d[k] = a[k] < b[k] ? a[k] : b[k];
             break;
+        case AOP_BCW:
+            d[0] = a[0]; d[1] = a[1]; d[2] = a[2]; d[3] = b[0];
+            break;
+        case AOP_SUB:
+            for (int k = 0; k < 4; k++) d[k] = a[k] - b[k];
+            break;
+        case AOP_SWZ:
+            for (int k = 0; k < 4; k++) d[k] = a[(int)in->imm[k] & 3];
+            break;
+        case AOP_MAT4: {
+            float t[4];
+            for (int row = 0; row < 4; row++)
+                t[row] = p->mat[row] * a[0] + p->mat[4 + row] * a[1] +
+                         p->mat[8 + row] * a[2] + p->mat[12 + row] * a[3];
+            memcpy(d, t, sizeof(t));
+            break;
+        }
         default:
             break;
         }
@@ -138,11 +155,11 @@ static void build_programs(void)
     v->n = 0;
     v->name = "aurora3d.basic.vs";
     a3d_prog_imm(v, AOP_IMM, 12, 0, 0, 0, 0, 0);
-    a3d_prog_push(v, AOP_NRM, 6, 1, 0, 0);
-    a3d_prog_push(v, AOP_DP3, 7, 6, 4, 0);
+    a3d_prog_push(v, AOP_NRM, 6, 2, 0, 0);
+    a3d_prog_push(v, AOP_DP3, 7, 6, 13, 0);
     a3d_prog_push(v, AOP_MAX, 7, 7, 12, 0);
-    a3d_prog_push(v, AOP_MAD, 7, 7, 13, 14);
-    a3d_prog_push(v, AOP_MUL, 10, 5, 7, 0);
+    a3d_prog_push(v, AOP_MAD, 7, 7, 15, 14);
+    a3d_prog_push(v, AOP_MUL, 10, 4, 7, 0);
     a3d_prog_push(v, AOP_MOV, 8, 3, 0, 0);
     a3d_prog_push(v, AOP_MOV, 9, 6, 0, 0);
     a3d_prog_push(v, AOP_END, 0, 0, 0, 0);
@@ -477,13 +494,15 @@ long a3d_draw_triangles(a3d_ctx *c, const a3d_vertex *verts, int count)
             regs[0][1] = c->mvp.m[1] * p[0] + c->mvp.m[5] * p[1] + c->mvp.m[9] * p[2] + c->mvp.m[13] * p[3];
             regs[0][2] = c->mvp.m[2] * p[0] + c->mvp.m[6] * p[1] + c->mvp.m[10] * p[2] + c->mvp.m[14] * p[3];
             regs[0][3] = c->mvp.m[3] * p[0] + c->mvp.m[7] * p[1] + c->mvp.m[11] * p[2] + c->mvp.m[15] * p[3];
-            memcpy(regs[1], v->nrm, sizeof(v->nrm));
-            memcpy(regs[2], v->pos, sizeof(float) * 3);
+            memcpy(regs[1], v->pos, sizeof(float) * 3);
+            memcpy(regs[2], v->nrm, sizeof(v->nrm));
             regs[3][0] = v->uv[0]; regs[3][1] = v->uv[1];
-            regs[4][0] = c->light[0]; regs[4][1] = c->light[1]; regs[4][2] = c->light[2];
-            memcpy(regs[5], v->col, sizeof(v->col));
-            regs[13][0] = regs[13][1] = regs[13][2] = 1.0f - c->ambient;
+            memcpy(regs[4], v->col, sizeof(v->col));
+            regs[13][0] = c->light[0]; regs[13][1] = c->light[1]; regs[13][2] = c->light[2];
             regs[14][0] = regs[14][1] = regs[14][2] = c->ambient;
+            regs[15][0] = regs[15][1] = regs[15][2] = 1.0f - c->ambient;
+            /* 编译出来的程序用 AOP_MAT4 自己算裁剪坐标，矩阵在绘制时灌进去 */
+            memcpy(((aprog *)c->vs)->mat, c->mvp.m, sizeof(c->mvp.m));
             a3d_prog_run(c->vs, regs, c->tex);
             memcpy(poly[k].clip, regs[0], sizeof(poly[k].clip));
             poly[k].vary[0] = regs[8][0];

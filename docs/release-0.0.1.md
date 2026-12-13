@@ -508,3 +508,12 @@ Kotlin 侧 `vm/VenusEngine.kt`（binary/available/command/isRunnableGuest/elfPro
 - Venus 3D 段默认走 GPU：首次 3D 命令时初始化，成功后 `CLEAR/DRAW` 在 GPU 上累积，每帧读回扫描输出再推 VNC；`AURORA_SOFT=1` 强制软件路径。
 - 新增 `0x3D07 SET_SHADERS(vs_addr, vs_len, fs_addr, fs_len)`：客机可以直接提交 GLSL 源码，GPU 路径用它替换内置着色器。
 - 回归 `native/aurora/test_a3d.c` + `run-tests.sh`：同一场景软件光栅与 GPU 渲染逐像素对比（320×200，差异像素 3.4%、平均误差 0.67/255，判据 8% / 2.0），virgl-lite 的 CLEAR 断言真的清屏；2D 场景校验和仍是 `ee7b414f`。
+
+## vc72 · GLSL 子集编译 + TGSI 翻译（软件路径也能跑着色器）
+
+- `native/aurora/agsl.{c,h}`：把 GLSL 子集编成 Aurora ISA。词法/语法是手写的（跳过注释与 `#` 指令），表达式按 `+ - *`、括号、`vec4(vec3, w)`、`.x/.y/.z/.w/.rgb/.xyz` 递归下降；函数支持 dot/normalize/max/min/mix/texture2D/pow/length。`gl_Position` 直接落在裁剪坐标寄存器 r0，`gl_FragColor`/`oColor` 落在 r15。
+- 固定绑定（写进文档，避免"看起来像 GLSL 其实不认识"）：顶点 `aPos→r1 aNrm→r2 aUv→r3 aCol→r4 uLight→r13 uAmbient→r14`，varying `vUv→r8 vNrm→r9 vCol→r10`；片元 `vUv→r0 vNrm→r1 vCol→r3 out→r15`。
+- ISA 新增 `SUB / SWZ / BCW / MAT4`：`uMvp * vec4(aPos, 1.0)` 编成一条 `AOP_MAT4`，矩阵在每次绘制时灌进程序。
+- TGSI：`agsl_compile_tgsi()` 认 `MOV/MUL/ADD/SUB/DP3/DP4/NRM/MAX/MIN/TEX`，`IN/OUT/TEMP` 按寄存器号映射，声明行与 END 不进指令流。
+- Venus `SET_SHADERS` 现在同时做两件事：GLSL 交给 GPU 后端，同时编成 ISA 给软件路径（`g_sw_ready`）。同一份着色器在有无 GPU 的设备上语义一致。
+- 回归 `test_agsl.c`：把内置着色器改写成 GLSL，编译后与手写 ISA 版本逐像素比对，`diff_px=0 mean=0.000`；TGSI 三段指令编译通过。
