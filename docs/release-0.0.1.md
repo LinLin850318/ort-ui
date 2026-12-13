@@ -359,3 +359,9 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 - `native/ortui_split/BUILD-LOG.md`：完整可复现命令、flex/bison 无 root 解法、三个加载卡点（vermagic 子版本、缺 Module.symvers、MODULE_SIG_PROTECT）。
 - 266 条用例通过。
 
+## vc38（0.0.1）
+
+- `vm/Capability.kt`：按 root / Shizuku / 模块三者判定三条引擎可用性，并给出每条的拒绝原因。明确 Shizuku 是 shell(uid 2000)，没有 `CAP_SYS_MODULE` 也没有 `CAP_SYS_ADMIN`，所以 insmod、mount binder、unshare 全部不可用。
+- 同文件列出「只有 Shizuku 时仍能做」的 shell 任务（pm install / pm grant / settings put / logcat / am start）与明确做不到的任务，避免用户在界面上反复点。
+- 新增 `CapabilityTest` 5 条，全量 271 条通过。
+
