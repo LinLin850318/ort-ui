@@ -321,3 +321,10 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 - 开发者状态 `dev` 持久化在 `ort-market`，重启仍然有效；未解锁时索引地址框、我的条目、录入入口全部不渲染。
 - 在线索引启动即拉取，普通用户只看到「在线索引 · N 条」的状态行，不需要填任何地址。
 
+## vc33（0.0.1）
+
+- 新增 `kernel/`：Android 客机（10–18, arm64 4K 页）、通用 Linux 客机、宿主内核体检三份配置片段；`merge_config.py` 按内核 `merge_config.sh` 的语义合并片段（支持 `# CONFIG_X is not set` 与冲突检测）；`build-kernel.sh` 用 clang/LLVM 编 `Image.gz`；`check-host-kernel.sh` 在设备上读 `/proc/config.gz` 报告缺项。
+- 新增第三条内核路线「分裂内核（Kestrel）」：客机不跑内核、宿主不模拟 syscall，由 `ortui_split.ko`（per-VM cgroup/binderfs/LSM/seccomp 注入）+ libxok + gfxstream/audio/camera 三个 sidecar 提供机制。`vm/KernelScheme.kt` 定义三方案与 `BootPlan` 启动契约，无模块时标记为阻塞而不是假装可运行。
+- 文档 `docs/kernel-schemes.md`（含与 QEMU/gVisor/容器的对比、五阶段实施计划）、`kernel/README.md`（含 Windows 客机 virtio 驱动注入与 hv 参数、各配置项取舍表）。
+- 新增 `KernelSchemeTest` 7 条，全量 251 条通过。
+
