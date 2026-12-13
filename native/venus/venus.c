@@ -8,13 +8,17 @@
  * 这个文件就是那台机器的 CPU 与内存，不依赖 QEMU、不依赖 root、不加载内核模块。
  *
  * 边界写清楚，免得被当成魔法：
- *  - 解释执行，不做 JIT；实现 AArch64 整数子集，够跑静态链接 ELF 和自带引导器。
- *    浮点/SIMD、异常级别、页表与 MMU 还没做——跑 Android 需要它们，属于路线图。
+ *  - 解释执行，不做 JIT；AArch64 整数子集 + MMU/异常/BAR 设备 + 浮点标量子集。
+ *    浮点已覆盖 FMOV/FABS/FNEG/FSQRT、FADD/FSUB/FMUL/FDIV/FMAX/FMIN、
+ *    FMADD 家族、FCMP、FP↔通用寄存器、SCVTF/UCVTF/FCVTZS/FCVTZU、FP 的 LDR/STR，
+ *    编译器生成的 float/double C 代码可以直接跑（native/venus/test_fp.c）。
+ *    向量/SIMD（Q 寄存器打包、LD1/ST1、movi v*.16b）还没做，是下一步。
  *  - 内存是一块 64 MB 客机物理内存，越界即 fault，不做宿主内存裸奔。
  *  - svc #0 走 HLE：write / exit / brk / clock_gettime / read 由宿主代跑。
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <math.h>
 #include <fcntl.h>
 #include <setjmp.h>
 #include <stdint.h>
@@ -46,6 +50,7 @@ typedef struct {
 
 typedef struct {
     uint64_t x[32];   /* x[31] 当 xzr/wzr 用，恒为 0 */
+    uint64_t v[32];   /* V0-V31 的标量视图：单精度用低 32 位，双精度用低 64 位 */
     uint64_t sp;
     uint64_t pc;
     uint32_t nzcv;
@@ -144,6 +149,7 @@ static uint64_t mmu_walk(uint64_t va)
 /* 下面 virtio 代码要用到客机内存读写，先声明（定义在后面）。 */
 static uint64_t ld(uint64_t va, unsigned sz);
 static void st(uint64_t va, uint64_t v, unsigned sz);
+static uint32_t g_cur_insn;
 
 /* ---- virtio-mmio（version 2，split virtqueue） ---- */
 typedef struct {
@@ -205,7 +211,6 @@ static void agpu_present(void)
     if (!g_agpu || !g_fb) return;
     agpu_read(g_agpu, g_fb);
     vnc_dirty(g_vnc, 0, 0, g_fb->w, g_fb->h);
-    shot_dump();
 }
 
 static a3d_ctx *a3d_ensure(void)
@@ -411,12 +416,10 @@ static uint32_t gpu_ctrl(vdev_t *d)
         break;
     }
     case 0x3D02: {                             /* SET_MVP：16 个 float */
-        a3d_ctx *c = a3d_ensure();
-        if (c && clen >= 24 + 64) {
-            amat4 m;
-            memcpy(m.m, cmd + 24, 64);
-            a3d_set_mvp(c, &m);
-            memcpy(g_a3d_mvp, m.m, sizeof(g_a3d_mvp));
+        if (clen >= 24 + 64) {
+            memcpy(g_a3d_mvp, cmd + 24, 64);
+            a3d_ctx *c = a3d_ensure();
+            if (c) { amat4 m; memcpy(m.m, cmd + 24, 64); a3d_set_mvp(c, &m); }
         }
         break;
     }
@@ -436,7 +439,7 @@ static uint32_t gpu_ctrl(vdev_t *d)
         memcpy(&w, cmd + 32, 4);
         memcpy(&h, cmd + 36, 4);
         a3d_ctx *c = a3d_ensure();
-        if (c && w > 0 && h > 0 && w <= 512 && h <= 512) {
+        if (w > 0 && h > 0 && w <= 512 && h <= 512) {
             uint32_t *px = malloc((size_t)w * h * 4);
             if (px) {
                 uint8_t *src = g2h(addr, (uint64_t)w * h * 4);
@@ -448,7 +451,7 @@ static uint32_t gpu_ctrl(vdev_t *d)
                     g_a3d_tex.w = (int)w;
                     g_a3d_tex.h = (int)h;
                     g_a3d_tex.px = px;
-                    a3d_set_texture(c, &g_a3d_tex);
+                    if (c) a3d_set_texture(c, &g_a3d_tex);
                 }
             }
         }
@@ -474,6 +477,7 @@ static uint32_t gpu_ctrl(vdev_t *d)
                           g_vs_src[0] ? g_vs_src : NULL, g_fs_src[0] ? g_fs_src : NULL);
                 free(v);
                 agpu_present();
+                shot_dump();
             }
             break;
         }
@@ -828,10 +832,18 @@ static uint64_t ld(uint64_t va, unsigned sz)
         longjmp(g_fault, 1);
     }
     memcpy(&v, p, sz);
+    if (g_trace && va >= 0x3ffeee0ull && va < 0x3ffeee8ull)
+        fprintf(stderr, "  [ld] va=%llx sz=%u v=%llx pc=%llx insn=%08x\n",
+                (unsigned long long)va, sz, (unsigned long long)v,
+                (unsigned long long)g_cpu->pc, g_cur_insn);
     return v;
 }
 static void st(uint64_t va, uint64_t v, unsigned sz)
 {
+    if (g_trace && va >= 0x3ffeee0ull && va < 0x3ffeee8ull)
+        fprintf(stderr, "  [st] va=%llx sz=%u v=%llx pc=%llx insn=%08x\n",
+                (unsigned long long)va, sz, (unsigned long long)v,
+                (unsigned long long)g_cpu->pc, g_cur_insn);
     uint64_t a = translate(va, 0);
     if (mmio_write(a, v, sz)) return;
     uint8_t *p = g2h(a, sz);
@@ -842,6 +854,11 @@ static void st(uint64_t va, uint64_t v, unsigned sz)
     }
     memcpy(p, &v, sz);
 }
+
+
+/* 数据寄存器 31 是 ZR（读 0、写丢弃）；SP 只在“基址/加减”位置出现，由 rreg/wreg 处理 */
+static uint64_t zr_read(const cpu_t *c, int n) { return n == 31 ? 0ull : c->x[n]; }
+static void zr_write(cpu_t *c, int n, uint64_t v) { if (n != 31) c->x[n] = v; }
 
 static uint64_t rreg(cpu_t *c, int n) { return n == 31 ? c->sp : c->x[n]; }
 static void wreg(cpu_t *c, int n, uint64_t v)
@@ -1047,9 +1064,11 @@ static int sysreg_write(cpu_t *c, uint32_t id, uint64_t v)
 static void trace(const cpu_t *c, uint32_t insn)
 {
     if (!g_trace) return;
-    fprintf(stderr, "pc=%08llx insn=%08x x0=%llx sp=%llx nzcv=%x\n",
+    fprintf(stderr, "pc=%08llx insn=%08x x0=%llx x8=%llx x9=%llx sp=%llx nzcv=%x\n",
             (unsigned long long)c->pc, insn, (unsigned long long)c->x[0],
+            (unsigned long long)c->x[8], (unsigned long long)c->x[9],
             (unsigned long long)c->sp, c->nzcv);
+    if (getenv("VENUS_S7")) fprintf(stderr, "   s7=%08llx\n", (unsigned long long)(uint32_t)c->v[7]);
 }
 
 /* 异常类别：0=同步 1=IRQ 2=FIQ 3=SError */
@@ -1077,9 +1096,41 @@ static void take_exception(cpu_t *c, int from_lower, int kind,
 }
 
 /* 执行一条指令；返回 -1 表示继续，>=0 表示客机退出码。 */
+/* 浮点位模式与宿主 float/double 互转，顺带实现 FP 比较的 NZCV 语义
+ * （unordered 时 C=1,Z=0,N=0,V=1，这是 AArch64 与 IEEE754 的约定）。 */
+static float fp_f(uint64_t b) { uint32_t u = (uint32_t)b; float f; memcpy(&f, &u, 4); return f; }
+static uint64_t fp_f_bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static double fp_d(uint64_t b) { double d; memcpy(&d, &b, 8); return d; }
+static uint64_t fp_d_bits(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
+static uint32_t fp_cmp_flags(int lt, int eq, int gt, int un)
+{
+    /* 与整数运算共用 4 位打包格式（n=bit3 z=bit2 c=bit1 v=bit0），cond_ok 按这个读。
+     * N 取 a-b 的符号位：LT 时 N=1，GT 时 N=0，否则 GT/LT 会同时成立。 */
+    if (un) return (0u << 3) | (0u << 2) | (1u << 1) | 1u;   /* unordered: N=0 Z=0 C=1 V=1 */
+    return ((uint32_t)lt << 3) | ((uint32_t)eq << 2) | ((uint32_t)(gt || eq) << 1);
+}
+
+/* 载入后的扩展：opc=1 零扩展，opc=2/3 有符号（LDRSW/LDRSB/LDRSH 写满 64 位） */
+static uint64_t extend_loaded(uint64_t v, unsigned size, unsigned opc, int rt64)
+{
+    if (opc & 2) {
+        switch (size) {
+        case 1: v = (uint64_t)(int64_t)(int8_t)v; break;
+        case 2: v = (uint64_t)(int64_t)(int16_t)v; break;
+        case 4: v = (uint64_t)(int64_t)(int32_t)v; break;
+        default: break;
+        }
+        return v;
+    }
+    return rt64 ? v : (uint32_t)v;
+}
+
+static uint32_t g_cur_insn;
+
 static int step(cpu_t *c)
 {
     uint32_t insn = (uint32_t)ld(c->pc, 4);
+    g_cur_insn = insn;
     uint32_t sf = insn >> 31;
     int is64 = (int)sf;
     uint32_t rd = insn & 31, rn = (insn >> 5) & 31, rm = (insn >> 16) & 31;
@@ -1343,16 +1394,42 @@ static int step(cpu_t *c)
             uint64_t field = (src >> immr) | (immr ? (src << (bits - immr)) : 0);
             if (width < (int)bits) field &= ((1ull << width) - 1);
             r = sx(field, (unsigned)width);
-        } else {                            /* BFM：保留下面的位，插入上面的位 */
-            uint64_t field = (src >> immr) | (immr ? (src << (bits - immr)) : 0);
-            if (width < (int)bits) field &= ((1ull << width) - 1);
-            uint64_t keep = ~(((width >= (int)bits) ? mask : ((1ull << width) - 1)) << (bits - width));
-            r = (c->x[rd] & keep & mask) | (field << (bits - width));
+        } else {                            /* BFM / BFI / BFXIL */
+            unsigned R = immr & (bits - 1), S = imms & (bits - 1);
+            int w = (int)S - (int)R + 1;
+            if (w <= 0) w += (int)bits;
+            uint64_t fmask = (w >= (int)bits) ? mask : ((1ull << w) - 1);
+            uint64_t v = is64 ? c->x[rn] : (uint32_t)c->x[rn];
+            uint64_t rot = (R == 0) ? v : ((v >> R) | (v << (bits - R)));
+            r = (c->x[rd] & ~fmask) | (rot & fmask);
         }
         c->x[rd] = r & mask;
         c->pc = next;
         return -1;
     }
+
+    /* LSLV / LSRV / ASRV / RORV：寄存器指定移位量（op = bits[15:10]） */
+    if ((insn & 0x7fe0f000u) == 0x1ac02000u) {
+        uint32_t op = (insn >> 10) & 3;
+        unsigned width = is64 ? 64u : 32u;
+        unsigned sh = (unsigned)(c->x[rm] & (width - 1));
+        uint64_t v = is64 ? c->x[rn] : (uint32_t)c->x[rn];
+        switch (op) {
+        case 0x0: v = v << sh; break;                        /* LSLV */
+        case 0x1: v = v >> sh; break;                        /* LSRV */
+        case 0x2:                                            /* ASRV */
+            v = is64 ? (uint64_t)((int64_t)v >> sh) : (uint32_t)((int32_t)(uint32_t)v >> sh);
+            break;
+        case 0x3:                                            /* RORV */
+            v = sh ? ((v >> sh) | (v << (width - sh))) : v;
+            break;
+        default: goto shift_done;
+        }
+        wreg(c, (int)rd, is64 ? v : (uint32_t)v);
+        c->pc = next;
+        return -1;
+    }
+shift_done:
 
     /* MADD / MSUB */
     if ((insn & 0x1f000000) == 0x1b000000) {
@@ -1455,23 +1532,18 @@ static int step(cpu_t *c)
         return -1;
     }
 
-    /* LDR / STR 寄存器偏移（[Xn, Xm, LSL #s / UXTW / SXTW]） */
-    if ((insn & 0x3b200c00) == 0x38200800) {
-        unsigned size = 1u << ((insn >> 30) & 3);
-        int load = (insn >> 22) & 1;
-        uint32_t option = (insn >> 13) & 7;
-        uint32_t S = (insn >> 12) & 1;
-        uint64_t off = c->x[rm];
-        if (option == 6) off = (uint64_t)(int64_t)(int32_t)(uint32_t)off;   /* SXTW */
-        else if (option == 2) off = (uint32_t)off;                          /* UXTW */
-        if (S) off <<= (size == 8 ? 3 : size == 4 ? 2 : size == 2 ? 1 : 0);
-        uint64_t addr = c->x[rn] + off;
-        if (load) {
-            uint64_t v = ld(addr, size);
-            c->x[rd] = is64 ? v : (uint32_t)v;
-        } else {
-            st(addr, c->x[rd], size);
-        }
+    /* FP/SIMD 的 imm9 形式（unscaled / post-index / pre-index）：先于整数分支，
+       str d8,[sp,#-0x20]! 这类由浮点函数序言生成，误当整数会写坏通用寄存器。 */
+    if ((insn & 0x3b200000u) == 0x38000000u && ((insn >> 26) & 1)) {
+        unsigned sz = 1u << ((insn >> 30) & 3);
+        int load = (int)((insn >> 22) & 1);
+        uint32_t mode9 = (insn >> 10) & 3;
+        int64_t off = sx((insn >> 12) & 0x1ff, 9);
+        uint64_t base = rreg(c, (int)rn);
+        uint64_t addr = (mode9 == 1) ? base : base + (uint64_t)off;
+        if (load) c->v[rd] = ld(addr, sz) & (sz == 8 ? ~0ull : 0xffffffffull);
+        else st(addr, c->v[rd], sz);
+        if (mode9 == 1 || mode9 == 3) wreg(c, (int)rn, base + (uint64_t)off);
         c->pc = next;
         return -1;
     }
@@ -1479,18 +1551,50 @@ static int step(cpu_t *c)
     /* LDR / STR 单寄存器的 pre/post-index（imm9） */
     if ((insn & 0x3b200000) == 0x38000000) {
         unsigned size = 1u << ((insn >> 30) & 3);
-        int load = (insn >> 22) & 1;
+        unsigned opc = (insn >> 22) & 3;
         uint32_t mode9 = (insn >> 10) & 3;      /* 0=unscaled 1=post 2=unprivileged 3=pre */
         int64_t off = sx((insn >> 12) & 0x1ff, 9);
         uint64_t base = rreg(c, (int)rn);
         uint64_t addr = (mode9 == 1) ? base : base + (uint64_t)off;
-        if (load) {
-            uint64_t v = ld(addr, size);
-            c->x[rd] = is64 ? v : (uint32_t)v;
+        if (opc) {
+            zr_write(c, (int)rd, extend_loaded(ld(addr, size), size, opc, is64));
         } else {
-            st(addr, c->x[rd], size);
+            st(addr, zr_read(c, (int)rd), size);
         }
         if (mode9 == 1 || mode9 == 3) wreg(c, (int)rn, base + (uint64_t)off);
+        c->pc = next;
+        return -1;
+    }
+
+    /* LDR / STR（register offset：ldr w9, [x8, x9] / strb w0, [x1, x2, lsl #2]） */
+    if ((insn & 0x3b200c00u) == 0x38200800u) {
+        unsigned size = 1u << ((insn >> 30) & 3);
+        unsigned opc = (insn >> 22) & 3;
+        unsigned option = (insn >> 13) & 7;
+        unsigned S = (insn >> 12) & 1;
+        uint64_t idx;
+        if (option == 2) idx = (uint32_t)c->x[rm];                       /* UXTW */
+        else if (option == 6) idx = (uint64_t)(int64_t)(int32_t)c->x[rm]; /* SXTW */
+        else if (option == 3 || option == 7) idx = c->x[rm];              /* LSL / SXTX */
+        else idx = (uint32_t)c->x[rm];
+        if (S) idx <<= size;
+        uint64_t addr = rreg(c, (int)rn) + idx;
+        if (opc) {
+            zr_write(c, (int)rd, extend_loaded(ld(addr, size), size, opc, is64));
+        } else {
+            st(addr, zr_read(c, (int)rd), size);
+        }
+        c->pc = next;
+        return -1;
+    }
+
+    /* FP/SIMD 的 unsigned offset（ldr s0,[x8,#0xe8] / ldr d0,[x8,#0xf0]） */
+    if ((insn & 0x3b000000u) == 0x39000000u && ((insn >> 26) & 1)) {
+        unsigned sz = 1u << ((insn >> 30) & 3);
+        int load = (int)((insn >> 22) & 1);
+        uint64_t addr = rreg(c, (int)rn) + (uint64_t)((insn >> 10) & 0xfff) * sz;
+        if (load) c->v[rd] = ld(addr, sz) & (sz == 8 ? ~0ull : 0xffffffffull);
+        else st(addr, c->v[rd], sz);
         c->pc = next;
         return -1;
     }
@@ -1498,39 +1602,48 @@ static int step(cpu_t *c)
     /* LDR / STR 无偏移（unsigned offset） */
     if ((insn & 0x3b000000) == 0x39000000) {
         unsigned size = 1u << ((insn >> 30) & 3);
-        int load = (insn >> 22) & 1;
-        uint64_t addr = c->x[rn] + (uint64_t)((insn >> 10) & 0xfff) * size;
-        if (load) {
-            uint64_t v = ld(addr, size);
-            c->x[rd] = is64 ? v : (uint32_t)v;
+        unsigned opc = (insn >> 22) & 3;
+        uint64_t addr = rreg(c, (int)rn) + (uint64_t)((insn >> 10) & 0xfff) * size;
+        if (g_trace && (addr == 0x3ffeef0ull || addr > 0x100000000ull)) fprintf(stderr, "  [uoff] rn=%u addr=%llx size=%u opc=%u\n", rn, (unsigned long long)addr, size, opc);
+        if (opc) {
+            zr_write(c, (int)rd, extend_loaded(ld(addr, size), size, opc, is64));
         } else {
-            st(addr, c->x[rd], size);
+            st(addr, zr_read(c, (int)rd), size);
         }
         c->pc = next;
         return -1;
     }
 
-    /* LDP / STP：offset / post-index / pre-index 三种寻址 */
-    if ((insn & 0x3a000000) == 0x28000000) {
-        unsigned size = 4u << ((insn >> 31) & 1);
-        int load = (insn >> 22) & 1;
-        uint32_t mode = (insn >> 23) & 3;   /* 0/2=offset, 1=post-index, 3=pre-index */
-        int64_t off = sx((insn >> 15) & 0x7f, 7) * (int64_t)size;
-        uint64_t base = rreg(c, (int)rn);
-        // 只有 post-index 用原基址；offset / pre-index 都要加偏移。
-        uint64_t addr = (mode == 1) ? base : base + (uint64_t)off;
-        uint32_t rt2 = (insn >> 10) & 31;
-        if (load) {
-            uint64_t v1 = ld(addr, size), v2 = ld(addr + size, size);
-            c->x[rd] = v1;
-            c->x[rt2] = v2;
-        } else {
-            st(addr, c->x[rd], size);
-            st(addr + size, c->x[rt2], size);
+    /* LDP / STP：整数与 FP/SIMD 统一处理（offset / post-index / pre-index）
+     * idx = bits[25:23]：1=post-index 2=offset 3=pre-index；L=bit22；V=bit26。 */
+    if ((insn & 0x3a000000u) == 0x28000000u) {
+        unsigned idx = (insn >> 23) & 7;
+        if (idx == 1 || idx == 2 || idx == 3) {
+            int isvec = (int)((insn >> 26) & 1);
+            unsigned sz = isvec ? (4u << ((insn >> 30) & 3)) : (((insn >> 31) & 1) ? 8u : 4u);
+            int load = (int)((insn >> 22) & 1);
+            int64_t off = sx((insn >> 15) & 0x7f, 7) * (int64_t)sz;
+            uint64_t base = rreg(c, (int)rn);
+            uint64_t addr = (idx == 1) ? base : base + (uint64_t)off;
+            uint32_t rt2 = (insn >> 10) & 31;
+            if (isvec) {
+                if (load) { c->v[rd] = ld(addr, sz); c->v[rt2] = ld(addr + sz, sz); }
+                else      { st(addr, c->v[rd], sz); st(addr + sz, c->v[rt2], sz); }
+            } else {
+                if (load) { c->x[rd] = ld(addr, sz); c->x[rt2] = ld(addr + sz, sz); }
+                else      { st(addr, zr_read(c, (int)rd), sz); st(addr + sz, zr_read(c, (int)rt2), sz); }
+            }
+            if (idx == 1 || idx == 3) wreg(c, (int)rn, base + (uint64_t)off);
+            c->pc = next;
+            return -1;
         }
-        // post-index 的回写量是 imm7*size（这里就是 #0x20），不是固定的 2*size。
-        if (mode == 1) wreg(c, (int)rn, base + (uint64_t)off);
-        else if (mode == 3) wreg(c, (int)rn, base + (uint64_t)off);
+    }
+
+    /* FP/SIMD 的 LDR 字面量（ldr s0, =0.0001984 这类常量装载走这里） */
+    if ((insn & 0x3b000000u) == 0x18000000u && ((insn >> 26) & 1)) {
+        unsigned sz = 1u << ((insn >> 30) & 3);
+        uint64_t addr = c->pc + (uint64_t)(sx((insn >> 5) & 0x7ffff, 19) << 2);
+        c->v[rd] = ld(addr, sz) & (sz == 8 ? ~0ull : 0xffffffffull);
         c->pc = next;
         return -1;
     }
@@ -1543,6 +1656,213 @@ static int step(cpu_t *c)
         c->pc = next;
         return -1;
     }
+
+
+    /* ================= 浮点标量（FP/SIMD 的标量子集） =================
+     * 客机要用 float/double 就必须有这一层：整数寄存器 file 之外再来 32 个 V 寄存器，
+     * 单精度存低 32 位、双精度存低 64 位（不做向量/SIMD 打包，那是下一步）。
+     * 覆盖编译器最常生成的那批：FMOV/FABS/FNEG/FSQRT、FADD/FSUB/FMUL/FDIV、
+     * FMAX/FMIN、FCMP/FCMPE、FP↔通用寄存器、SCVTF/UCVTF/FCVTZS/FCVTZU。
+     */
+    {
+        /* 单/双精度由 bit22 决定：0=S，1=D */
+        int is_d = (int)((insn >> 22) & 1);
+
+        /* FP ↔ 通用寄存器（FMOV）：W←S / X←D / S←W / D←X */
+        if ((insn & 0xfffffc00u) == 0x1e260000u || (insn & 0xfffffc00u) == 0x9e660000u) {
+            uint64_t raw = c->v[rn];
+            c->x[rd] = (insn & 0x80000000u) ? raw : (uint32_t)raw;
+            c->pc = next;
+            return -1;
+        }
+        if ((insn & 0xfffffc00u) == 0x1e270000u || (insn & 0xfffffc00u) == 0x9e670000u) {
+            uint64_t src = c->x[rn];
+            c->v[rd] = (insn & 0x80000000u) ? src : (uint32_t)src;
+            c->pc = next;
+            return -1;
+        }
+
+        /* FMOV 立即数：fmov s7, #1.0 这类常量装载（VFPExpandImm 展开） */
+        if ((insn & 0xffe01c00u) == 0x1e201000u) {
+            uint32_t imm8 = (insn >> 13) & 0xff;
+            uint32_t b = (imm8 >> 6) & 1, sg = (imm8 >> 7) & 1;
+            if (is_d) {
+                uint64_t bits = ((uint64_t)sg << 63) | ((uint64_t)(b ? 0 : 1) << 62) |
+                                ((uint64_t)(b ? 0xffu : 0u) << 54) | ((uint64_t)(imm8 & 0x3f) << 48);
+                c->v[rd] = bits;
+            } else {
+                uint32_t bits = (sg << 31) | ((b ? 0u : 1u) << 30) | ((b ? 0x1fu : 0u) << 25) |
+                                ((imm8 & 0x3fu) << 19);
+                c->v[rd] = bits;
+            }
+            c->pc = next;
+            return -1;
+        }
+
+        /* MOVI（标量）：编译器用它清零/铺常量，movi d17, #0 就是 v17 = 0 */
+        if ((insn & 0x5f00fc00u) == 0x0f00e400u) {
+            uint32_t imm8 = (insn >> 11) & 0xff, cmode = (insn >> 12) & 0xf;
+            uint64_t v = 0;
+            if (imm8 == 0) v = 0;
+            else if (cmode == 0xe) {
+                uint64_t by = imm8;
+                v = by | (by << 8) | (by << 16) | (by << 24) | (by << 32) | (by << 40) | (by << 48) | (by << 56);
+            } else goto fp_unknown;
+            c->v[rd] = v;
+            c->pc = next;
+            return -1;
+        }
+
+        /* 三源融合乘加：FMADD/FMSUB/FNMADD/FNMSUB（Sd = ±Sa ± Sn*Sm）
+         * 编译器把 a*b+c 直接合成一条，C 语言的浮点循环几乎必出。 */
+        if ((insn & 0x5f000000u) == 0x1f000000u) {
+            uint32_t ra = (insn >> 10) & 31;
+            /* 实测（fmadd/fmsub 汇编对拍）：bit15=1 → 减法形式，bit21=1 → 累加项与乘积都取反 */
+            int sub = (int)((insn >> 15) & 1);
+            int neg = (int)((insn >> 21) & 1);
+            if (is_d) {
+                double n = fp_d(c->v[rn]), m = fp_d(c->v[rm]), a = fp_d(c->v[ra]);
+                double p = n * m;
+                if (neg) { a = -a; p = -p; }
+                c->v[rd] = fp_d_bits(sub ? (a - p) : (a + p));
+            } else {
+                float n = fp_f(c->v[rn]), m = fp_f(c->v[rm]), a = fp_f(c->v[ra]);
+                float p = n * m;
+                if (neg) { a = -a; p = -p; }
+                c->v[rd] = fp_f_bits(sub ? (a - p) : (a + p));
+            }
+            c->pc = next;
+            return -1;
+        }
+
+        /* 双源：FMUL/FDIV/FADD/FSUB/FMAX/FMIN/FMAXNM/FMINNM（opcode = bits[15:12]） */
+        if ((insn & 0x5f200c00u) == 0x1e200800u) {
+            uint32_t op = (insn >> 12) & 0xf;
+            if (is_d) {
+                double a = fp_d(c->v[rn]), b = fp_d(c->v[rm]), r = 0;
+                switch (op) {
+                case 0x0: r = a * b; break;
+                case 0x1: r = a / b; break;
+                case 0x2: r = a + b; break;
+                case 0x3: r = a - b; break;
+                case 0x4: case 0x6: r = (a > b) ? a : b; break;
+                case 0x5: case 0x7: r = (a < b) ? a : b; break;
+                case 0x8: r = -(a * b); break;                 /* FNMUL */
+                default: goto fp_unknown;
+                }
+                c->v[rd] = fp_d_bits(r);
+            } else {
+                float a = fp_f(c->v[rn]), b = fp_f(c->v[rm]), r = 0;
+                switch (op) {
+                case 0x0: r = a * b; break;
+                case 0x1: r = a / b; break;
+                case 0x2: r = a + b; break;
+                case 0x3: r = a - b; break;
+                case 0x4: case 0x6: r = (a > b) ? a : b; break;
+                case 0x5: case 0x7: r = (a < b) ? a : b; break;
+                case 0x8: r = -(a * b); break;                 /* FNMUL */
+                default: goto fp_unknown;
+                }
+                c->v[rd] = fp_f_bits(r);
+            }
+            c->pc = next;
+            return -1;
+        }
+
+        /* 比较：FCMP / FCMPE（bits[11:10] = 00），结果写 NZCV */
+        if ((insn & 0x5f20fc00u) == 0x1e202000u) {
+            int zero_form = (int)((insn >> 3) & 1);      /* 1 = 与 0.0 比较 */
+            uint32_t nzcv;
+            if (is_d) {
+                double a = fp_d(c->v[rn]), b = zero_form ? 0.0 : fp_d(c->v[rm]);
+                nzcv = fp_cmp_flags(a < b, a == b, a > b, a != a || b != b);
+            } else {
+                float a = fp_f(c->v[rn]), b = zero_form ? 0.0f : fp_f(c->v[rm]);
+                nzcv = fp_cmp_flags(a < b, a == b, a > b, a != a || b != b);
+            }
+            c->nzcv = nzcv;
+            c->pc = next;
+            return -1;
+        }
+
+        /* 单源：FMOV/FABS/FNEG/FSQRT（opcode = bits[20:15]） */
+        if ((insn & 0x5f200000u) == 0x1e200000u && ((insn >> 10) & 0x1fu) == 0x10u) {
+            uint32_t op = (insn >> 15) & 0x3f;
+            if (op > 3) goto fp_unknown;
+            if (op == 0x00) {                            /* FMOV 寄存器 */
+                c->v[rd] = is_d ? c->v[rn] : (uint32_t)c->v[rn];
+            } else if (op == 0x01) {                     /* FABS */
+                c->v[rd] = is_d ? (fp_d_bits(fabs(fp_d(c->v[rn]))))
+                                : fp_f_bits(fabsf(fp_f(c->v[rn])));
+            } else if (op == 0x02) {                     /* FNEG */
+                c->v[rd] = is_d ? (fp_d_bits(-fp_d(c->v[rn])))
+                                : fp_f_bits(-fp_f(c->v[rn]));
+            } else if (op == 0x03) {                     /* FSQRT */
+                c->v[rd] = is_d ? fp_d_bits(sqrt(fp_d(c->v[rn])))
+                                : fp_f_bits(sqrtf(fp_f(c->v[rn])));
+            } else {
+                goto fp_unknown;
+            }
+            c->pc = next;
+            return -1;
+        }
+
+        /* 整型 ↔ 浮点：SCVTF / UCVTF / FCVTZS / FCVTZU（opcode = bits[20:16]） */
+        if ((insn & 0x5f3ffc00u) == 0x1e220000u) {
+            uint32_t op = (insn >> 16) & 0x1f;
+            int to64 = (int)((insn >> 31) & 1);          /* 源/目标的整数宽度 */
+            if (op == 0x02 || op == 0x03) {              /* SCVTF / UCVTF */
+                if (to64) {
+                    double d = (op == 0x02) ? (double)(int64_t)c->x[rn] : (double)(uint64_t)c->x[rn];
+                    c->v[rd] = is_d ? fp_d_bits(d) : fp_f_bits((float)d);
+                } else {
+                    int32_t s = (int32_t)c->x[rn];
+                    float f = (op == 0x02) ? (float)s : (float)(uint32_t)c->x[rn];
+                    c->v[rd] = is_d ? fp_d_bits((double)f) : fp_f_bits(f);
+                    if (g_trace) fprintf(stderr, "  [scvtf] rn=%u=%llx -> v%u=%llx (is_d=%d)\n",
+                                         rn, (unsigned long long)c->x[rn], rd,
+                                         (unsigned long long)c->v[rd], is_d);
+                }
+                c->pc = next;
+                return -1;
+            }
+        }
+
+        /* SCVTF / UCVTF 的 FP 源形式（scvtf s1, s0：Sn 里放的是 32 位整数） */
+        if ((insn & 0x5f3ffc00u) == 0x5e21d800u) {
+            int32_t iv = (int32_t)(uint32_t)c->v[rn];
+            c->v[rd] = is_d ? fp_d_bits((double)iv) : fp_f_bits((float)iv);
+            c->pc = next;
+            return -1;
+        }
+        if ((insn & 0x5f3ffc00u) == 0x7e21d800u) {
+            uint32_t iv = (uint32_t)c->v[rn];
+            c->v[rd] = is_d ? fp_d_bits((double)iv) : fp_f_bits((float)iv);
+            c->pc = next;
+            return -1;
+        }
+
+        /* FCVTZS / FCVTZU：浮点 → 整型（朝零截断，opcode 0x18/0x19） */
+        if ((insn & 0x5f3ffc00u) == 0x1e380000u) {
+            uint32_t op = (insn >> 16) & 0x1f;
+            int to64 = (int)((insn >> 31) & 1);
+            if (op == 0x18 || op == 0x19) {
+                int64_t iv;
+                if (is_d) {
+                    double d = fp_d(c->v[rn]);
+                    iv = (op == 0x18) ? (int64_t)d : (int64_t)(uint64_t)d;
+                } else {
+                    float f = fp_f(c->v[rn]);
+                    iv = (op == 0x18) ? (int64_t)f : (int64_t)(uint64_t)f;
+                }
+                c->x[rd] = to64 ? (uint64_t)iv : (uint32_t)iv;
+                c->pc = next;
+                return -1;
+            }
+        }
+
+    }
+fp_unknown:;
 
     fprintf(stderr, "venus: 未实现指令 %08x @ pc=%llx\n", insn, (unsigned long long)c->pc);
     return 126;
@@ -1967,8 +2287,9 @@ int main(int argc, char **argv)
             cpu.spsr = spsr;
             cpu.el = 1;
             if (vec == 0) {
-                fprintf(stderr, "venus: 客机访存故障 @ far=%llx esr=%llx（未设置 VBAR_EL1）\n",
-                        (unsigned long long)cpu.far, (unsigned long long)cpu.esr);
+                fprintf(stderr, "venus: 客机访存故障 @ far=%llx esr=%llx pc=%llx insn=%08x（未设置 VBAR_EL1）\n",
+                        (unsigned long long)cpu.far, (unsigned long long)cpu.esr,
+                        (unsigned long long)cpu.pc, g_cur_insn);
                 return 128;
             }
             cpu.pc = vec + 0x200;
