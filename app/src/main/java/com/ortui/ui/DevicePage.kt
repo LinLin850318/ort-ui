@@ -62,6 +62,13 @@ fun DevicePage(
     val andBoxState = remember {
         runCatching { com.ortui.vm.AndBox.selfTest(localContext) }.getOrDefault("未就绪")
     }
+    // 真起一遍 guest init（6 秒观察窗）。放在后台线程，别卡住首帧。
+    val boxInitState = remember { androidx.compose.runtime.mutableStateOf("检测中…") }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        boxInitState.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.ortui.vm.AndBox.initBox(localContext, 6) }.getOrDefault("init 未就绪")
+        }
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -152,7 +159,14 @@ fun DevicePage(
                 MetaRow(
                     "路径沙盒",
                     andBoxState,
-                    if (andBoxState.startsWith("可用")) Jade else TextMuted
+                    if (andBoxState.contains("OK")) Jade else TextMuted
+                )
+                HLine()
+                // 真起 guest init 的结果：拉到几个系统服务，比"能跑 hello"更接近能用。
+                MetaRow(
+                    "容器 init",
+                    boxInitState.value,
+                    if (boxInitState.value.contains("已拉起")) Jade else TextMuted
                 )
             }
             qemuReport?.let { report ->

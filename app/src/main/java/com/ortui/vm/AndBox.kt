@@ -74,6 +74,60 @@ object AndBox {
     fun surfaceSocket(context: Context): File =
         File(context.filesDir, "andbox/surface.sock")
 
+    /** 把容器需要的那几个用户态组件铺进盒子（ashmem、binder shim）。 */
+    private fun installRuntime(context: Context): File {
+        val root = boxRoot(context)
+        val libs = File(root, "system/lib64").apply { mkdirs() }
+        runCatching {
+            install(context, "libashmem-arm64.so").copyTo(File(libs, "libashmem.so"), true)
+        }
+        runCatching {
+            install(context, "libbindershim-arm64.so").copyTo(File(libs, "libbindershim.so"), true)
+        }
+        File(root, "dev/socket").mkdirs()
+        return root
+    }
+
+    /**
+     * 起 guest 的 init：解析包里的 init.rc（没有就按已知二进制自动建服务表），
+     * 按 class 拉起 servicemanager / surfaceflinger / zygote 等。
+     * seconds 是观察窗口，到点就停，返回一行可读结论。
+     */
+    fun initBox(context: Context, seconds: Long = 6): String = runCatching {
+        prepare(context)
+        installRuntime(context)
+        bootstrapLinker(context)
+        val root = boxRoot(context)
+        val init = install(context, "andbox-init-arm64")
+        val report = File(context.filesDir, "andbox/init.log")
+        val proc = ProcessBuilder(
+            init.absolutePath, root.absolutePath,
+            "--andbox", File(binDir(context), "andbox-arm64").absolutePath,
+            "--report", report.absolutePath
+        ).redirectErrorStream(true).start()
+        val log = StringBuilder()
+        val reader = Thread {
+            runCatching {
+                proc.inputStream.bufferedReader().forEachLine { line ->
+                    synchronized(log) { if (log.length < 4000) log.appendLine(line) }
+                }
+            }
+        }
+        reader.start()
+        val done = proc.waitFor(seconds, java.util.concurrent.TimeUnit.SECONDS)
+        if (!done) proc.destroy()
+        reader.join(500)
+        val text = synchronized(log) { log.toString() }
+        val started = Regex("首轮拉起 (\\d+) 个服务").find(text)?.groupValues?.get(1)
+        val missing = Regex("盒子里没有可启动").containsMatchIn(text)
+        when {
+            missing -> "无系统服务可拉（包内 system/bin 空）"
+            started != null && started != "0" -> "已拉起 $started 个服务"
+            text.contains("解析") -> "init.rc 已解析，无服务启动"
+            else -> "init 未产出日志 · ${text.takeLast(60).replace('\n', ' ')}"
+        }
+    }.getOrElse { "init 失败 · ${it.message}" }
+
     /** 显示通路自检：fb0 能建、能导成 PPM，说明 guest 画的东西宿主看得见。 */
     fun displayTest(context: Context): String = runCatching {
         prepare(context)
