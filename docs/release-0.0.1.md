@@ -344,3 +344,11 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 - `vm/SplitModule.kt`：GKI 表、`kernelMatches()` 只比 major.minor、装载命令（拷助手 → chmod → insmod，Shizuku 身份直接返回 null）、限额字节/微秒换算。
 - 新增 `SplitModuleTest` 5 条，全量 266 条通过。
 
+## vc36（0.0.1）
+
+- 虚拟机管理页新增「宿主内核」卡片：读 `/proc/version`、页大小、Android 版本，判定 GKI 是否匹配（按 `gki/versions.json` 只比 major.minor），显示模块是否已加载，并提供「安装模块（需 root）」：把 assets 里的 `ortui-cg` 拷到 `/data/local/tmp`、chmod、`insmod helper=…`，每步输出直接回显。
+- `vm/KernelStatus.kt`：探测 + 安装流程，失败返回原因不抛异常；Shizuku 身份明确提示“不能 insmod”。
+- `native/ortui_split/collect-device-info.sh`：adb 一键抓 `/proc/version`、`/proc/config.gz`、页大小、SoC、已加载模块。
+- `native/ortui_split/GKI-REQUIREMENTS.md`：编模块到底需要哪些东西（源码树、`Module.symvers`、`.config`、`/proc/version`），以及只给 boot.img 时能做到哪一步。
+- 266 条用例通过。
+

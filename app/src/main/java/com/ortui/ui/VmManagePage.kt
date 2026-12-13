@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -33,6 +34,9 @@ import com.ortui.data.PublicDownloads
 import com.ortui.data.VmManager
 import com.ortui.model.SystemImage
 import com.ortui.model.human
+import com.ortui.vm.KernelProbe
+import com.ortui.vm.PrivilegeLevel
+import com.ortui.vm.SplitModule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,6 +94,8 @@ fun VmManagePage(
                 style = TextStyle(color = TextMain, fontSize = 18.sp, lineHeight = 24.8.sp)
             )
         }
+        Spacer(Modifier.height(10.dp))
+        KernelCard()
         Spacer(Modifier.height(10.dp))
         if (status.isNotBlank()) {
             BasicText(
@@ -303,6 +309,66 @@ fun VmManagePage(
                             }
                         }
                     )
+                }
+            }
+        }
+    }
+}
+
+
+/** 宿主内核 / GKI / 分裂内核模块的现场状态，外加一个安装入口。 */
+@androidx.compose.runtime.Composable
+private fun KernelCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var state by remember { mutableStateOf(KernelProbe.read(context, PrivilegeLevel.NONE)) }
+    var log by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    GlassPanel(Modifier.fillMaxWidth()) {
+        Column {
+            BasicText(
+                "宿主内核",
+                style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.4.sp)
+            )
+            Spacer(Modifier.height(6.dp))
+            BasicText(
+                state.version,
+                style = TextStyle(color = TextMain, fontSize = 11.sp, lineHeight = 15.2.sp, fontFamily = FontFamily.Monospace)
+            )
+            Spacer(Modifier.height(4.dp))
+            BasicText(
+                state.gki + " · 页 ${state.pageKb}K",
+                style = TextStyle(color = if (state.gki.startsWith("GKI 匹配")) Jade else Color(0xFFFFB74D), fontSize = 10.sp, lineHeight = 13.8.sp)
+            )
+            Spacer(Modifier.height(4.dp))
+            BasicText(
+                state.note,
+                style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp)
+            )
+            if (log.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                BasicText(
+                    log,
+                    style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            ActionButton(
+                text = when {
+                    state.moduleLoaded -> "模块已加载"
+                    busy -> "安装中"
+                    else -> "安装模块（需 root）"
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !busy && !state.moduleLoaded,
+                primary = !state.moduleLoaded
+            ) {
+                busy = true
+                scope.launch {
+                    val module = File(context.filesDir, SplitModule.MODULE_NAME)
+                    log = withContext(Dispatchers.IO) { KernelProbe.install(context, module) }
+                    state = KernelProbe.read(context, state.level)
+                    busy = false
                 }
             }
         }
