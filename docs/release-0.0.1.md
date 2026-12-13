@@ -434,3 +434,27 @@ Kotlin 侧 `vm/VenusEngine.kt`（binary/available/command/isRunnableGuest/elfPro
 - 回归：hello/loop/fib 全部结果不变（7 / 55 / 156）。
 
 **还没做（后续轮次）**：EL0/EL1 切换与 ERET、GIC、virtio-mmio（blk/net/console）、NEON、以及把真实内核 Image 装进来。到这里是"能开 MMU 的内核"，离"能跑 Linux/Android"还差设备模型与异常级别两块。
+
+## vc43–vc48（Venus 第 3–8 轮，一次推完）
+
+- **vc43 指令集补全**：UBFM/SBFM/BFM（编译器的 lsl/lsr/asr/ubfx/sbfx/bfi 全靠它）、
+  MADD/MSUB、UMULH/SMULH、UDIV/SDIV（除零返回 0、-1 边界按架构语义）、
+  CSINC/CSINV/CSNEG、REV/REV16/REV32/RBIT/CLZ/CLS，以及 imm9 的 unscaled 访存（stur/ldur）。
+  与宿主同表达式对拍：位域+取模+clz+有符号除法得到同一结果 43。
+- **vc44 EL0/EL1 与异常**：SP_EL0/SP_EL1 双栈切换、`SPSel`、`DAIFSet/DAIFClr`、
+  异常投递（低 EL 同步 0x400 / IRQ 0x480，同 EL 0x200/0x280）、ELR/SPSR/ESR/FAR 落盘、`ERET`。
+  客机实测：EL1 装向量 → `ERET` 进 EL0 → 定时器 IRQ 打 `T` → `svc` 陷入同步向量打 `S`，输出 `TS`。
+- **vc45 GIC + 通用定时器**：GICv2 风格的 distributor/cpu 接口（ISENABLER/ISPENDR/IAR/EOIR/PMR）、
+  CNTP_CTL/TVAL/CVAL/CNTPCT 系统寄存器，到期待定时器在指令边界注入 PPI 30。
+- **vc46 virtio-mmio**：version 2 split virtqueue（desc/avail/used），4 个设备槽：
+  console ×2（TX 直写宿主 stdout）、blk（`--disk` 挂 raw 镜像，读/写 + 状态字节）、net（link up，无对端）。
+  客机实测：建队列 → notify → 宿主收到 `K`、used idx 前进 → 客机打印 `V`，输出 `KV`。
+- **vc47 FDT 生成**：自建 `d00dfeed` 设备树（memory/chosen/cpus/timer/GIC/pl011/virtio_mmio），
+  校验字节序与节点头；`--dtb` 可替换成自带设备树。
+- **vc48 内核引导**：解析 arm64 Image 头（`ARM\x64` @0x38、text_offset、image_size），
+  按 `text_offset` 装载、`x0 = DTB`、EL1 + DAIF 全屏蔽后跳转。用带真 Image 头的测试镜像验证
+  装载地址 0x80000、DTB @RAM 尾部、客机读到合法 FDT 魔数并打印 `DB`。
+
+仍然没有的：浮点/SIMD（NEON）、二级页表权限检查（AP/PXN/UXN 只记不判）、
+多核（只有 CPU0）、以及真 Android 用户态所需的 linker/bionic 级别 HLE。
+所以现在的 Venus 能引导一个**自编译的最小 Linux Image**，还不能直接跑 Android 的 Zygote/SurfaceFlinger。

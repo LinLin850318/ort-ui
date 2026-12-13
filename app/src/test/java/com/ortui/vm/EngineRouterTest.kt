@@ -41,6 +41,28 @@ class EngineRouterTest {
         assertEquals(EngineKind.QEMU_TCG, c.kind)
     }
 
+    private fun image(): File {
+        val f = File(tmp.root, "kernel.img")
+        val b = ByteArray(0x100)
+        b[0x38] = 'A'.code.toByte(); b[0x39] = 'R'.code.toByte()
+        b[0x3a] = 'M'.code.toByte(); b[0x3b] = 0x64
+        f.writeBytes(b)
+        return f
+    }
+
+    @Test
+    fun `no root with kernel image boots venus kernel mode`() {
+        val c = EngineRouter.choose(RootState(rooted = false), image(), venusReady = true)
+        assertEquals(EngineKind.VENUS_KERNEL, c.kind)
+        assertTrue(c.ready)
+    }
+
+    @Test
+    fun `kernel image still needs root for full engine path`() {
+        val c = EngineRouter.choose(RootState(rooted = true), image(), venusReady = true)
+        assertEquals(EngineKind.FULL, c.kind)
+    }
+
     @Test
     fun `bad guest reports the elf problem`() {
         val bad = File(tmp.root, "bad.img").apply { writeBytes(ByteArray(10)) }

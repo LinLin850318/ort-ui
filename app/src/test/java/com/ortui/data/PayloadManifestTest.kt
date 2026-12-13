@@ -188,4 +188,41 @@ class PayloadManifestTest {
         assertTrue(error is PayloadExtractor.ManifestException)
         assertTrue(error!!.message!!.contains("偏移"))
     }
+
+    /** 厂商 payload 里 modem 那条 XZ 流卡住是常态：默认跳过，且不生成半张镜像。 */
+    private fun twoPartitions(): File {
+        val body = ByteArrayOutputStream()
+        body.write(intField(3, 4096))
+        body.write(lenField(13, partition("system", 4096, listOf(operation(0, 0, data.size.toLong(), listOf(extent(0, 1)))))))
+        body.write(lenField(13, partition("modem", 4096, listOf(operation(0, 0, data.size.toLong(), listOf(extent(0, 1)))))))
+        return payload(2, body.toByteArray(), data + data)
+    }
+
+    @Test fun modemIsSkippedByDefault() {
+        val out = tmp.newFolder("out-modem")
+        val result = PayloadExtractor(twoPartitions(), out).extract()
+        val modem = result.first { it.name == "modem" }
+        assertTrue(modem.supported)
+        assertTrue(modem.note.contains("已跳过"))
+        assertTrue(!File(out, "modem.img").exists())
+        assertTrue(File(out, "system.img").exists())
+    }
+
+    @Test fun modemCanStillBeAskedFor() {
+        val out = tmp.newFolder("out-modem2")
+        val result = PayloadExtractor(twoPartitions(), out).extract(includeOptional = true)
+        assertTrue(result.first { it.name == "modem" }.note.contains("raw"))
+        assertTrue(File(out, "modem.img").exists())
+    }
+
+    @Test fun optionalNamesCoverAbAndSlotSuffixes() {
+        assertTrue(PayloadExtractor.isOptional("modem"))
+        assertTrue(PayloadExtractor.isOptional("modem_ab"))
+        assertTrue(PayloadExtractor.isOptional("modem_a"))
+        assertTrue(PayloadExtractor.isOptional("modem_b"))
+        assertTrue(PayloadExtractor.isOptional("tz_ab"))
+        assertTrue(!PayloadExtractor.isOptional("system"))
+        assertTrue(!PayloadExtractor.isOptional("vendor"))
+        assertTrue(!PayloadExtractor.isOptional("boot"))
+    }
 }

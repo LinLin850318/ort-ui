@@ -250,12 +250,15 @@ class QemuVncActivity : ComponentActivity() {
                     root, guestFile, com.ortui.vm.VenusEngine.available(this@QemuVncActivity)
                 )
                 Log.i(TAG, "engine=" + choice.kind + " reason=" + choice.reason)
-                if (choice.kind == com.ortui.vm.EngineKind.VENUS && guestFile != null) {
+                if ((choice.kind == com.ortui.vm.EngineKind.VENUS ||
+                        choice.kind == com.ortui.vm.EngineKind.VENUS_KERNEL) && guestFile != null) {
                     // 无 root 的静态 ELF 客机：不走 QEMU，直接在进程内解释执行。
                     val venus = com.ortui.vm.VenusEngine.binary(this@QemuVncActivity)
-                    val proc = ProcessBuilder(
+                    val cmd = if (choice.kind == com.ortui.vm.EngineKind.VENUS_KERNEL)
+                        com.ortui.vm.VenusEngine.kernelCommand(venus, guestFile, memMb = 512)
+                    else
                         com.ortui.vm.VenusEngine.command(venus, guestFile)
-                    ).redirectErrorStream(true).start()
+                    val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
                     val reader = Thread {
                         proc.inputStream.bufferedReader().forEachLine { line ->
                             Log.i("venus", line)

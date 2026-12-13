@@ -44,7 +44,10 @@ typedef struct {
 
     /* 系统寄存器（EL1 视角）。跑内核必须有这一层，否则连 SCTLR.M 都读不到。 */
     uint64_t sctlr, ttbr0, ttbr1, tcr, mair, vbar;
-    uint64_t elr, spsr, esr, far, sp_el0;
+    uint64_t elr, spsr, esr, far, sp_el0, sp_el1;
+    uint64_t cntp_ctl, cntp_cval;
+    uint32_t gicd_ctlr, gicc_ctlr, gicc_pmr;
+    uint32_t irq_enabled, irq_pending, irq_active;
     uint32_t el;         /* 0=EL0, 1=EL1 */
     uint32_t daif;
 } cpu_t;
@@ -107,11 +110,212 @@ static uint64_t mmu_walk(uint64_t va)
     return 0;
 }
 
+#define GICD_PHYS 0x08000000ull
+#define GICC_PHYS 0x08010000ull
+#define TIMER_IRQ 30
+
+#define VIRTIO_PHYS 0x0A000000ull
+#define VIRTIO_STRIDE 0x200
+#define VIRTIO_NDEV 4
+#define VIRTIO_ID_NET 1
+#define VIRTIO_ID_BLK 2
+#define VIRTIO_ID_CONSOLE 3
+
 #define UART_PHYS 0x09000000ull
 #define UART_SPAN 0x1000ull
 
+/* 下面 virtio 代码要用到客机内存读写，先声明（定义在后面）。 */
+static uint64_t ld(uint64_t va, unsigned sz);
+static void st(uint64_t va, uint64_t v, unsigned sz);
+
+/* ---- virtio-mmio（version 2，split virtqueue） ---- */
+typedef struct {
+    uint32_t dev_id;
+    uint32_t status;
+    uint32_t isr;
+    uint32_t qsel;
+    uint32_t qnum;
+    uint32_t qready;
+    uint64_t desc, avail, used;
+    uint32_t used_idx;
+    uint64_t written;      /* 已投递的字节/包计数，便于自检 */
+} vdev_t;
+
+static vdev_t g_vdev[VIRTIO_NDEV];
+static int g_disk_fd = -1;
+static uint64_t g_virtio_base = VIRTIO_PHYS;
+
+static void virtio_reset(vdev_t *d)
+{
+    uint32_t id = d->dev_id;
+    memset(d, 0, sizeof(*d));
+    d->dev_id = id;
+    d->qnum = 0;
+}
+
+static uint64_t vdev_read(vdev_t *d, uint64_t off)
+{
+    switch (off) {
+    case 0x000: return 0x74726976ull;                  /* "virt" */
+    case 0x004: return 2;                              /* version 2 */
+    case 0x008: return d->dev_id;
+    case 0x00c: return 0x4F525455ull;                  /* vendor "ORTU" */
+    case 0x010: return d->dev_id == VIRTIO_ID_BLK ? 0x1ull : 0x1ull;
+    case 0x014: return 0;
+    case 0x030: return d->qsel;
+    case 0x034: return 256 - 1;                        /* QueueNumMax */
+    case 0x038: return d->qnum;
+    case 0x044: return d->qready;
+    case 0x060: return d->isr;
+    case 0x070: return d->status;
+    case 0x080: return d->desc;
+    case 0x090: return d->avail;
+    case 0x0a0: return d->used;
+    case 0x0fc: return 1;
+    default:
+        if (off >= 0x100) return 0;                    /* config space 全零 */
+        return 0;
+    }
+}
+
+/* 处理一个可用环元素 */
+static void virtio_handle(vdev_t *d)
+{
+    if (!d->qready || !d->desc || !d->avail || !d->used) return;
+    uint16_t avail_idx = (uint16_t)ld(d->avail + 2, 2);
+    if (avail_idx == (uint16_t)d->used_idx) return;
+
+    uint16_t slot = (uint16_t)(d->used_idx % (d->qnum ? d->qnum : 1));
+    uint16_t head = (uint16_t)ld(d->avail + 4 + (uint64_t)slot * 2, 2);
+    uint64_t total = 0;
+    uint16_t idx = head;
+
+    if (d->dev_id == VIRTIO_ID_CONSOLE) {
+        for (int hop = 0; hop < 64; hop++) {
+            uint64_t da = ld(d->desc + (uint64_t)idx * 16, 8);
+            uint32_t dl = (uint32_t)ld(d->desc + (uint64_t)idx * 16 + 8, 4);
+            uint16_t flags = (uint16_t)ld(d->desc + (uint64_t)idx * 16 + 12, 2);
+            uint16_t nextd = (uint16_t)ld(d->desc + (uint64_t)idx * 16 + 14, 2);
+            if (!(flags & 2)) {                        /* 非 DEVICE_WRITE：客机要发出去的数据 */
+                uint8_t *p = g2h(da, dl);
+                if (p && dl && write(1, p, dl) < 0) { /* 忽略写失败 */ }
+                total += dl;
+            }
+            if (!(flags & 1)) break;
+            idx = nextd;
+        }
+        d->written += total;
+    } else if (d->dev_id == VIRTIO_ID_BLK) {
+        /* 链：16B 头 | 数据 | 1B 状态 */
+        uint64_t hdr = ld(d->desc + (uint64_t)idx * 16, 8);
+        uint16_t flags = (uint16_t)ld(d->desc + (uint64_t)idx * 16 + 12, 2);
+        uint16_t nextd = (uint16_t)ld(d->desc + (uint64_t)idx * 16 + 14, 2);
+        uint32_t type = (uint32_t)ld(hdr, 4);
+        uint64_t sector = ld(hdr + 8, 8);
+        uint8_t st = 1;
+        if (flags & 1) {
+            uint64_t da = ld(d->desc + (uint64_t)nextd * 16, 8);
+            uint32_t dl = (uint32_t)ld(d->desc + (uint64_t)nextd * 16 + 8, 4);
+            uint16_t f2 = (uint16_t)ld(d->desc + (uint64_t)nextd * 16 + 12, 2);
+            uint16_t nd2 = (uint16_t)ld(d->desc + (uint64_t)nextd * 16 + 14, 2);
+            uint8_t *p = g2h(da, dl);
+            if (g_disk_fd >= 0 && p && dl && !(f2 & 2) && type == 1) {
+                ssize_t w = pwrite(g_disk_fd, p, dl, (off_t)(sector * 512));
+                if (w == (ssize_t)dl) st = 0;
+            } else if (g_disk_fd >= 0 && p && dl && (f2 & 2) && type == 0) {
+                ssize_t r = pread(g_disk_fd, p, dl, (off_t)(sector * 512));
+                if (r >= 0) { memset(p + r, 0, dl - (uint32_t)r); st = 0; }
+            }
+            total = dl;
+            if (f2 & 1) {
+                uint64_t sa = ld(d->desc + (uint64_t)nd2 * 16, 8);
+                uint8_t *sp = g2h(sa, 1);
+                if (sp) sp[0] = st;
+            }
+        } else {
+            uint8_t *sp = g2h(hdr, 1);
+            if (sp) sp[0] = 1;
+        }
+        d->written += total;
+    } else {
+        /* 网卡：出方向直接丢弃（相当于无对端的 link up 网卡），入方向不产生包 */
+        d->written += 1;
+    }
+
+    /* 写 used ring 并推进 idx */
+    uint64_t ue = d->used + 4 + (uint64_t)(d->used_idx % (d->qnum ? d->qnum : 1)) * 8;
+    st(ue, (uint64_t)head, 4);
+    st(ue + 4, total, 4);
+    d->used_idx++;
+    st(d->used + 2, (uint64_t)d->used_idx, 2);
+    d->isr |= 1;
+}
+
+static uint64_t virtio_read(uint64_t pa, int *handled)
+{
+    if (pa < g_virtio_base || pa >= g_virtio_base + VIRTIO_STRIDE * VIRTIO_NDEV) return 0;
+    uint64_t off = pa - g_virtio_base;
+    unsigned dev = (unsigned)(off / VIRTIO_STRIDE);
+    *handled = 1;
+    return vdev_read(&g_vdev[dev], off % VIRTIO_STRIDE);
+}
+
+static int virtio_write(uint64_t pa, uint64_t v)
+{
+    if (pa < g_virtio_base || pa >= g_virtio_base + VIRTIO_STRIDE * VIRTIO_NDEV) return 0;
+    uint64_t off = pa - g_virtio_base;
+    unsigned dev = (unsigned)(off / VIRTIO_STRIDE);
+    vdev_t *d = &g_vdev[dev];
+    off %= VIRTIO_STRIDE;
+    switch (off) {
+    case 0x030: d->qsel = (uint32_t)v; break;
+    case 0x038: d->qnum = (uint32_t)v; break;
+    case 0x044: d->qready = (uint32_t)v; break;
+    case 0x050: virtio_handle(d); break;              /* QueueNotify */
+    case 0x064: d->isr &= ~(uint32_t)v; break;        /* InterruptACK */
+    case 0x070:
+        d->status = (uint32_t)v;
+        if (v == 0) virtio_reset(d);
+        break;
+    case 0x080: d->desc = (d->desc & 0xffffffff00000000ull) | (uint32_t)v; break;
+    case 0x084: d->desc = (d->desc & 0xffffffffull) | ((uint64_t)v << 32); break;
+    case 0x090: d->avail = (d->avail & 0xffffffff00000000ull) | (uint32_t)v; break;
+    case 0x094: d->avail = (d->avail & 0xffffffffull) | ((uint64_t)v << 32); break;
+    case 0x0a0: d->used = (d->used & 0xffffffff00000000ull) | (uint32_t)v; break;
+    case 0x0a4: d->used = (d->used & 0xffffffffull) | ((uint64_t)v << 32); break;
+    default: break;
+    }
+    return 1;
+}
+
+static uint64_t now_cntp(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 62500000ull + (uint64_t)ts.tv_nsec * 625 / 10000;
+}
+
 static int mmio_write(uint64_t pa, uint64_t v, unsigned sz)
 {
+    if (virtio_write(pa, v)) return 1;
+    if (pa >= GICD_PHYS && pa < GICD_PHYS + 0x1000) {
+        uint64_t off = pa - GICD_PHYS;
+        uint32_t val = (uint32_t)v;
+        if (off == 0x000) g_cpu->gicd_ctlr = val;
+        else if (off >= 0x100 && off < 0x180) g_cpu->irq_enabled |= val;      /* ISENABLER */
+        else if (off >= 0x180 && off < 0x200) g_cpu->irq_enabled &= ~val;     /* ICENABLER */
+        else if (off >= 0x200 && off < 0x280) g_cpu->irq_pending |= val;      /* ISPENDR */
+        else if (off >= 0x280 && off < 0x300) g_cpu->irq_pending &= ~val;     /* ICPENDR */
+        return 1;
+    }
+    if (pa >= GICC_PHYS && pa < GICC_PHYS + 0x1000) {
+        uint64_t off = pa - GICC_PHYS;
+        uint32_t val = (uint32_t)v;
+        if (off == 0x000) g_cpu->gicc_ctlr = val;
+        else if (off == 0x004) g_cpu->gicc_pmr = val;
+        else if (off == 0x010) g_cpu->irq_active &= ~val;                     /* EOIR */
+        return 1;
+    }
     if (pa >= UART_PHYS && pa < UART_PHYS + UART_SPAN) {
         uint64_t off = pa - UART_PHYS;
         if (off == 0) {             /* DR：字符输出 */
@@ -125,6 +329,38 @@ static int mmio_write(uint64_t pa, uint64_t v, unsigned sz)
 
 static uint64_t mmio_read(uint64_t pa, unsigned sz, int *handled)
 {
+    if (pa >= g_virtio_base && pa < g_virtio_base + VIRTIO_STRIDE * VIRTIO_NDEV)
+        return virtio_read(pa, handled);
+    if (pa >= GICD_PHYS && pa < GICD_PHYS + 0x1000) {
+        uint64_t off = pa - GICD_PHYS;
+        *handled = 1;
+        if (off == 0x000) return g_cpu->gicd_ctlr;
+        if (off == 0x008) return 0x0200043Bull;                               /* IIDR */
+        if (off >= 0x100 && off < 0x180) return g_cpu->irq_enabled;
+        if (off >= 0x200 && off < 0x280) return g_cpu->irq_pending;
+        if (off >= 0x400 && off < 0x800) return 0xa0a0a0a0ull;                /* IPRIORITYR */
+        if (off >= 0x800 && off < 0xC00) return 0x01010101ull;                /* ITARGETSR */
+        return 0;
+    }
+    if (pa >= GICC_PHYS && pa < GICC_PHYS + 0x1000) {
+        uint64_t off = pa - GICC_PHYS;
+        *handled = 1;
+        if (off == 0x000) return g_cpu->gicc_ctlr;
+        if (off == 0x004) return g_cpu->gicc_pmr;
+        if (off == 0x00C) {                                                   /* IAR */
+            uint32_t ready = g_cpu->irq_pending & g_cpu->irq_enabled & ~g_cpu->irq_active;
+            for (int i = 0; i < 32; i++) {
+                if (ready & (1u << i)) {
+                    g_cpu->irq_pending &= ~(1u << i);
+                    g_cpu->irq_active |= (1u << i);
+                    return (uint64_t)i;
+                }
+            }
+            return 1023;                                                      /* spurious */
+        }
+        if (off == 0x010) return g_cpu->irq_active;
+        return 0;
+    }
     if (pa >= UART_PHYS && pa < UART_PHYS + UART_SPAN) {
         uint64_t off = pa - UART_PHYS;
         *handled = 1;
@@ -192,6 +428,12 @@ static uint64_t rreg(cpu_t *c, int n) { return n == 31 ? c->sp : c->x[n]; }
 static void wreg(cpu_t *c, int n, uint64_t v)
 {
     if (n == 31) c->sp = v; else c->x[n] = v;
+}
+
+static uint32_t bswap32(uint32_t v)
+{
+    return ((v & 0xff000000u) >> 24) | ((v & 0x00ff0000u) >> 8) |
+           ((v & 0x0000ff00u) << 8) | ((v & 0x000000ffu) << 24);
 }
 
 static uint64_t sx(uint64_t v, unsigned bits)
@@ -328,13 +570,15 @@ static int sysreg_read(cpu_t *c, uint32_t id, uint64_t *out)
     case 0xC000: *out = 0x410FD034ull; return 1;            /* MIDR_EL1：Cortex-A53 样式 */
     case 0xC005: *out = 0x80000000ull; return 1;            /* MPIDR_EL1 */
     case 0xC020: *out = 0x0000000000000011ull; return 1;    /* ID_AA64PFR0：EL0/EL1 AArch64 */
-    case 0xDE00: *out = 62500000ull; return 1;              /* CNTFRQ_EL0 = 62.5 MHz */
-    case 0xDE01: {                                          /* CNTPCT_EL0 */
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        *out = (uint64_t)ts.tv_sec * 62500000ull + (uint64_t)ts.tv_nsec * 625 / 10000;
+    case 0xDF11: *out = c->cntp_ctl; return 1;              /* CNTP_CTL_EL0 */
+    case 0xDF1A: *out = c->cntp_cval; return 1;             /* CNTP_CVAL_EL0 */
+    case 0xDF10: {                                           /* CNTP_TVAL_EL0 */
+        uint64_t now = now_cntp();
+        *out = c->cntp_cval > now ? c->cntp_cval - now : 0;
         return 1;
     }
+    case 0xDE00: *out = 62500000ull; return 1;              /* CNTFRQ_EL0 = 62.5 MHz */
+    case 0xDE01: *out = now_cntp(); return 1;               /* CNTPCT_EL0 */
     case 0xC210 + 1: *out = c->sp; return 1;                /* SP_EL1（编码占位，按实际改） */
     default: return 0;
     }
@@ -355,6 +599,9 @@ static int sysreg_write(cpu_t *c, uint32_t id, uint64_t v)
     case 0xC290: c->esr = v; return 1;
     case 0xC300: c->far = v; return 1;
     case 0xDA11: c->daif = (uint32_t)v; return 1;
+    case 0xDF11: c->cntp_ctl = v; return 1;
+    case 0xDF1A: c->cntp_cval = v; return 1;
+    case 0xDF10: c->cntp_cval = now_cntp() + v; return 1;    /* TVAL = 相对时间 */
     default: return 0;   /* 只读或未实现的写，静默忽略：内核写 PMCR 之类的很常见 */
     }
 }
@@ -365,6 +612,30 @@ static void trace(const cpu_t *c, uint32_t insn)
     fprintf(stderr, "pc=%08llx insn=%08x x0=%llx sp=%llx nzcv=%x\n",
             (unsigned long long)c->pc, insn, (unsigned long long)c->x[0],
             (unsigned long long)c->sp, c->nzcv);
+}
+
+/* 异常类别：0=同步 1=IRQ 2=FIQ 3=SError */
+#define EX_SYNC 0
+#define EX_IRQ  1
+
+/* 投递异常到 EL1；from_lower 表示从 EL0 陷入。 */
+static void take_exception(cpu_t *c, int from_lower, int kind,
+                           uint64_t elr, uint32_t esr, uint64_t far)
+{
+    uint64_t vec = c->vbar & ~0x7ffull;
+    uint64_t off = from_lower ? (0x400 + 0x80 * kind) : (0x200 + 0x80 * kind);
+    c->elr = elr;
+    c->spsr = ((uint64_t)c->nzcv << 28) | ((uint64_t)c->el << 2) |
+              (c->el == 0 ? 0x0 : 0x5);   /* EL0t 或 EL1h */
+    c->esr = esr;
+    c->far = far;
+    if (c->el == 0) {          /* 换栈：EL0 用 SP_EL0，陷入后切到 SP_EL1 */
+        c->sp_el0 = c->sp;
+        c->sp = c->sp_el1;
+    }
+    c->el = 1;
+    c->daif |= 0x3c0;          /* 进入 Handler 默认屏蔽 D/A/I/F */
+    c->pc = vec + off;
 }
 
 /* 执行一条指令；返回 -1 表示继续，>=0 表示客机退出码。 */
@@ -395,11 +666,42 @@ static int step(cpu_t *c)
     /* NOP / HINT */
     if (insn == 0xd503201f) { c->pc = next; return -1; }
 
-    /* SVC #0 */
+    /* MSR 立即数（SPSel / DAIFSet / DAIFClr） */
+    if ((insn & 0xfff8f01f) == 0xd500401f) {
+        uint32_t op1 = (insn >> 16) & 7, op2 = (insn >> 5) & 7, crm = (insn >> 8) & 0xf;
+        if (op1 == 0 && op2 == 5) {                       /* SPSel */
+            if (crm & 1) { if (c->el == 1) { c->sp_el0 = c->sp; c->sp = c->sp_el1; } }
+            else         { if (c->el == 1) { c->sp_el1 = c->sp; c->sp = c->sp_el0; } }
+        } else if (op1 == 3 && op2 == 6) {                /* DAIFSet */
+            c->daif |= crm << 6;
+        } else if (op1 == 3 && op2 == 7) {                /* DAIFClr */
+            c->daif &= ~(crm << 6);
+        }
+        c->pc = next;
+        return -1;
+    }
+
+    /* SVC：EL0 且已装向量表时走真异常，保证用户态/内核态语义正确 */
     if ((insn & 0xffe0001f) == 0xd4000001) {
+        if (c->el == 0 && c->vbar) {
+            take_exception(c, 1, EX_SYNC, next, 0x56000000u | (insn & 0xffff), 0);
+            return -1;
+        }
         int rc = do_svc(c);
         if (rc >= 0) return rc;
         c->pc = next;
+        return -1;
+    }
+
+    /* ERET */
+    if (insn == 0xd69f03e0) {
+        uint32_t target = (uint32_t)(c->spsr & 0xf);
+        uint64_t newpc = c->elr;
+        c->nzcv = (uint32_t)((c->spsr >> 28) & 0xf);
+        c->daif = (uint32_t)((c->spsr >> 6) & 0xf) << 6;
+        c->el = (target >> 2) & 3;
+        if (c->el == 0) { c->sp_el1 = c->sp; c->sp = c->sp_el0; }
+        c->pc = newpc;
         return -1;
     }
 
@@ -526,20 +828,144 @@ static int step(cpu_t *c)
         return -1;
     }
 
-    /* CSEL / CSINC 家族里只做 CSEL */
-    if ((insn & 0x1fe00c00) == 0x1a800000) {
+    /* UBFM / SBFM / BFM：编译器生成 lsl/lsr/asr/ubfx/sbfx/bfi 全靠它 */
+    if ((insn & 0x1f800000) == 0x13000000) {
+        uint32_t opc = (insn >> 29) & 3;   /* 0=SBFM 1=BFM 2=UBFM */
+        uint32_t immr = (insn >> 16) & 0x3f, imms = (insn >> 10) & 0x3f;
+        unsigned bits = is64 ? 64 : 32;
+        uint64_t src = is64 ? c->x[rn] : (uint32_t)c->x[rn];
+        uint64_t mask = is64 ? ~0ull : 0xffffffffull;
+        uint64_t r;
+        int width = (int)(imms - immr) + 1;
+        if (!is64) {
+            immr &= 31; imms &= 31;
+            width = (int)(imms - immr) + 1;
+        }
+        if (imms < immr) width += (int)bits;
+        if (opc == 2) {                    /* UBFM */
+            uint64_t field = (src >> immr) | (immr ? (src << (bits - immr)) : 0);
+            r = width >= (int)bits ? field : (field & ((1ull << width) - 1));
+        } else if (opc == 0) {             /* SBFM */
+            uint64_t field = (src >> immr) | (immr ? (src << (bits - immr)) : 0);
+            if (width < (int)bits) field &= ((1ull << width) - 1);
+            r = sx(field, (unsigned)width);
+        } else {                            /* BFM：保留下面的位，插入上面的位 */
+            uint64_t field = (src >> immr) | (immr ? (src << (bits - immr)) : 0);
+            if (width < (int)bits) field &= ((1ull << width) - 1);
+            uint64_t keep = ~(((width >= (int)bits) ? mask : ((1ull << width) - 1)) << (bits - width));
+            r = (c->x[rd] & keep & mask) | (field << (bits - width));
+        }
+        c->x[rd] = r & mask;
+        c->pc = next;
+        return -1;
+    }
+
+    /* MADD / MSUB */
+    if ((insn & 0x1f000000) == 0x1b000000) {
+        uint32_t ra = (insn >> 10) & 31;
+        uint64_t a = is64 ? c->x[rn] : (uint32_t)c->x[rn];
+        uint64_t b = is64 ? c->x[rm] : (uint32_t)c->x[rm];
+        uint64_t add = is64 ? c->x[ra] : (uint32_t)c->x[ra];
+        uint64_t r = (insn >> 15) & 1 ? add - a * b : add + a * b;
+        c->x[rd] = is64 ? r : (uint32_t)r;
+        c->pc = next;
+        return -1;
+    }
+
+    /* UMULH / SMULH（只有 64 位形式） */
+    if ((insn & 0xffe0fc00) == 0x9bc00000) {
+        __int128 p = (__int128)c->x[rn] * (__int128)c->x[rm];
+        c->x[rd] = (uint64_t)(p >> 64);
+        c->pc = next;
+        return -1;
+    }
+    if ((insn & 0xffe0fc00) == 0x9b400000) {
+        __int128 p = (__int128)(int64_t)c->x[rn] * (__int128)(int64_t)c->x[rm];
+        c->x[rd] = (uint64_t)(p >> 64);
+        c->pc = next;
+        return -1;
+    }
+
+    /* UDIV / SDIV */
+    if ((insn & 0xffe0fc00) == 0x1ac00800 || (insn & 0xffe0fc00) == 0x9ac00800) {
+        uint64_t a = is64 ? c->x[rn] : (uint32_t)c->x[rn];
+        uint64_t b = is64 ? c->x[rm] : (uint32_t)c->x[rm];
+        uint64_t r = b == 0 ? 0 : (is64 ? a / b : (uint32_t)a / (uint32_t)b);
+        c->x[rd] = is64 ? r : (uint32_t)r;
+        c->pc = next;
+        return -1;
+    }
+    if ((insn & 0xffe0fc00) == 0x1ac00c00 || (insn & 0xffe0fc00) == 0x9ac00c00) {
+        int64_t a = is64 ? (int64_t)c->x[rn] : (int32_t)(uint32_t)c->x[rn];
+        int64_t b = is64 ? (int64_t)c->x[rm] : (int32_t)(uint32_t)c->x[rm];
+        uint64_t r;
+        if (b == 0) r = 0;
+        else if (b == -1) r = (uint64_t)(-a);
+        else r = is64 ? (uint64_t)(a / b) : (uint32_t)((int32_t)a / (int32_t)b);
+        c->x[rd] = is64 ? r : (uint32_t)r;
+        c->pc = next;
+        return -1;
+    }
+
+    /* CSEL / CSINC / CSINV / CSNEG */
+    if ((insn & 0x1fe00800) == 0x1a800000) {
         uint32_t cond = (insn >> 12) & 0xf;
-        uint64_t v = cond_ok(cond, c->nzcv) ? c->x[rn] : c->x[rm];
+        uint32_t op = (insn >> 10) & 3;    /* 0=CSEL 1=CSINC 2=CSINV 3=CSNEG */
+        uint64_t alt = c->x[rm];
+        if (op == 1) alt += 1;
+        else if (op == 2) alt = ~alt;
+        else if (op == 3) alt = (uint64_t)(-(int64_t)alt);
+        uint64_t v = cond_ok(cond, c->nzcv) ? c->x[rn] : alt;
         c->x[rd] = is64 ? v : (uint32_t)v;
         c->pc = next;
         return -1;
     }
 
+    /* REV / REV16 / REV32 / CLZ / RBIT */
+    if ((insn & 0x7ffff000) == 0x5ac00000) {
+        uint32_t opc = (insn >> 10) & 0x1f;
+        uint64_t v = is64 ? c->x[rn] : (uint32_t)c->x[rn];
+        uint64_t r = 0;
+        if (opc == 0) {                    /* RBIT */
+            for (int i = 0; i < (is64 ? 64 : 32); i++) r |= ((v >> i) & 1) << ((is64 ? 63 : 31) - i);
+        } else if (opc == 1) {              /* REV16 */
+            for (int i = 0; i < (is64 ? 4 : 2); i++) {
+                uint16_t h = (uint16_t)(v >> (16 * i));
+                r |= (uint64_t)((h >> 8) | (h << 8)) << (16 * i);
+            }
+        } else if (opc == 2) {              /* REV32 (64 位时按 32 位块反转) */
+            if (is64) {
+                // REV32 在 64 位下按两个 32 位字各自反转：高字来自原低字。
+                r = ((uint64_t)bswap32((uint32_t)v) << 32) | bswap32((uint32_t)(v >> 32));
+            } else {
+                r = bswap32((uint32_t)v);
+            }
+        } else if (opc == 4) {              /* CLZ */
+            int n = is64 ? 64 : 32;
+            r = (uint64_t)n;
+            for (int i = n - 1; i >= 0; i--) {
+                if ((v >> i) & 1) { r = (uint64_t)(n - 1 - i); break; }
+            }
+        } else if (opc == 5) {              /* CLS */
+            int n = is64 ? 64 : 32;
+            int sign = (int)((v >> (n - 1)) & 1);
+            r = (uint64_t)n;
+            for (int i = n - 1; i >= 0; i--) {
+                if ((int)((v >> i) & 1) != sign) { r = (uint64_t)(n - 1 - i); break; }
+            }
+        } else if (opc == 3) {              /* REV：字节序反转 */
+            for (int i = 0; i < (is64 ? 8 : 4); i++) r |= ((v >> (8 * i)) & 0xff) << (8 * ((is64 ? 7 : 3) - i));
+        }
+        c->x[rd] = is64 ? r : (uint32_t)r;
+        c->pc = next;
+        return -1;
+    }
+
     /* LDR / STR 单寄存器的 pre/post-index（imm9） */
-    if ((insn & 0x3b200000) == 0x38000000 && ((insn >> 10) & 3) != 0) {
+    if ((insn & 0x3b200000) == 0x38000000) {
         unsigned size = 1u << ((insn >> 30) & 3);
         int load = (insn >> 22) & 1;
-        uint32_t mode9 = (insn >> 10) & 3;      /* 1=post, 3=pre, 2=unprivileged(按offset处理) */
+        uint32_t mode9 = (insn >> 10) & 3;      /* 0=unscaled 1=post 2=unprivileged 3=pre */
         int64_t off = sx((insn >> 12) & 0x1ff, 9);
         uint64_t base = rreg(c, (int)rn);
         uint64_t addr = (mode9 == 1) ? base : base + (uint64_t)off;
@@ -549,8 +975,7 @@ static int step(cpu_t *c)
         } else {
             st(addr, c->x[rd], size);
         }
-        if (mode9 == 1) wreg(c, (int)rn, base + (uint64_t)off);
-        else if (mode9 == 3) wreg(c, (int)rn, base + (uint64_t)off);
+        if (mode9 == 1 || mode9 == 3) wreg(c, (int)rn, base + (uint64_t)off);
         c->pc = next;
         return -1;
     }
@@ -608,7 +1033,185 @@ static int step(cpu_t *c)
     return 126;
 }
 
-/* ---- ELF64 装载 ---- */
+/* ---- 设备树（FDT）生成：给 Linux / Android 内核的最小可用描述 ---- */
+static uint8_t *fdt_p;      /* 结构块游标 */
+static uint8_t *fdt_str;    /* 字符串块游标 */
+static uint8_t *fdt_str_base;
+
+static void fdt_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);  p[3] = (uint8_t)v;
+}
+static void fdt_be64(uint8_t *p, uint64_t v)
+{
+    fdt_be32(p, (uint32_t)(v >> 32));
+    fdt_be32(p + 4, (uint32_t)v);
+}
+static void fdt_tok(uint32_t t)
+{
+    fdt_be32(fdt_p, t);
+    fdt_p += 4;
+}
+static void fdt_align(void)
+{
+    while (((uintptr_t)fdt_p) & 3) *fdt_p++ = 0;
+}
+static void fdt_str_add(const char *n)
+{
+    memcpy(fdt_str, n, strlen(n) + 1);
+    fdt_str += strlen(n) + 1;
+}
+static uint32_t fdt_str_off(const char *n)
+{
+    /* 简单线性查找；树很小，够用 */
+    for (uint8_t *q = fdt_str_base; q < fdt_str; q += strlen((char *)q) + 1)
+        if (!strcmp((char *)q, n)) return (uint32_t)(q - fdt_str_base);
+    fdt_str_add(n);
+    return (uint32_t)(fdt_str - strlen(n) - 1 - fdt_str_base);
+}
+static void fdt_begin(const char *name)
+{
+    fdt_tok(1);
+    size_t n = strlen(name) + 1;
+    memcpy(fdt_p, name, n);
+    fdt_p += n;
+    fdt_align();
+}
+static void fdt_end(void) { fdt_tok(2); }
+static void fdt_prop_raw(const char *name, const void *v, uint32_t len)
+{
+    fdt_tok(3);
+    fdt_be32(fdt_p, len); fdt_p += 4;
+    fdt_be32(fdt_p, fdt_str_off(name)); fdt_p += 4;
+    if (len) memcpy(fdt_p, v, len);
+    fdt_p += len;
+    fdt_align();
+}
+static void fdt_prop_u32(const char *name, uint32_t v)
+{
+    uint8_t b[4];
+    fdt_be32(b, v);
+    fdt_prop_raw(name, b, 4);
+}
+static void fdt_prop_str(const char *name, const char *v)
+{
+    fdt_prop_raw(name, v, (uint32_t)strlen(v) + 1);
+}
+static void fdt_prop_cells(const char *name, const uint32_t *v, uint32_t n)
+{
+    uint8_t b[64];
+    for (uint32_t i = 0; i < n; i++) fdt_be32(b + i * 4, v[i]);
+    fdt_prop_raw(name, b, n * 4);
+}
+
+/* 在 g_ram 尾部生成 DTB，返回它的客机物理地址；失败返回 0。 */
+static uint64_t build_fdt(uint64_t ramsize)
+{
+    uint64_t addr = (GUEST_BASE + ramsize - 0x20000) & ~0xfffull;
+    uint8_t *buf = g2h(addr, 0x10000);
+    if (!buf) return 0;
+    memset(buf, 0, 0x10000);
+
+    uint8_t *p = buf + 0x28;                 /* 头部 40 字节 + 保留区 16 字节 */
+    /* mem reserve map：两项 8 字节全零 */
+    fdt_be64(p, 0); fdt_be64(p + 8, 0);
+    p += 16;
+
+    uint8_t *struct_start = p;
+    fdt_p = p;
+    uint8_t *str_start = buf + 0x8000;
+    fdt_str_base = fdt_str = str_start;
+
+    fdt_begin("");
+    fdt_prop_u32("#address-cells", 2);
+    fdt_prop_u32("#size-cells", 2);
+    fdt_prop_str("compatible", "venus,vm");
+    fdt_prop_str("model", "Venus Virtual Machine");
+
+    fdt_begin("chosen");
+    fdt_prop_str("bootargs", "console=ttyAMA0 earlycon=pl011,0x09000000 root=/dev/ram0 rw");
+    fdt_end();
+
+    fdt_begin("memory@0");
+    fdt_prop_str("device_type", "memory");
+    {
+        uint8_t reg[32];
+        fdt_be64(reg, 0);
+        fdt_be64(reg + 8, ramsize);
+        fdt_prop_raw("reg", reg, 16);
+    }
+    fdt_end();
+
+    fdt_begin("cpus");
+    fdt_prop_u32("#address-cells", 1);
+    fdt_prop_u32("#size-cells", 0);
+    fdt_begin("cpu@0");
+    fdt_prop_str("device_type", "cpu");
+    fdt_prop_str("compatible", "arm,cortex-a53");
+    fdt_prop_u32("reg", 0);
+    fdt_end();
+    fdt_end();
+
+    fdt_begin("timer");
+    fdt_prop_str("compatible", "arm,armv8-timer");
+    {
+        uint32_t irq[12] = { 1, 13, 4, 1, 14, 4, 1, 11, 4, 1, 10, 4 };
+        fdt_prop_cells("interrupts", irq, 12);
+    }
+    fdt_end();
+
+    fdt_begin("intc@8000000");
+    fdt_prop_str("compatible", "arm,cortex-a15-gic");
+    {
+        uint32_t reg[16] = { 0, 0x08000000, 0, 0x1000,
+                             0, 0x08010000, 0, 0x1000,
+                             0, 0x08020000, 0, 0x2000,
+                             0, 0x08040000, 0, 0x2000 };
+        fdt_prop_cells("reg", reg, 16);
+    }
+    fdt_prop_raw("interrupt-controller", NULL, 0);
+    fdt_prop_u32("#interrupt-cells", 3);
+    fdt_end();
+
+    fdt_begin("uart@9000000");
+    fdt_prop_str("compatible", "arm,pl011");
+    {
+        uint32_t reg[4] = { 0, 0x09000000, 0, 0x1000 };
+        fdt_prop_cells("reg", reg, 4);
+    }
+    fdt_prop_cells("interrupts", (uint32_t[]){ 0, 1, 4 }, 3);
+    fdt_end();
+
+    fdt_begin("virtio_mmio@a000000");
+    fdt_prop_str("compatible", "virtio,mmio");
+    {
+        uint32_t reg[4] = { 0, 0x0A000000, 0, 0x800 };
+        fdt_prop_cells("reg", reg, 4);
+    }
+    fdt_end();
+
+    fdt_end();                                /* 根节点结束 */
+    fdt_tok(9);                               /* FDT_END */
+
+    uint32_t struct_size = (uint32_t)(fdt_p - struct_start);
+    uint32_t str_size = (uint32_t)(fdt_str - str_start);
+    uint32_t total = 0x8000 + str_size;
+
+    fdt_be32(buf + 0x00, 0xd00dfeed);
+    fdt_be32(buf + 0x04, total);
+    fdt_be32(buf + 0x08, (uint32_t)(struct_start - buf));
+    fdt_be32(buf + 0x0c, (uint32_t)(str_start - buf));
+    fdt_be32(buf + 0x10, 0x28);
+    fdt_be32(buf + 0x14, 17);
+    fdt_be32(buf + 0x18, 16);
+    fdt_be32(buf + 0x1c, 0);
+    fdt_be32(buf + 0x20, str_size);
+    fdt_be32(buf + 0x24, struct_size);
+    return addr;
+}
+
+/* ---- Linux arm64 Image 装载 ---- */
 
 static uint64_t load_elf(const uint8_t *buf, size_t len)
 {
@@ -647,46 +1250,139 @@ static uint64_t load_elf(const uint8_t *buf, size_t len)
     return entry;
 }
 
+/* 解析 arm64 Image 头（magic "ARM\x64" @0x38），按 text_offset 装载。 */
+static uint64_t load_image(const uint8_t *buf, size_t len)
+{
+    if (len < 0x40) die("Image 太小");
+    uint32_t magic;
+    memcpy(&magic, buf + 0x38, 4);
+    if (magic != 0x644d5241) die("不是 arm64 Image（缺少 ARM\x64 魔数）");
+    uint64_t text_offset, image_size;
+    memcpy(&text_offset, buf + 0x08, 8);
+    memcpy(&image_size, buf + 0x10, 8);
+    if (text_offset == 0) text_offset = 0x80000;
+    uint64_t load = GUEST_BASE + text_offset;
+    if (load + len > GUEST_BASE + g_size) die("Image 超出客机内存");
+    uint8_t *dst = g2h(load, len);
+    if (!dst) die("Image 装载失败");
+    memcpy(dst, buf, len);
+    if (image_size && image_size > len)
+        memset(dst + len, 0, (size_t)(image_size - len < g_size ? image_size - len : 0));
+    return load;
+}
+
 /* ---- 入口 ---- */
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) {
-        fprintf(stderr, "用法: venus <guest.elf> [--trace]\n");
+    const char *kernel = NULL, *elf = NULL, *dtb_path = NULL, *disk = NULL;
+    uint64_t mem_mb = 64;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--kernel") && i + 1 < argc) kernel = argv[++i];
+        else if (!strcmp(argv[i], "--dtb") && i + 1 < argc) dtb_path = argv[++i];
+        else if (!strcmp(argv[i], "--disk") && i + 1 < argc) disk = argv[++i];
+        else if (!strcmp(argv[i], "--mem") && i + 1 < argc) mem_mb = strtoull(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--trace")) g_trace = 1;
+        else elf = argv[i];
+    }
+    if (!kernel && !elf) {
+        fprintf(stderr, "用法: venus <guest.elf> [--trace]\n"
+                        "      venus --kernel Image [--dtb file.dtb] [--disk raw.img] [--mem 512]\n");
         return 2;
     }
-    g_trace = getenv("VENUS_TRACE") != NULL;
 
-    FILE *f = fopen(argv[1], "rb");
-    if (!f) { perror("open"); return 2; }
-    fseek(f, 0, SEEK_END);
-    long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (n <= 0) { fprintf(stderr, "venus: 空文件（可能只下载了一半）\n"); return 2; }
-    uint8_t *buf = malloc((size_t)n);
-    if (fread(buf, 1, (size_t)n, f) != (size_t)n) { fprintf(stderr, "venus: 读文件不完整\n"); return 2; }
-    fclose(f);
-
-    g_size = GUEST_RAM;
+    g_size = (size_t)(mem_mb << 20);
+    if (g_size < (8u << 20)) g_size = 8u << 20;
     g_ram = calloc(1, g_size);
     if (!g_ram) die("分配客机内存失败");
     g_base = GUEST_BASE;
 
     cpu_t cpu;
     memset(&cpu, 0, sizeof(cpu));
-    cpu.pc = load_elf(buf, (size_t)n);
-    cpu.sp = GUEST_BASE + g_size - 0x1000;
-    cpu.x[28] = 0;  /* 客机不依赖 TLS 时的占位 */
-    free(buf);
-
     g_cpu = &cpu;
+
+    g_vdev[0].dev_id = VIRTIO_ID_CONSOLE;
+    g_vdev[1].dev_id = VIRTIO_ID_BLK;
+    g_vdev[2].dev_id = VIRTIO_ID_NET;
+    g_vdev[3].dev_id = VIRTIO_ID_CONSOLE;
+    g_disk_fd = -1;
+    if (disk) {
+        g_disk_fd = open(disk, O_RDWR);
+        if (g_disk_fd < 0) g_disk_fd = open(disk, O_RDONLY);
+        if (g_disk_fd < 0) fprintf(stderr, "venus: 打不开磁盘镜像 %s\n", disk);
+    }
+
+    if (kernel) {
+        /* 整机路径：Image + DTB，MMU 关、EL1、DAIF 全屏蔽 */
+        FILE *f = fopen(kernel, "rb");
+        if (!f) { perror("open kernel"); return 2; }
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (n <= 0) { fprintf(stderr, "venus: 内核为空\n"); return 2; }
+        uint8_t *buf = malloc((size_t)n);
+        if (fread(buf, 1, (size_t)n, f) != (size_t)n) { fprintf(stderr, "venus: 内核读取不完整\n"); return 2; }
+        fclose(f);
+        uint64_t entry = load_image(buf, (size_t)n);
+        free(buf);
+
+        uint64_t dtb = 0;
+        if (dtb_path) {
+            FILE *d = fopen(dtb_path, "rb");
+            if (d) {
+                fseek(d, 0, SEEK_END);
+                long dn = ftell(d);
+                fseek(d, 0, SEEK_SET);
+                dtb = (GUEST_BASE + g_size - 0x40000) & ~0xfffull;
+                uint8_t *dp = g2h(dtb, (uint64_t)dn);
+                if (dp && fread(dp, 1, (size_t)dn, d) == (size_t)dn) {
+                    /* 用自带 dtb */
+                } else {
+                    dtb = 0;
+                }
+                fclose(d);
+            }
+        }
+        if (!dtb) dtb = build_fdt(g_size);
+        if (getenv("VENUS_DEBUG") && dtb) {
+            uint8_t *d = g2h(dtb, 8);
+            fprintf(stderr, "venus: fdt head %02x %02x %02x %02x\n", d[0], d[1], d[2], d[3]);
+        }
+        if (!dtb) die("DTB 生成失败");
+
+        cpu.pc = entry;
+        cpu.x[0] = dtb;                 /* arm64 引导协议：x0 = DTB 物理地址 */
+        cpu.el = 1;
+        cpu.daif = 0x3c0;
+        cpu.sp = GUEST_BASE + g_size - 0x1000;
+        cpu.sp_el1 = cpu.sp;
+        cpu.sp_el0 = cpu.sp;
+        fprintf(stderr, "venus: Image 装载于 0x%llx，DTB @0x%llx，内存 %llu MB\n",
+                (unsigned long long)entry, (unsigned long long)dtb,
+                (unsigned long long)(g_size >> 20));
+    } else {
+        FILE *f = fopen(elf, "rb");
+        if (!f) { perror("open"); return 2; }
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (n <= 0) { fprintf(stderr, "venus: 空文件（可能只下载了一半）\n"); return 2; }
+        uint8_t *buf = malloc((size_t)n);
+        if (fread(buf, 1, (size_t)n, f) != (size_t)n) { fprintf(stderr, "venus: 读文件不完整\n"); return 2; }
+        fclose(f);
+        cpu.pc = load_elf(buf, (size_t)n);
+        free(buf);
+        cpu.el = 1;
+        cpu.sp = GUEST_BASE + g_size - 0x1000;
+        cpu.sp_el1 = cpu.sp;
+        cpu.sp_el0 = cpu.sp;
+    }
+
     for (;;) {
-        // _start 直接 return 时 x30=0，跳到 0 视为"客机主函数返回"，用 x0 当退出码。
         if (cpu.pc == 0) return (int)cpu.x[0];
         if (setjmp(g_fault)) {
-            // 翻译/访存失败：按 AArch64 语义投递 synchronous exception 到 EL1。
             uint64_t vec = cpu.vbar & ~0x7ffull;
-            uint64_t spsr = ((uint64_t)cpu.nzcv << 28) | 0x5;   /* EL1h */
+            uint64_t spsr = ((uint64_t)cpu.nzcv << 28) | 0x5;
             cpu.elr = cpu.pc;
             cpu.spsr = spsr;
             cpu.el = 1;
@@ -695,10 +1391,17 @@ int main(int argc, char **argv)
                         (unsigned long long)cpu.far, (unsigned long long)cpu.esr);
                 return 128;
             }
-            cpu.pc = vec + 0x200;   /* 同 EL、同步 */
+            cpu.pc = vec + 0x200;
             continue;
         }
-        cpu.x[31] = 0;   // xzr 恒零，防止误写留下脏值
+        if ((cpu.cntp_ctl & 1) && now_cntp() >= cpu.cntp_cval) {
+            cpu.cntp_ctl = (cpu.cntp_ctl & ~1u) | 4u;
+            if (cpu.irq_enabled & (1u << TIMER_IRQ)) cpu.irq_pending |= 1u << TIMER_IRQ;
+        }
+        if (cpu.vbar && (cpu.irq_pending & cpu.irq_enabled) && !(cpu.daif & 0x80)) {
+            take_exception(&cpu, cpu.el == 0, EX_IRQ, cpu.pc, 0, 0);
+        }
+        cpu.x[31] = 0;
         int rc = step(&cpu);
         if (rc >= 0) return rc;
     }

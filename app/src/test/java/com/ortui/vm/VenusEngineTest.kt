@@ -48,6 +48,43 @@ class VenusEngineTest {
         assertEquals("文件不存在", VenusEngine.elfProblem(File(tmp.root, "nope.elf")))
     }
 
+    private fun kernelFile(withMagic: Boolean = true, size: Int = 0x200): File {
+        val f = File(tmp.root, "Image-$withMagic-$size")
+        val b = ByteArray(size)
+        if (withMagic) {
+            b[0x38] = 'A'.code.toByte(); b[0x39] = 'R'.code.toByte()
+            b[0x3a] = 'M'.code.toByte(); b[0x3b] = 0x64
+        }
+        f.writeBytes(b)
+        return f
+    }
+
+    @Test
+    fun `arm64 kernel image is recognised`() {
+        assertNull(VenusEngine.imageProblem(kernelFile()))
+        assertTrue(VenusEngine.isKernelImage(kernelFile()))
+    }
+
+    @Test
+    fun `boot img without ARM magic is rejected`() {
+        val p = VenusEngine.imageProblem(kernelFile(withMagic = false))
+        assertTrue(p!!.contains("boot.img"))
+    }
+
+    @Test
+    fun `kernel command carries mem dtb disk`() {
+        val bin = File(tmp.root, "libvenus.so")
+        val img = kernelFile()
+        val dtb = File(tmp.root, "vm.dtb").apply { writeBytes(ByteArray(8)) }
+        val disk = File(tmp.root, "data.img").apply { writeBytes(ByteArray(8)) }
+        val cmd = VenusEngine.kernelCommand(bin, img, dtb, disk, memMb = 2048)
+        assertEquals("--kernel", cmd[1])
+        assertEquals(img.absolutePath, cmd[2])
+        assertTrue(cmd.contains("--dtb"))
+        assertTrue(cmd.contains("--disk"))
+        assertEquals("2048", cmd[cmd.indexOf("--mem") + 1])
+    }
+
     @Test
     fun `command puts guest after binary`() {
         val bin = File(tmp.root, "libvenus.so")

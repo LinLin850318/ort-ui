@@ -41,6 +41,41 @@ object VenusEngine {
             if (trace) add("--trace")
         }
 
+    /** 整机模式：直接引导 arm64 Linux/Android 内核 Image，DTB 由引擎自建（也可自带）。 */
+    fun kernelCommand(
+        binary: File,
+        image: File,
+        dtb: File? = null,
+        disk: File? = null,
+        memMb: Int = 512,
+        trace: Boolean = false
+    ): List<String> = buildList {
+        add(binary.absolutePath)
+        add("--kernel")
+        add(image.absolutePath)
+        if (dtb != null) { add("--dtb"); add(dtb.absolutePath) }
+        if (disk != null) { add("--disk"); add(disk.absolutePath) }
+        add("--mem"); add(memMb.coerceIn(64, 4096).toString())
+        if (trace) add("--trace")
+    }
+
+    /**
+     * 内核镜像校验：arm64 Image 头 64 字节，偏移 0x38 是 "ARM\x64" 魔数。
+     * Android 的 boot.img 不是这种裸 Image，需要先解出 kernel。
+     */
+    fun imageProblem(image: File): String? {
+        if (!image.isFile) return "文件不存在"
+        if (image.length() < 0x40) return "文件小于 64 字节，可能只下载了一半"
+        val head = ByteArray(0x40)
+        image.inputStream().use { if (it.read(head) < 0x40) return "读不到 Image 头" }
+        val ok = head[0x38] == 'A'.code.toByte() && head[0x39] == 'R'.code.toByte() &&
+                head[0x3a] == 'M'.code.toByte() && head[0x3b] == 0x64.toByte()
+        if (!ok) return "不是 arm64 裸内核 Image（缺 ARM 魔数，boot.img 请先解包）"
+        return null
+    }
+
+    fun isKernelImage(file: File): Boolean = imageProblem(file) == null
+
     /** 客机镜像的最低校验：ELF64、小端、aarch64。下载不完整会在这里被挡下。 */
     fun isRunnableGuest(guest: File): Boolean = elfProblem(guest) == null
 

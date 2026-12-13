@@ -7,6 +7,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.util.Locale
 
 /**
  * 解析 A/B OTA 的 payload.bin（update_engine 格式），把 system/vendor/boot 等分区流式解出。
@@ -29,7 +30,28 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
     private data class Extent(val startBlock: Long, val numBlocks: Long)
     companion object {
         /** 超过这么久没有新字节就当卡死，而不是慢；测试里可以调小。 */
-        @Volatile internal var STALL_MS: Long = 120_000
+        @Volatile internal var STALL_MS: Long = 30_000
+
+        /**
+         * 虚拟机不接基带/不看 dtbo 之外的私有固件：这些分区对启动没有任何作用，
+         * 但在厂商 payload 里常常是「XZ 流与声明长度不符」的常客，卡在 2–10 MB 一动不动。
+         * 默认直接跳过，用户确实想要时传 includeOptional = true。
+         */
+        internal val OPTIONAL: Set<String> = setOf(
+            "modem", "modem_ab", "modem_firmware", "modem_firmware_ab",
+            "mdtp", "mdtp_ab", "mdtpsec", "mdtpsec_ab",
+            "bluetooth", "bluetooth_ab", "dsp", "dsp_ab",
+            "aop", "aop_ab", "tz", "tz_ab", "hyp", "hyp_ab",
+            "xbl", "xbl_ab", "xbl_config", "xbl_config_ab",
+            "abl", "abl_ab", "devcfg", "devcfg_ab", "keymaster", "keymaster_ab"
+        )
+
+        internal fun isOptional(name: String): Boolean {
+            val n = name.lowercase(Locale.US)
+            if (n in OPTIONAL) return true
+            if (n.endsWith("_a") || n.endsWith("_b")) return n.dropLast(2) in OPTIONAL
+            return false
+        }
     }
 
     /** 解包停滞时用来打断当前分区：置位后写入循环在下一个缓冲就退出。 */
@@ -57,13 +79,24 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
 
     fun extract(
         only: Set<String>? = null,
+        includeOptional: Boolean = false,
         onProgress: (String, Int) -> Unit = { _, _ -> },
         isActive: () -> Boolean = { true }
     ): List<Extracted> {
         val manifest = parse()
         outDir.mkdirs()
-        val targets = manifest.partitions.filter { only == null || it.name in only }
         val results = mutableListOf<Extracted>()
+        val selected = manifest.partitions.filter { only == null || it.name in only }
+        // 先把对启动无用的私有固件摘出去：modem 卡住不会再把整个导入拖死。
+        val targets = if (includeOptional) selected else selected.filterNot { isOptional(it.name) }
+        if (!includeOptional) {
+            selected.filter { isOptional(it.name) }.forEach {
+                results += Extracted(
+                    it.name, null, it.size, true,
+                    "已跳过（虚拟机不接基带/私有固件，不影响启动）"
+                )
+            }
+        }
         val totalBytes = targets.sumOf { it.size.coerceAtLeast(0) }.coerceAtLeast(1)
         // A partition whose metadata is broken must not take the other nine with it.
         manifest.damaged.forEach { (where, why) ->
