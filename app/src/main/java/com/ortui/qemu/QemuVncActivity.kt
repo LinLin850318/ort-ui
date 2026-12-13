@@ -75,6 +75,7 @@ class QemuVncActivity : ComponentActivity() {
     private var fullscreen = false
     private var nativeFrameSeen = false
     private var qmp: QmpClient? = null
+    private var halBridge: com.ortui.hal.HalBridge? = null
     private var qmpPath: String? = null
     private val paused = mutableStateOf(false)
     private val qmpReady = mutableStateOf(false)
@@ -244,6 +245,14 @@ class QemuVncActivity : ComponentActivity() {
                         adbPort = ADB_HOST_PORT,
                         qmpSocket = socket
                     )
+                // 客机 HAL 桥先起：QEMU 的 chardev 是客户端，socket 不在会直接判失败。
+                val halDir = java.io.File(filesDir, "hal/${image.id}")
+                val hal = com.ortui.hal.HalBridge(this@QemuVncActivity, halDir) { line ->
+                    Log.i(TAG, "hal: $line")
+                }
+                halBridge = hal
+                hal.start()
+                config = config.copy(halPorts = com.ortui.qemu.HalPort.standard(halDir))
                 // raw 盘加一层 qcow2 覆盖层：原镜像不动，同时让 savevm 有地方落。
                 val baseDisk = config.disk
                 if (baseDisk != null && config.diskFormat == "raw") {
@@ -454,6 +463,8 @@ class QemuVncActivity : ComponentActivity() {
     private fun switchWeb(next: VncDisplayFallback.Path) {
         val port = qemu?.port ?: return
         handler.removeCallbacksAndMessages(null)
+        halBridge?.stop()
+        halBridge = null
         bridge?.stop()
         val newBridge = VncWebSocketBridge("127.0.0.1", port)
         val bridgePort = newBridge.start()
@@ -498,6 +509,8 @@ class QemuVncActivity : ComponentActivity() {
         qmpReady.value = false
         qmpPath?.let { runCatching { java.io.File(it).delete() } }
         handler.removeCallbacksAndMessages(null)
+        halBridge?.stop()
+        halBridge = null
         bridge?.stop()
         client?.stop()
         qemu?.stop()

@@ -281,3 +281,11 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 - 市场开发者录入（长按「ROM 市场」标题 + 密码 `Snowy`）：名称 / 厂商 / 版本 / 大小 / Android / 标签 / 直链 / 介绍 + 最多 6 张截图，写入 Gitee `Xie-2010/ort-ui-config` 的 `roms.json`，图片存 `roms/` 目录。
 - 主色改为浅蓝（dark accent `#7DD3FC`、light accent `#2AA7DB`），市场页在密码弹层与录入面板打开时对页面做 18dp 动态模糊。
 
+## vc28（0.0.1）
+
+- 客机 HAL 走 **virtio-serial 等价重写**，不新增 QEMU 设备模型：`-device virtio-serial-pci` + 每条通道一个 `virtserialport`（`ortui-hal-control / audio-out / audio-in / camera / sensors`），QEMU 以客户端身份连应用开的 unix socket。
+- 新增 `com.ortui.hal.HalProtocol`（帧头 16 字节、大端、payload ≤ 4 MiB、增量解码器、传感器样本编码）与 `HalBridge`：audio-out 用 AudioTrack 48k/2ch/16bit 流式播放，audio-in 用 AudioRecord 20 ms 一帧回送，传感器 50 Hz 推送，相机按 `CAMERA_REQUEST` 用 Camera2 拍 1280×720 JPEG。
+- `QemuConfig.halPorts` 生成 chardev/virtserialport 参数；`QemuVncActivity` 在启动 QEMU 前先起桥，退出时停止；新增 `RECORD_AUDIO` 权限。
+- 协议与接线写进 `docs/hal-bridge.md`；新增 `HalProtocolTest` 7 条、`QemuHalArgsTest` 3 条，总计 222 条用例通过。
+- 明确边界：客机侧仍需要 `audio.primary.ortui.so`、camera provider、sensor HAL 三个 AOSP 模块按该协议实现（要对着客机 AOSP 源码树编），宿主端与协议已经固定，后续不用再改 QEMU。
+

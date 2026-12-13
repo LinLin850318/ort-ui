@@ -51,7 +51,9 @@ data class QemuConfig(
     /** 非空时开一条 QMP 控制通道，暂停 / 继续 / 快照都走它。 */
     val qmpSocket: File? = null,
     /** 图形设备路线；AUTO 沿用按镜像类型自动挑选的历史行为。 */
-    val gpuRoute: GpuRoute = GpuRoute.AUTO
+    val gpuRoute: GpuRoute = GpuRoute.AUTO,
+    /** 客机 HAL 桥：每个通道一条 virtio-serial 口，走应用自己开的 unix socket。 */
+    val halPorts: List<HalPort> = emptyList()
 ) {
     val isX86: Boolean get() = systemBinary.endsWith("x86_64")
 
@@ -125,6 +127,18 @@ data class QemuConfig(
                     if (androidBoot && androidGsi) "virtio-vga" else "virtio-gpu-pci,ramfb=on"
             }
             add("-device"); add(device)
+        }
+        if (halPorts.isNotEmpty()) {
+            // 只用一个 virtio-serial 控制器，多口挂它的 .0 总线上；
+            // QEMU 以客户端身份连应用开的 unix socket，应用没起来时管道直接关闭，不会阻塞启动。
+            add("-device"); add("virtio-serial-pci,id=virtserial0")
+            halPorts.forEach { port ->
+                val id = "hal${port.channel}"
+                add("-chardev")
+                add("socket,id=$id,path=${port.path.absolutePath},server=off")
+                add("-device")
+                add("virtserialport,id=vport${port.channel},chardev=$id,name=${port.name}")
+            }
         }
         partitionDrives.forEachIndexed { index, part ->
             val id = "part$index"
@@ -421,3 +435,4 @@ enum class GpuRoute(val label: String, val note: String) {
     VIRTIO_GPU("virtio-gpu", "标准 virtio-gpu-pci + ramfb，客机只看到 virtio-gpu"),
     VIRTIO_VGA("virtio-vga", "virtio-gpu 带 VGA 兼容面，老固件/老内核更稳")
 }
+
