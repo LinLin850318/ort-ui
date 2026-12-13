@@ -59,7 +59,7 @@ static char g_root[PATH_MAX];
 static const char *kPrefixes[] = {
     "/system", "/system_ext", "/vendor", "/product", "/odm",
     "/data", "/apex", "/linkerconfig", "/sdcard", "/storage",
-    "/dev/__properties__", "/dev/andbox", "/proc/self/fd",
+    "/dev/__properties__", "/dev/graphics", "/dev/andbox", "/proc/self/fd",
     NULL
 };
 

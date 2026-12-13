@@ -46,8 +46,26 @@ object AndBox {
         if (!File(root, "dev/__properties__/properties_serial").isFile) {
             runCatching { ProcessBuilder(prop.absolutePath, root.absolutePath).start().waitFor() }
         }
+        val fb = install(context, "fbtool-arm64")
+        if (!File(root, "dev/graphics/fb0").isFile) {
+            runCatching {
+                ProcessBuilder(fb.absolutePath, "init", root.absolutePath, "720", "1280")
+                    .start().waitFor()
+            }
+        }
         return tool
     }
+
+    /** 显示通路自检：fb0 能建、能导成 PPM，说明 guest 画的东西宿主看得见。 */
+    fun displayTest(context: Context): String = runCatching {
+        prepare(context)
+        val root = boxRoot(context)
+        val out = File(context.cacheDir, "andbox-frame.ppm")
+        val fb = File(binDir(context), "fbtool-arm64")
+        val code = ProcessBuilder(fb.absolutePath, "dump", root.absolutePath, out.absolutePath)
+            .redirectErrorStream(true).start().waitFor()
+        if (code == 0 && out.length() > 1024) "图形 OK ${out.length() / 1024}KB" else "图形失败 $code"
+    }.getOrElse { "图形失败 · ${it.message}" }
 
     /**
      * guest 的动态程序要靠盒子里的 linker 拉起。宿主自带的 /system/bin/linker64
@@ -124,7 +142,7 @@ object AndBox {
             val text = proc.inputStream.bufferedReader().readText().trim()
             val code = proc.waitFor()
             val stat = if (text.contains("ANDBOX-OK")) "静态 OK" else "静态失败 $code · ${text.take(60)}"
-            "$stat · ${runDyn(context)}"
+            "$stat · ${runDyn(context)} · ${displayTest(context)}"
         }.getOrElse { "失败 · ${it.message}" }
     }
 }
