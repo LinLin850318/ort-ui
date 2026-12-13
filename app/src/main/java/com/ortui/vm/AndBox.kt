@@ -40,6 +40,12 @@ object AndBox {
         File(root, "data").mkdirs()
         File(root, "vendor").mkdirs()
         File(root, "apex").mkdirs()
+        // guest 的 bionic 一定会 mmap /dev/__properties__，宿主 /dev 不可写，
+        // 由路径改写落到盒子，这里先把合法头部生成出来。
+        val prop = install(context, "propsetup-arm64")
+        if (!File(root, "dev/__properties__/properties_serial").isFile) {
+            runCatching { ProcessBuilder(prop.absolutePath, root.absolutePath).start().waitFor() }
+        }
         return tool
     }
 
