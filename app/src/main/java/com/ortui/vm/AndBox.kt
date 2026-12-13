@@ -84,9 +84,59 @@ object AndBox {
         runCatching {
             install(context, "libbindershim-arm64.so").copyTo(File(libs, "libbindershim.so"), true)
         }
+        // libhardware 的替身：hw_get_module 一律返回可用桩，避免 guest 因缺 vendor 库退出
+        runCatching {
+            install(context, "libhwl-arm64.so").copyTo(File(libs, "libhwl.so"), true)
+        }
         File(root, "dev/socket").mkdirs()
         return root
     }
+
+    /**
+     * 直接从 system.img 里把某个前缀解到盒子里，不需要先整包导入。
+     * 支持 Android sparse 与 ext4；返回一行结论。
+     */
+    fun extractImage(context: Context, image: File, prefix: String = "/system", guestDest: String = "/system"): String =
+        runCatching {
+            prepare(context)
+            installRuntime(context)
+            val root = boxRoot(context)
+            val tool = install(context, "imgfs-arm64")
+            val dest = File(root, guestDest.removePrefix("/")).apply { mkdirs() }
+            val proc = ProcessBuilder(
+                tool.absolutePath, "extract", image.absolutePath, prefix, dest.absolutePath, "--all"
+            ).redirectErrorStream(true).start()
+            val text = proc.inputStream.bufferedReader().readText().trim()
+            val code = proc.waitFor()
+            if (code == 0) text.ifEmpty { "已解出 $prefix" } else "解包失败 $code · ${text.takeLast(80)}"
+        }.getOrElse { "解包失败 · ${it.message}" }
+
+    /**
+     * HAL 桩：先建 sysfs/vintf 节点，再把标准 HAL 名字注册到 binder 中继。
+     * 返回注册数量，供界面显示。
+     */
+    fun halStubs(context: Context, startServe: Boolean = false): String = runCatching {
+        prepare(context)
+        installRuntime(context)
+        val root = boxRoot(context)
+        val stub = install(context, "halstub-arm64")
+        ProcessBuilder(stub.absolutePath, "prepare", root.absolutePath)
+            .redirectErrorStream(true).start().waitFor()
+        val count = ProcessBuilder(stub.absolutePath, "list")
+            .redirectErrorStream(true).start()
+            .inputStream.bufferedReader().readText().lines().count { it.isNotBlank() }
+        if (startServe) {
+            val relay = install(context, "binder-proxy-arm64")
+            val sock = binderSocket(context)
+            runCatching { File(sock.absolutePath).delete() }
+            ProcessBuilder(relay.absolutePath, "serve", sock.absolutePath)
+                .redirectErrorStream(true).start()
+            Thread.sleep(400)
+            ProcessBuilder(stub.absolutePath, "serve", root.absolutePath, sock.absolutePath)
+                .redirectErrorStream(true).start()
+        }
+        "HAL 桩 $count 项"
+    }.getOrElse { "HAL 桩失败 · ${it.message}" }
 
     /**
      * 起 guest 的 init：解析包里的 init.rc（没有就按已知二进制自动建服务表），

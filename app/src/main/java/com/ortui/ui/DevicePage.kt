@@ -64,9 +64,13 @@ fun DevicePage(
     }
     // 真起一遍 guest init（6 秒观察窗）。放在后台线程，别卡住首帧。
     val boxInitState = remember { androidx.compose.runtime.mutableStateOf("检测中…") }
+    val halState = remember { androidx.compose.runtime.mutableStateOf("检测中…") }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         boxInitState.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { com.ortui.vm.AndBox.initBox(localContext, 6) }.getOrDefault("init 未就绪")
+        }
+        halState.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.ortui.vm.AndBox.halStubs(localContext) }.getOrDefault("HAL 桩未就绪")
         }
     }
     Column(
@@ -167,6 +171,13 @@ fun DevicePage(
                     "容器 init",
                     boxInitState.value,
                     if (boxInitState.value.contains("已拉起")) Jade else TextMuted
+                )
+                HLine()
+                // HAL 桩：把 gralloc/audio/camera… 注册成"存在且不报错"的服务。
+                MetaRow(
+                    "HAL 桩",
+                    halState.value,
+                    if (halState.value.contains("项")) Jade else TextMuted
                 )
             }
             qemuReport?.let { report ->
