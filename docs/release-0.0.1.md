@@ -328,3 +328,10 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 - 文档 `docs/kernel-schemes.md`（含与 QEMU/gVisor/容器的对比、五阶段实施计划）、`kernel/README.md`（含 Windows 客机 virtio 驱动注入与 hv 参数、各配置项取舍表）。
 - 新增 `KernelSchemeTest` 7 条，全量 251 条通过。
 
+## vc34（0.0.1）
+
+- `native/ortui_split/`：可编译的宿主模块骨架（`ortui_split.c` + `Kbuild` + `Makefile`）。注册 `/dev/ortui_split`，三个 ioctl（CREATE/DESTROY/STAT）维护 32 个 VM 槽位；限额经 `/system/bin/ortui-cg` 写入 cgroup v2 的 `memory.max`/`cpu.max`/`pids.max`；参数校验失败不留脏槽位。LSM 拦截、per-VM binderfs、sidecar DMA 标注为 phase2。
+- `vm/Privilege.kt`：特权通道选择（Shizuku 优先、su 兜底、都没有返回 NONE），`wrap()` 生成命令、`canLoadModule()` 明确 insmod 要真 root。
+- `qemu/HostCompat.kt`：信息转换层。SoC/EGL/页大小/KVM 情况翻译成保守的 CPU 型号、GPU 设备（Android 客机 virtio-gpu+ramfb，Linux 客机 virtio-vga）、网卡 virtio-net-pci，固定 `usb-tablet` 与 `-display none + VNC` 图形通路；16K 页宿主、angle 驱动都会给出显式提示。
+- 新增 `PrivilegeTest` 5 条、`HostCompatTest` 5 条，全量 261 条通过；包体 105 MB。
+
