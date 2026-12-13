@@ -13,11 +13,16 @@ import java.io.File
  * 在用户态软件模拟一台机器。
  *
  * 现状与边界（不要当成已完成）：
+ *  - 第 2 轮（vc42）补上：MMU（4KB 粒度、TTBR0/TTBR1、L0-L3、block/page 描述符）、
+ *    系统寄存器 MRS/MSR（SCTLR/TTBR/TCR/MAIR/VBAR/ELR/SPSR/ESR/FAR/DAIF/CNTPCT…）、
+ *    同步异常投递（data abort → VBAR_EL1+0x200，带 ELR/SPSR/FAR/ESR）、
+ *    PL011 UART MMIO（0x09000000）。本机用真内核片段验证过：开 MMU 后走 UART 输出，
+ *    VA 0x80000000→PA 0x200000 的重映射读回一致；未映射访问被异常向量接住。
  *  - 已实现 AArch64 整数子集：MOVZ/MOVN/MOVK、ADD/SUB（立即数与寄存器）、
  *    AND/ORR/EOR、CSEL、LDR/STR/LDP/STP（offset/post/pre-index）、ADR/ADRP、
  *    B/BL/B.cond/CBZ/CBNZ/BR/BLR/RET、SVC。已在本机跑通递归、字符串、
  *    静态链接 ELF 的真实编译产物。
- *  - 未实现：浮点/SIMD、页表与 MMU、异常级别、virtio-mmio 设备模型。
+ *  - 未实现：浮点/SIMD、EL0/EL1 切换、virtio-mmio 设备模型、GIC。
  *    因此它现在还跑不了带 Zygote / SurfaceFlinger 的完整 Android 镜像，
  *    只能跑静态链接的 aarch64 客机程序。
  */

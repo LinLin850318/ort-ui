@@ -16,6 +16,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,12 @@ typedef struct {
     uint64_t sp;
     uint64_t pc;
     uint32_t nzcv;
+
+    /* 系统寄存器（EL1 视角）。跑内核必须有这一层，否则连 SCTLR.M 都读不到。 */
+    uint64_t sctlr, ttbr0, ttbr1, tcr, mair, vbar;
+    uint64_t elr, spsr, esr, far, sp_el0;
+    uint32_t el;         /* 0=EL0, 1=EL1 */
+    uint32_t daif;
 } cpu_t;
 
 static uint8_t *g_ram;
@@ -47,6 +54,101 @@ static uint64_t g_base, g_size;
 static int g_trace;
 
 static void die(const char *m) { fprintf(stderr, "venus: %s\n", m); exit(2); }
+
+static uint8_t *g2h(uint64_t a, uint64_t len);
+
+static cpu_t *g_cpu;        /* ld/st 需要 MMU 状态，单独留一个指针 */
+static jmp_buf g_fault;     /* 翻译失败直接跳回主循环，投递 data abort */
+
+/* 物理读：页表遍历专用，绕过 MMU 和 MMIO。 */
+static uint64_t phys_ld(uint64_t pa)
+{
+    uint8_t *p = g2h(pa, 8);
+    uint64_t v = 0;
+    if (!p) return 0;       /* 页表指向不存在的内存 = 无效描述符 */
+    memcpy(&v, p, 8);
+    return v;
+}
+
+static int mmu_on(void) { return g_cpu && (g_cpu->sctlr & 1); }
+
+/* 4KB 粒度、L0..L3 页表遍历；返回 0 表示无效描述符。 */
+static uint64_t mmu_walk(uint64_t va)
+{
+    int t0sz = (int)(g_cpu->tcr & 0x3f);
+    int use_ttbr1;
+    if (t0sz >= 63) return 0;
+    use_ttbr1 = va >= (1ull << (64 - t0sz));
+    int tsz = use_ttbr1 ? (int)((g_cpu->tcr >> 16) & 0x3f) : t0sz;
+    if (tsz >= 63) return 0;
+
+    uint64_t tbl = (use_ttbr1 ? g_cpu->ttbr1 : g_cpu->ttbr0) & ~0xfffull;
+    int levels = (64 - tsz - 12) / 9;
+    int start = 3 - levels;
+    if (start < 0) start = 0;
+
+    for (int lvl = start; lvl <= 3; lvl++) {
+        int shift = 12 + 9 * (3 - lvl);
+        uint64_t idx = (va >> shift) & 0x1ff;
+        uint64_t d = phys_ld(tbl + idx * 8);
+        if (!(d & 1)) return 0;
+        if (lvl == 3) {
+            if ((d & 3) != 3) return 0;      /* 末级必须是 page 描述符 */
+            // 描述符 0..11 位是 valid/AF/属性，物理地址从第 12 位开始。
+            return (d & 0x0000fffffffff000ull) | (va & 0xfffull);
+        }
+        if ((d & 3) == 1) {                   /* block 描述符 */
+            // 2MB/1GB block：PA 在描述符的 [47:shift]，低位来自 VA。
+            uint64_t mask = (1ull << shift) - 1;
+            return (d & 0x0000fffffffff000ull) | (va & mask);
+        }
+        tbl = d & 0x0000fffffffff000ull;
+    }
+    return 0;
+}
+
+#define UART_PHYS 0x09000000ull
+#define UART_SPAN 0x1000ull
+
+static int mmio_write(uint64_t pa, uint64_t v, unsigned sz)
+{
+    if (pa >= UART_PHYS && pa < UART_PHYS + UART_SPAN) {
+        uint64_t off = pa - UART_PHYS;
+        if (off == 0) {             /* DR：字符输出 */
+            putchar((int)(v & 0xff));
+            fflush(stdout);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static uint64_t mmio_read(uint64_t pa, unsigned sz, int *handled)
+{
+    if (pa >= UART_PHYS && pa < UART_PHYS + UART_SPAN) {
+        uint64_t off = pa - UART_PHYS;
+        *handled = 1;
+        switch (off) {
+        case 0x18: return 0x90;     /* FR：TX FIFO 空、RX FIFO 空 */
+        case 0x30: return 0x300;    /* CR：TX/RX 使能 */
+        default:   return 0;
+        }
+    }
+    *handled = 0;
+    return 0;
+}
+
+static uint64_t translate(uint64_t va, int is_exec)
+{
+    if (!mmu_on()) return va;
+    uint64_t pa = mmu_walk(va);
+    if (!pa) {
+        g_cpu->far = va;
+        g_cpu->esr = 0x96000004u | (is_exec ? 0x2000000u : 0);
+        longjmp(g_fault, 1);
+    }
+    return pa;
+}
 
 static uint8_t *g2h(uint64_t a, uint64_t len)
 {
@@ -56,18 +158,33 @@ static uint8_t *g2h(uint64_t a, uint64_t len)
     return g_ram + off;
 }
 
-static uint64_t ld(uint64_t a, unsigned sz)
+static uint64_t ld(uint64_t va, unsigned sz)
 {
+    uint64_t a = translate(va, 0);
+    int handled = 0;
+    uint64_t m = mmio_read(a, sz, &handled);
+    if (handled) return m;
+    /* 页表遍历本身也走这条路，所以 MMU 打开后 tbl 一定是物理地址 */
     uint8_t *p = g2h(a, sz);
     uint64_t v = 0;
-    if (!p) die("guest load fault");
+    if (!p) {
+        g_cpu->far = va;
+        g_cpu->esr = 0x96000004u;
+        longjmp(g_fault, 1);
+    }
     memcpy(&v, p, sz);
     return v;
 }
-static void st(uint64_t a, uint64_t v, unsigned sz)
+static void st(uint64_t va, uint64_t v, unsigned sz)
 {
+    uint64_t a = translate(va, 0);
+    if (mmio_write(a, v, sz)) return;
     uint8_t *p = g2h(a, sz);
-    if (!p) die("guest store fault");
+    if (!p) {
+        g_cpu->far = va;
+        g_cpu->esr = 0x96000064u;   /* write fault */
+        longjmp(g_fault, 1);
+    }
     memcpy(p, &v, sz);
 }
 
@@ -184,6 +301,64 @@ static int do_svc(cpu_t *c)
     return -1;
 }
 
+/* MRS/MSR 的系统寄存器编号：op0<<14 | op1<<11 | CRn<<7 | CRm<<3 | op2。 */
+static uint32_t sysreg_id(uint32_t insn)
+{
+    return (((insn >> 19) & 3) << 14) | (((insn >> 16) & 7) << 11) |
+           (((insn >> 12) & 15) << 7) | (((insn >> 8) & 15) << 3) | ((insn >> 5) & 7);
+}
+
+static int sysreg_read(cpu_t *c, uint32_t id, uint64_t *out)
+{
+    switch (id) {
+    case 0xC080: *out = c->sctlr; return 1;                 /* SCTLR_EL1 */
+    case 0xC100: *out = c->ttbr0; return 1;                 /* TTBR0_EL1 */
+    case 0xC101: *out = c->ttbr1; return 1;                 /* TTBR1_EL1 */
+    case 0xC102: *out = c->tcr; return 1;                   /* TCR_EL1 */
+    case 0xC510: *out = c->mair; return 1;                  /* MAIR_EL1 */
+    case 0xC600: *out = c->vbar; return 1;                  /* VBAR_EL1 */
+    case 0xC201: *out = c->elr; return 1;                   /* ELR_EL1 */
+    case 0xC200: *out = c->spsr; return 1;                  /* SPSR_EL1 */
+    case 0xC210: *out = c->sp_el0; return 1;                /* SP_EL0 */
+    case 0xC290: *out = c->esr; return 1;                   /* ESR_EL1 */
+    case 0xC300: *out = c->far; return 1;                   /* FAR_EL1 */
+    case 0xC222: *out = (uint64_t)c->el << 2; return 1;     /* CurrentEL */
+    case 0xC220: *out = (c->el ? 1u : 0u); return 1;        /* SPSel */
+    case 0xDA11: *out = c->daif; return 1;                  /* DAIF */
+    case 0xC000: *out = 0x410FD034ull; return 1;            /* MIDR_EL1：Cortex-A53 样式 */
+    case 0xC005: *out = 0x80000000ull; return 1;            /* MPIDR_EL1 */
+    case 0xC020: *out = 0x0000000000000011ull; return 1;    /* ID_AA64PFR0：EL0/EL1 AArch64 */
+    case 0xDE00: *out = 62500000ull; return 1;              /* CNTFRQ_EL0 = 62.5 MHz */
+    case 0xDE01: {                                          /* CNTPCT_EL0 */
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        *out = (uint64_t)ts.tv_sec * 62500000ull + (uint64_t)ts.tv_nsec * 625 / 10000;
+        return 1;
+    }
+    case 0xC210 + 1: *out = c->sp; return 1;                /* SP_EL1（编码占位，按实际改） */
+    default: return 0;
+    }
+}
+
+static int sysreg_write(cpu_t *c, uint32_t id, uint64_t v)
+{
+    switch (id) {
+    case 0xC080: c->sctlr = v; return 1;
+    case 0xC100: c->ttbr0 = v; return 1;
+    case 0xC101: c->ttbr1 = v; return 1;
+    case 0xC102: c->tcr = v; return 1;
+    case 0xC510: c->mair = v; return 1;
+    case 0xC600: c->vbar = v; return 1;
+    case 0xC201: c->elr = v; return 1;
+    case 0xC200: c->spsr = v; return 1;
+    case 0xC210: c->sp_el0 = v; return 1;
+    case 0xC290: c->esr = v; return 1;
+    case 0xC300: c->far = v; return 1;
+    case 0xDA11: c->daif = (uint32_t)v; return 1;
+    default: return 0;   /* 只读或未实现的写，静默忽略：内核写 PMCR 之类的很常见 */
+    }
+}
+
 static void trace(const cpu_t *c, uint32_t insn)
 {
     if (!g_trace) return;
@@ -202,6 +377,20 @@ static int step(cpu_t *c)
     uint64_t next = c->pc + 4;
 
     trace(c, insn);
+
+    /* MRS / MSR (寄存器) */
+    if ((insn & 0xffc00000) == 0xd5000000) {
+        uint32_t id = sysreg_id(insn);
+        if (insn & 0x00200000) {          /* MRS */
+            uint64_t v = 0;
+            if (!sysreg_read(c, id, &v)) v = 0;
+            c->x[rd] = v;
+        } else {                          /* MSR */
+            sysreg_write(c, id, c->x[rd]);
+        }
+        c->pc = next;
+        return -1;
+    }
 
     /* NOP / HINT */
     if (insn == 0xd503201f) { c->pc = next; return -1; }
@@ -346,6 +535,26 @@ static int step(cpu_t *c)
         return -1;
     }
 
+    /* LDR / STR 单寄存器的 pre/post-index（imm9） */
+    if ((insn & 0x3b200000) == 0x38000000 && ((insn >> 10) & 3) != 0) {
+        unsigned size = 1u << ((insn >> 30) & 3);
+        int load = (insn >> 22) & 1;
+        uint32_t mode9 = (insn >> 10) & 3;      /* 1=post, 3=pre, 2=unprivileged(按offset处理) */
+        int64_t off = sx((insn >> 12) & 0x1ff, 9);
+        uint64_t base = rreg(c, (int)rn);
+        uint64_t addr = (mode9 == 1) ? base : base + (uint64_t)off;
+        if (load) {
+            uint64_t v = ld(addr, size);
+            c->x[rd] = is64 ? v : (uint32_t)v;
+        } else {
+            st(addr, c->x[rd], size);
+        }
+        if (mode9 == 1) wreg(c, (int)rn, base + (uint64_t)off);
+        else if (mode9 == 3) wreg(c, (int)rn, base + (uint64_t)off);
+        c->pc = next;
+        return -1;
+    }
+
     /* LDR / STR 无偏移（unsigned offset） */
     if ((insn & 0x3b000000) == 0x39000000) {
         unsigned size = 1u << ((insn >> 30) & 3);
@@ -470,9 +679,25 @@ int main(int argc, char **argv)
     cpu.x[28] = 0;  /* 客机不依赖 TLS 时的占位 */
     free(buf);
 
+    g_cpu = &cpu;
     for (;;) {
         // _start 直接 return 时 x30=0，跳到 0 视为"客机主函数返回"，用 x0 当退出码。
         if (cpu.pc == 0) return (int)cpu.x[0];
+        if (setjmp(g_fault)) {
+            // 翻译/访存失败：按 AArch64 语义投递 synchronous exception 到 EL1。
+            uint64_t vec = cpu.vbar & ~0x7ffull;
+            uint64_t spsr = ((uint64_t)cpu.nzcv << 28) | 0x5;   /* EL1h */
+            cpu.elr = cpu.pc;
+            cpu.spsr = spsr;
+            cpu.el = 1;
+            if (vec == 0) {
+                fprintf(stderr, "venus: 客机访存故障 @ far=%llx esr=%llx（未设置 VBAR_EL1）\n",
+                        (unsigned long long)cpu.far, (unsigned long long)cpu.esr);
+                return 128;
+            }
+            cpu.pc = vec + 0x200;   /* 同 EL、同步 */
+            continue;
+        }
         cpu.x[31] = 0;   // xzr 恒零，防止误写留下脏值
         int rc = step(&cpu);
         if (rc >= 0) return rc;

@@ -416,3 +416,21 @@ root 才是整机的分界线：`EngineRouter` 里，已 root 一律走 [FullSys
 Kotlin 侧 `vm/VenusEngine.kt`（binary/available/command/isRunnableGuest/elfProblem）+ `vm/EngineRouter.kt`（FULL / VENUS / QEMU_TCG 三选一，带原因）+ 9 条新单测。启动链 `QemuVncActivity` 在未 root 且客机是 aarch64 静态 ELF 时，直接 `ProcessBuilder` 起 libvenus.so 并把输出回显到界面，不再走 QEMU。
 
 **边界（重要）**：Venus 还没有 MMU/页表、NEON、异常级别和 virtio-mmio 设备模型，所以它现在跑不了带 Zygote / SurfaceFlinger 的完整 Android 镜像，只能跑静态链接的 aarch64 客机程序；完整 Android 在无 root 下仍由 QEMU TCG 承担（能起、慢）。"十万行、全部功能可用"不是一轮能兑现的量级，这轮交付的是可运行、可验证的引擎内核，不是宣称完成。
+
+## vc42 — Venus 第 2 轮：MMU、系统寄存器、异常、UART
+
+目标是把 Venus 从"只能跑用户态小程序"推到"能跑内核第一段"。
+
+- **MMU**：4KB 粒度，TCR_EL1 的 T0SZ/T1SZ 决定 TTBR0/TTBR1 分界；L0-L3 四级遍历，支持 block（1GB/2MB）与 page 描述符；SCTLR_EL1.M 才启用。翻译失败不再直接 abort 进程，而是 `longjmp` 回主循环按架构投递同步异常。
+- **修掉的真实 bug**：block 描述符的物理地址提取第一版写成 `d & ~mask`，把 PA 的 bit21..29 一起抹掉，2MB block 全翻译成 0。改成 `(d & 0x0000FFFFFFFFF000) | (va & mask)` 后正常。
+- **系统寄存器**：MRS/MSR 按 `op0<<14|op1<<11|CRn<<7|CRm<<3|op2` 解码，实现 SCTLR/TTBR0/TTBR1/TCR/MAIR/VBAR/ELR/SPSR/ESR/FAR/SP_EL0/DAIF/CurrentEL/MIDR/MPIDR/ID_AA64PFR0/CNTFRQ/CNTPCT。
+- **异常**：数据访问故障 → `VBAR_EL1 + 0x200`（同 EL 同步），写好 ELR_EL1/SPSR_EL1/ESR_EL1/FAR_EL1。
+- **MMIO**：PL011 UART（0x09000000，DR 输出、FR/CR 返回就绪态）。
+- **新指令**：单寄存器 LDR/STR 的 pre/post-index（imm9），以及 LDP/STP 之外的 `str x, [x], #imm` 形态。
+
+本机验证（x86_64 宿主跑 aarch64"内核"）：
+- `mmu.S`：512 个 2MB block 恒等映射 → 开 MMU → `strb` 到 UART 打印 `M` → 写 VA 0x80000000（映射到 PA 0x200000）→ 从 0x200000 读回 0x5A → 打印 `Y`。实测输出 `MY`。
+- `abort.S`：只映射 2MB，访问 0x70000000 → 异常向量接住 → 打印 `A` 后退出 0。
+- 回归：hello/loop/fib 全部结果不变（7 / 55 / 156）。
+
+**还没做（后续轮次）**：EL0/EL1 切换与 ERET、GIC、virtio-mmio（blk/net/console）、NEON、以及把真实内核 Image 装进来。到这里是"能开 MMU 的内核"，离"能跑 Linux/Android"还差设备模型与异常级别两块。
