@@ -245,6 +245,31 @@ class QemuVncActivity : ComponentActivity() {
                 )
                 val root = com.ortui.vm.RootProbe.inspect()
                 val plan = com.ortui.vm.FullSystemEngine.plan(root, policy, kvm = false)
+                val guestFile = com.ortui.vm.EngineRouterGuest.of(this@QemuVncActivity, image)
+                val choice = com.ortui.vm.EngineRouter.choose(
+                    root, guestFile, com.ortui.vm.VenusEngine.available(this@QemuVncActivity)
+                )
+                Log.i(TAG, "engine=" + choice.kind + " reason=" + choice.reason)
+                if (choice.kind == com.ortui.vm.EngineKind.VENUS && guestFile != null) {
+                    // 无 root 的静态 ELF 客机：不走 QEMU，直接在进程内解释执行。
+                    val venus = com.ortui.vm.VenusEngine.binary(this@QemuVncActivity)
+                    val proc = ProcessBuilder(
+                        com.ortui.vm.VenusEngine.command(venus, guestFile)
+                    ).redirectErrorStream(true).start()
+                    val reader = Thread {
+                        proc.inputStream.bufferedReader().forEachLine { line ->
+                            Log.i("venus", line)
+                            runOnUiThread { status.value = "Venus: $line" }
+                        }
+                    }
+                    reader.isDaemon = true
+                    reader.start()
+                    val code = proc.waitFor()
+                    withContext(Dispatchers.Main) {
+                        status.value = "Venus 客机退出（$code）"
+                    }
+                    return@launch
+                }
                 if (!plan.ready) {
                     Log.w(TAG, "整机引擎降级：" + plan.blockers.joinToString("; "))
                 }

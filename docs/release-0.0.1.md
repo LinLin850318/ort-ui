@@ -395,3 +395,24 @@ Kotlin 侧 `vm/RootlessEngine.kt`（binary/available/rootfsOk/command/boot），
 **界面**：设备页新增「整机引擎」卡片（状态 / 显示 / 策略摘要 / 未 root 的说明）与「设备权限」折叠面板，9 个设备各自三态切换，写 SharedPreferences 后立即作用于下次启动。
 
 **字体重叠**：`MetaRow` 长值改上下两行（阈值 22 字符），短值目标值加权重；页面切换改 `EnterTransition.None togetherWith ExitTransition.None`，不再交叉淡入两个页面（截图里"系统小版本/qid.17"叠字正是这个原因）。
+
+## vc41 — Venus：自写用户态整机引擎（无 root 路线）
+
+root 才是整机的分界线：`EngineRouter` 里，已 root 一律走 [FullSystemEngine]（KVM + virtio + virtio-gpu-gl + VNC），未 root 才会落到下面两条。
+
+`native/venus/venus.c` 是新写的一条引擎，**不基于 QEMU、不基于 virtio + UEFI/GSI**，在应用进程内直接软件模拟一台 aarch64 机器：
+
+- 64 MB 自管客机物理内存，越界即 fault；ELF64 装载器校验 magic / class / endian / `e_machine=183`，段文件长度不足会报"镜像可能只下载了一半"。
+- 指令级解释器，已实现：MOVZ/MOVN/MOVK、ADD/SUB（立即数、寄存器、带标志）、AND/ORR/EOR、CSEL、LDR/STR（字节~双字）、LDP/STP 的 offset/post-index/pre-index 三种寻址、ADR/ADRP、B/BL/B.cond/CBZ/CBNZ/BR/BLR/RET、SVC。
+- 31 号寄存器的双关语义按架构处理：算术立即数里当 SP，逻辑运算里当 XZR。
+- svc #0 走 HLE：write / read / exit / brk / clock_gettime。
+
+本机实测（x86_64 宿主跑 aarch64 客机）：
+- `write(1,"venus\n",6)` → 输出 `venus`，退出码 7；
+- 循环求和 1..10 → 55；
+- 递归 `fib(12)` → 144（这一条抓到并修掉了 LDP/STP post-index 回写量写死成 `2*size` 的 bug，帧指针错位会让递归结果变成 1）；
+- 字符串长度 12。
+
+Kotlin 侧 `vm/VenusEngine.kt`（binary/available/command/isRunnableGuest/elfProblem）+ `vm/EngineRouter.kt`（FULL / VENUS / QEMU_TCG 三选一，带原因）+ 9 条新单测。启动链 `QemuVncActivity` 在未 root 且客机是 aarch64 静态 ELF 时，直接 `ProcessBuilder` 起 libvenus.so 并把输出回显到界面，不再走 QEMU。
+
+**边界（重要）**：Venus 还没有 MMU/页表、NEON、异常级别和 virtio-mmio 设备模型，所以它现在跑不了带 Zygote / SurfaceFlinger 的完整 Android 镜像，只能跑静态链接的 aarch64 客机程序；完整 Android 在无 root 下仍由 QEMU TCG 承担（能起、慢）。"十万行、全部功能可用"不是一轮能兑现的量级，这轮交付的是可运行、可验证的引擎内核，不是宣称完成。
