@@ -100,32 +100,32 @@ static int mmu_on(void) { return g_cpu && (g_cpu->sctlr & 1); }
 static uint64_t mmu_walk(uint64_t va)
 {
     int t0sz = (int)(g_cpu->tcr & 0x3f);
-    int use_ttbr1;
     if (t0sz >= 63) return 0;
-    use_ttbr1 = va >= (1ull << (64 - t0sz));
+    int use_ttbr1 = va >= (1ull << (64 - t0sz));
     int tsz = use_ttbr1 ? (int)((g_cpu->tcr >> 16) & 0x3f) : t0sz;
     if (tsz >= 63) return 0;
 
+    /* VA 有效位宽决定每级索引宽度：顶层可能不足 9 位（如 39-bit 内核空间）。 */
+    int va_bits = 64 - tsz;
     uint64_t tbl = (use_ttbr1 ? g_cpu->ttbr1 : g_cpu->ttbr0) & ~0xfffull;
-    int levels = (64 - tsz - 12) / 9;
-    int start = 3 - levels;
-    if (start < 0) start = 0;
 
-    for (int lvl = start; lvl <= 3; lvl++) {
+    for (int lvl = 0; lvl <= 3; lvl++) {
         int shift = 12 + 9 * (3 - lvl);
-        uint64_t idx = (va >> shift) & 0x1ff;
+        int bits = va_bits - shift;
+        if (bits <= 0) continue;             /* 该级在 VA 位宽之外，直接跳过 */
+        if (bits > 9) bits = 9;
+        uint64_t idx = (va >> shift) & ((1ull << bits) - 1);
         uint64_t d = phys_ld(tbl + idx * 8);
         if (!(d & 1)) return 0;
         if (lvl == 3) {
             if ((d & 3) != 3) return 0;      /* 末级必须是 page 描述符 */
-            // 描述符 0..11 位是 valid/AF/属性，物理地址从第 12 位开始。
             return (d & 0x0000fffffffff000ull) | (va & 0xfffull);
         }
-        if ((d & 3) == 1) {                   /* block 描述符 */
-            // 2MB/1GB block：PA 在描述符的 [47:shift]，低位来自 VA。
+        if ((d & 3) == 1) {                  /* block 描述符：PA 在 descriptor 的 [47:shift] */
             uint64_t mask = (1ull << shift) - 1;
-            return (d & 0x0000fffffffff000ull) | (va & mask);
+            return (d & ~mask & 0x0000fffffffffull) | (va & mask);
         }
+        if ((d & 3) != 3) return 0;          /* 保留编码 */
         tbl = d & 0x0000fffffffff000ull;
     }
     return 0;
