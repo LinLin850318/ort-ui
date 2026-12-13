@@ -377,3 +377,21 @@ bionic 没有 `PTRACE_GETREGS/SETREGS`，统一用 `PTRACE_GETREGSET/SETREGSET` 
 Kotlin 侧 `vm/RootlessEngine.kt`（binary/available/rootfsOk/command/boot），`Capability.EngineAvailability` 增 `rootless` 字段与说明。`RootlessEngineTest` 5 条。
 
 **能力边界（明确写死）**：只做路径虚拟化，不做设备虚拟化。它能跑 Linux ARM64 用户空间和命令行工具，跑不了带 SurfaceFlinger 的完整 Android，也不提供 VNC。内核模块继续作为 root 设备专属能力存在。
+
+## vc40 — 整机引擎进启动链，设备权限三层策略
+
+**引擎不再是界面展示**。`QemuVncActivity` 起 VM 时直接读 `device-policy` 与 `RootProbe.inspect()`，生成 `FullSystemEngine.plan()`：
+- 未 root：`plan.blockers` 有值，日志降级并只以 TCG 兼容模式起（无 KVM，SurfaceFlinger 会慢），界面上说明原因；
+- 已 root：`-accel kvm -cpu host` + `virtio-gpu-gl-pci` + `-vnc 127.0.0.1:5900`，整机（客机自己的内核 / init / Zygote / SurfaceFlinger）。
+- `EnginePlan` 还负责 9p 共享目录（`-virtfs`，mount_tag `ortshare`）。
+
+**权限三层策略落到运行时**（`hal/DevicePolicy.kt`）：
+- REAL：`HalBridge` 打开真实通道（相机帧 / 麦克风 PCM / 传感器样本）；
+- MOCK：通道照样建，数据由宿主伪造——传感器固定为静止平放（accel +9.81 z、320 lux、proximity 0），相机请求回 `T_ERROR camera:mock`，麦克风不启采集；
+- DENY：`HalBridge.start()` 不建这条 socket，`QemuConfig.args()` 连 `-chardev` 都不生成，客机在 `/dev/virtio-ports` 里看不到设备。
+
+握手 `caps` 里回 `policy=<序列化>` 与各设备 `:real|:mock|:deny`，客机侧能分辨自己拿的是真权限还是模拟。
+
+**界面**：设备页新增「整机引擎」卡片（状态 / 显示 / 策略摘要 / 未 root 的说明）与「设备权限」折叠面板，9 个设备各自三态切换，写 SharedPreferences 后立即作用于下次启动。
+
+**字体重叠**：`MetaRow` 长值改上下两行（阈值 22 字符），短值目标值加权重；页面切换改 `EnterTransition.None togetherWith ExitTransition.None`，不再交叉淡入两个页面（截图里"系统小版本/qid.17"叠字正是这个原因）。

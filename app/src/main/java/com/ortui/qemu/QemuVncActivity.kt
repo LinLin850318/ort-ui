@@ -239,20 +239,37 @@ class QemuVncActivity : ComponentActivity() {
                     delete()
                     parentFile?.mkdirs()
                 }
+                // 运行时读取策略与 root 状态：引擎不是界面开关，是启动路径的一部分。
+                val policy = com.ortui.hal.DevicePolicy.parse(
+                    getSharedPreferences("ort-ui", MODE_PRIVATE).getString("device-policy", null)
+                )
+                val root = com.ortui.vm.RootProbe.inspect()
+                val plan = com.ortui.vm.FullSystemEngine.plan(root, policy, kvm = false)
+                if (!plan.ready) {
+                    Log.w(TAG, "整机引擎降级：" + plan.blockers.joinToString("; "))
+                }
                 var config = QemuConfig.fromImage(this@QemuVncActivity, image)
                     .copy(
                         dataDir = QemuLocator.dataDir(this@QemuVncActivity),
                         adbPort = ADB_HOST_PORT,
-                        qmpSocket = socket
+                        qmpSocket = socket,
+                        policy = policy
                     )
                 // 客机 HAL 桥先起：QEMU 的 chardev 是客户端，socket 不在会直接判失败。
                 val halDir = java.io.File(filesDir, "hal/${image.id}")
-                val hal = com.ortui.hal.HalBridge(this@QemuVncActivity, halDir) { line ->
+                val hal = com.ortui.hal.HalBridge(this@QemuVncActivity, halDir, policy) { line ->
                     Log.i(TAG, "hal: $line")
                 }
                 halBridge = hal
                 hal.start()
-                config = config.copy(halPorts = com.ortui.qemu.HalPort.standard(halDir))
+                // 只把策略允许的口交给 QEMU，DENY 的设备不进命令行。
+                config = config.copy(
+                    halPorts = com.ortui.qemu.HalPort.standard(halDir).filter { port ->
+                        port.channel == com.ortui.hal.HalProtocol.CH_CONTROL ||
+                            com.ortui.hal.GuestDevice.ofChannel(port.channel)
+                                ?.let { policy.allows(it) } != false
+                    }
+                )
                 // raw 盘加一层 qcow2 覆盖层：原镜像不动，同时让 savevm 有地方落。
                 val baseDisk = config.disk
                 if (baseDisk != null && config.diskFormat == "raw") {
@@ -264,7 +281,10 @@ class QemuVncActivity : ComponentActivity() {
                 qmpPath = socket.absolutePath
                 serialLog = config.serialLog
                 withContext(Dispatchers.Main) {
-                    status.value = config.experimentalNote ?: "启动 QEMU…"
+                    val gate = if (plan.ready) null
+                    else "整机引擎需要 root；当前以 TCG 兼容模式启动（无 KVM、SurfaceFlinger 可能较慢）"
+                    status.value = listOfNotNull(config.experimentalNote, gate).joinToString(" · ")
+                        .ifEmpty { "启动 QEMU…" }
                 }
                 val handle = QemuProcess(this@QemuVncActivity).start(
                     config,

@@ -27,6 +27,19 @@ class QemuHalArgsTest {
     )
 
     @Test
+    fun `denied device loses its chardev and virtio port`() {
+        val ports = HalPort.standard(File("/data/hal"))
+        val args = config(ports).copy(
+            policy = com.ortui.hal.DevicePolicy()
+                .with(com.ortui.hal.GuestDevice.CAMERA, com.ortui.hal.AccessMode.DENY)
+        ).args()
+        // 相机口整条都不该出现在命令行里，但控制口和其它口照旧。
+        assertFalse(args.any { it.contains("id=hal${com.ortui.hal.HalProtocol.CH_CAMERA},") })
+        assertTrue(args.any { it.contains("id=hal${com.ortui.hal.HalProtocol.CH_CONTROL},") })
+        assertTrue(args.any { it.contains("ortui-hal-audio-out") })
+    }
+
+    @Test
     fun `no hal ports means no virtio serial controller`() {
         val args = config(emptyList()).args()
         assertFalse(args.any { it.contains("virtio-serial") })

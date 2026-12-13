@@ -230,28 +230,51 @@ fun MetaRow(
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // The label and the value each own their side: a long path used to run under the
-        // label because the row had no share-out and the text could not wrap or shrink.
-        BasicText(
-            text = label,
-            style = TextStyle(color = TextMain, fontSize = 14.sp, lineHeight = 19.sp),
-            maxLines = 1,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
-        )
-        Spacer(Modifier.width(12.dp))
-        BasicText(
-            value,
-            style = TextStyle(
-                color = valueColor,
-                fontSize = 11.sp,
-                lineHeight = 15.sp,
-                fontFamily = FontFamily.Monospace,
-                textAlign = androidx.compose.ui.text.style.TextAlign.End
-            ),
-            maxLines = 2,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-        )
+        // 长值（页大小、路径、错误原因）在窄屏上会和标签挤在同一行互相压字，
+        // 所以超过阈值就转成上下两行；短值仍走左右分栏。
+        val longValue = value.length > 22
+        if (longValue) {
+            Column(Modifier.weight(1f)) {
+                BasicText(
+                    text = label,
+                    style = TextStyle(color = TextMain, fontSize = 14.sp, lineHeight = 19.sp),
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                BasicText(
+                    value,
+                    style = TextStyle(
+                        color = valueColor,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                )
+            }
+        } else {
+            BasicText(
+                text = label,
+                style = TextStyle(color = TextMain, fontSize = 14.sp, lineHeight = 19.sp),
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Spacer(Modifier.width(12.dp))
+            BasicText(
+                value,
+                style = TextStyle(
+                    color = valueColor,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    fontFamily = FontFamily.Monospace,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End
+                ),
+                maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1.2f, fill = false)
+            )
+        }
     }
 }
 

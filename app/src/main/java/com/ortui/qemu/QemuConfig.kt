@@ -2,6 +2,9 @@ package com.ortui.qemu
 
 import android.app.ActivityManager
 import android.content.Context
+import com.ortui.hal.DevicePolicy
+import com.ortui.hal.GuestDevice
+import com.ortui.hal.HalProtocol
 import com.ortui.data.AndroidBootPlanner
 import com.ortui.data.BootImageException
 import com.ortui.data.ImageFormat
@@ -55,7 +58,9 @@ data class QemuConfig(
     /** 客机 HAL 桥：每个通道一条 virtio-serial 口，走应用自己开的 unix socket。 */
     val halPorts: List<HalPort> = emptyList(),
     /** 一台虚拟机的可调项（端口映射、共享目录、SELinux、分辨率…）。 */
-    val tuning: VmTuning = VmTuning()
+    val tuning: VmTuning = VmTuning(),
+    /** 设备权限策略：被拒绝的设备不挂 virtio-serial 口，客机看不到它。 */
+    val policy: DevicePolicy = DevicePolicy()
 ) {
     val isX86: Boolean get() = systemBinary.endsWith("x86_64")
 
@@ -137,11 +142,16 @@ data class QemuConfig(
             }
             add("-device"); add(device)
         }
-        if (halPorts.isNotEmpty()) {
+        // DENY 的口连 -chardev 都不生成，避免客机枚举到一个永远连不上的端口。
+        val usablePorts = halPorts.filter { port ->
+            port.channel == HalProtocol.CH_CONTROL ||
+                GuestDevice.ofChannel(port.channel)?.let { policy.allows(it) } != false
+        }
+        if (usablePorts.isNotEmpty()) {
             // 只用一个 virtio-serial 控制器，多口挂它的 .0 总线上；
             // QEMU 以客户端身份连应用开的 unix socket，应用没起来时管道直接关闭，不会阻塞启动。
             add("-device"); add("virtio-serial-pci,id=virtserial0")
-            halPorts.forEach { port ->
+            usablePorts.forEach { port ->
                 val id = "hal${port.channel}"
                 add("-chardev")
                 add("socket,id=$id,path=${port.path.absolutePath},server=off")

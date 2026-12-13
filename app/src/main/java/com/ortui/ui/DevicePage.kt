@@ -32,6 +32,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ortui.data.ConfigRepository
+import com.ortui.hal.AccessMode
+import com.ortui.hal.DevicePolicy
+import com.ortui.hal.GuestDevice
+import com.ortui.vm.FullSystemEngine
+import com.ortui.vm.RootState
 import com.ortui.data.DeviceCapabilities
 import com.ortui.model.DeviceProfile
 import com.ortui.model.human
@@ -45,7 +50,10 @@ fun DevicePage(
     onSelect: (DeviceProfile) -> Unit,
     onStart: (DeviceProfile) -> Unit,
     themeMode: Int = 0,
-    onThemeMode: (Int) -> Unit = {}
+    onThemeMode: (Int) -> Unit = {},
+    root: RootState = RootState(rooted = false),
+    policy: DevicePolicy = DevicePolicy(),
+    onPolicy: (GuestDevice, AccessMode) -> Unit = { _, _ -> }
 ) {
     val qemuReport by QemuSelfCheck.report.collectAsState()
     Column(
@@ -131,6 +139,105 @@ fun DevicePage(
             qemuReport?.let { report ->
                 HLine()
                 MetaRow("页大小 / 16 KB 兼容", report.pageSizeSummary)
+            }
+        }
+
+        val plan = FullSystemEngine.plan(root, policy, caps.kvmAvailable)
+        SectionLabel("整机引擎", if (plan.ready) "可用" else "需要 root")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                MetaRow("引擎", "${FullSystemEngine.NAME} · 整机设备虚拟化")
+                HLine()
+                MetaRow("显示", plan.display)
+                HLine()
+                MetaRow("权限策略", policy.summary())
+                HLine()
+                MetaRow(
+                    "状态",
+                    if (plan.ready) "READY" else plan.blockers.first(),
+                    if (plan.ready) Jade else TextMuted
+                )
+                if (!plan.ready) {
+                    HLine()
+                    BasicText(
+                        "整机模式要跑客机自己的内核、init 与 SurfaceFlinger，必须 root 才能开 KVM、绑磁盘。未 root 的机器请用无特权 rootfs 引擎。",
+                        style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 15.2.sp)
+                    )
+                }
+            }
+        }
+
+        var policyOpen by rememberSaveable { mutableStateOf(false) }
+        CollapsibleLabel(
+            text = "设备权限",
+            count = GuestDevice.entries.size,
+            trailing = "真实 / 模拟 / 拒绝",
+            expanded = policyOpen,
+            onToggle = { policyOpen = !policyOpen }
+        )
+        if (policyOpen) {
+            GlassPanel(Modifier.fillMaxWidth()) {
+                Column {
+                    GuestDevice.entries.forEachIndexed { index, device ->
+                        if (index > 0) HLine()
+                        Column(Modifier.padding(vertical = 8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                BasicText(
+                                    device.label,
+                                    style = TextStyle(color = TextMain, fontSize = 13.sp, lineHeight = 18.sp),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                BasicText(
+                                    when (policy.mode(device)) {
+                                        AccessMode.REAL -> "真实"
+                                        AccessMode.MOCK -> "模拟"
+                                        AccessMode.DENY -> "拒绝"
+                                    },
+                                    style = TextStyle(
+                                        color = if (policy.mode(device) == AccessMode.DENY) TextMuted else Jade,
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp
+                                    )
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(InkRaised)
+                                    .padding(3.dp)
+                            ) {
+                                AccessMode.entries.forEach { mode ->
+                                    val active = policy.mode(device) == mode
+                                    Box(
+                                        Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(if (active) Jade.copy(alpha = 0.18f) else androidx.compose.ui.graphics.Color.Transparent)
+                                            .clickable { onPolicy(device, mode) }
+                                            .padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        BasicText(
+                                            when (mode) {
+                                                AccessMode.REAL -> "真实"
+                                                AccessMode.MOCK -> "模拟"
+                                                AccessMode.DENY -> "拒绝"
+                                            },
+                                            style = TextStyle(
+                                                color = if (active) Jade else TextMuted,
+                                                fontSize = 11.sp,
+                                                lineHeight = 15.sp,
+                                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 

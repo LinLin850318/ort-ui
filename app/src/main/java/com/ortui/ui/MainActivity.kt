@@ -1,12 +1,19 @@
 package com.ortui.ui
 
 import android.os.Bundle
+import com.ortui.hal.DevicePolicy
+import com.ortui.vm.RootProbe
+import com.ortui.vm.RootState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.ortui.ui.liquid.backdrop.backdrops.layerBackdrop
 import com.ortui.ui.liquid.backdrop.backdrops.rememberLayerBackdrop
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,6 +38,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,6 +81,13 @@ class MainActivity : ComponentActivity() {
                 // The market is reached from the library page, same rule as the console.
                 var marketOpen by rememberSaveable { mutableStateOf(false) }
                 var vmManageOpen by rememberSaveable { mutableStateOf(false) }
+                var devicePolicy by remember {
+                    mutableStateOf(DevicePolicy.parse(prefs.getString("device-policy", null)))
+                }
+                // su 探测会 exec 子进程，放主线程会卡首帧，这里异步做，先按未 root 渲染。
+                val rootState by produceState(initialValue = RootState(rooted = false)) {
+                    value = withContext(Dispatchers.IO) { RootProbe.inspect() }
+                }
                 val config by app.config.state.collectAsState()
                 val console by app.console.state.collectAsState()
                 val tab = AppTab.entries[tabIndex.coerceIn(0, AppTab.entries.lastIndex)]
@@ -152,15 +168,10 @@ class MainActivity : ComponentActivity() {
                                 else -> "tab"
                             }) to tab,
                             transitionSpec = {
-                                if (targetState.first != "tab") {
-                                    (fadeIn(tween(220)) + slideInHorizontally(tween(300)) { it / 8 })
-                                        .togetherWith(fadeOut(tween(160)))
-                                } else {
-                                    (fadeIn(tween(240)) + slideInHorizontally(tween(300)) { -it / 10 })
-                                        .togetherWith(
-                                            fadeOut(tween(140)) + slideOutHorizontally(tween(240)) { it / 10 }
-                                        )
-                                }
+                                // 交叉淡入会把两个页面同时画在同一区域，跨页面同位置的
+                                // 标签/数值就会叠字（截图里的"系统小版本/qid.17"）。
+                                // 直接切换，不做重叠绘制。
+                                EnterTransition.None togetherWith ExitTransition.None
                             },
                             label = "page",
                             modifier = Modifier
@@ -198,6 +209,14 @@ class MainActivity : ComponentActivity() {
                                         AppTab.DEVICE -> DevicePage(
                                             caps = app.caps,
                                             config = config,
+                                            root = rootState,
+                                            policy = devicePolicy,
+                                            onPolicy = { device, mode ->
+                                                devicePolicy = devicePolicy.with(device, mode)
+                                                prefs.edit()
+                                                    .putString("device-policy", devicePolicy.serialize())
+                                                    .apply()
+                                            },
                                             themeMode = themeMode,
                                             onThemeMode = { mode ->
                                                 themeMode = mode

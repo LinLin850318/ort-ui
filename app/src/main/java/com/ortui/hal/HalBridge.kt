@@ -41,6 +41,8 @@ import kotlin.math.min
 class HalBridge(
     private val context: Context,
     private val dir: File,
+    /** 设备权限策略：DENY 的口不建、MOCK 的口只喂假数据。 */
+    private val policy: DevicePolicy = DevicePolicy(),
     private val onStatus: (String) -> Unit = {}
 ) {
 
@@ -51,6 +53,7 @@ class HalBridge(
 
     private var camera: CameraSource? = null
     private var sensors: SensorSource? = null
+    private var mockSensors: Thread? = null
     private var speaker: AudioTrack? = null
     private var microphone: AudioRecord? = null
 
@@ -60,13 +63,10 @@ class HalBridge(
     fun start() {
         if (!running.compareAndSet(false, true)) return
         dir.mkdirs()
-        listOf(
-            HalProtocol.CH_CONTROL,
-            HalProtocol.CH_AUDIO_OUT,
-            HalProtocol.CH_AUDIO_IN,
-            HalProtocol.CH_CAMERA,
-            HalProtocol.CH_SENSORS
-        ).forEach { channel -> startChannel(channel) }
+        // 控制口永远开；其余按策略裁剪，DENY 的通道连 socket 都不建，
+        // 客机在 /dev/virtio-ports 里根本看不到这个口。
+        (listOf(HalProtocol.CH_CONTROL) + policy.openChannels()).distinct()
+            .forEach { channel -> startChannel(channel) }
     }
 
     fun stop() {
@@ -124,7 +124,7 @@ class HalBridge(
             )
             report("${HalProtocol.channelName(id)}：客机已连接")
             when (id) {
-                HalProtocol.CH_AUDIO_IN -> startMicrophone()
+                HalProtocol.CH_AUDIO_IN -> if (!policy.mocks(GuestDevice.MIC)) startMicrophone()
                 HalProtocol.CH_SENSORS -> startSensors()
             }
         }
@@ -193,7 +193,15 @@ class HalBridge(
             HalProtocol.T_PING -> channels[frame.channel]?.send(HalProtocol.T_PONG, frame.payload)
             HalProtocol.T_BYE -> channels[frame.channel]?.close()
             HalProtocol.T_AUDIO_PCM -> play(frame.payload)
-            HalProtocol.T_CAMERA_REQUEST -> camera?.capture()
+            HalProtocol.T_CAMERA_REQUEST ->
+                if (policy.mocks(GuestDevice.CAMERA)) {
+                    channels[frame.channel]?.send(
+                        HalProtocol.T_ERROR,
+                        "camera:mock（策略要求模拟，未接真实相机）".toByteArray(Charsets.UTF_8)
+                    )
+                } else {
+                    camera?.capture()
+                }
             HalProtocol.T_ERROR -> report("客机报错：${String(frame.payload, Charsets.UTF_8)}")
             else -> Unit
         }
@@ -206,6 +214,7 @@ class HalBridge(
             PackageManager.PERMISSION_GRANTED
         return listOf(
             "proto=1",
+            "policy=" + policy.serialize().ifEmpty { "all-real" },
             "audio-out=48000/2/16",
             "audio-in=" + if (canRecord) "48000/1/16" else "denied",
             "camera=" + if (canCamera && cameraSupported()) "jpeg" else "off",
@@ -313,7 +322,27 @@ class HalBridge(
         (context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager) != null
 
     private fun startSensors() {
+        if (policy.mocks(GuestDevice.SENSORS)) {
+            startMockSensors()
+            return
+        }
         if (sensors == null) sensors = SensorSource().also { it.start() }
+    }
+
+    /** MOCK：通道开着，数据是恒定的假样本，让依赖传感器的应用能跑通。 */
+    private fun startMockSensors() {
+        if (mockSensors != null) return
+        val thread = Thread {
+            while (running.get()) {
+                val now = System.nanoTime()
+                channels[HalProtocol.CH_SENSORS]?.send(HalProtocol.T_SENSOR, policy.mockSensorSample(now))
+                Thread.sleep(200)
+            }
+        }
+        thread.isDaemon = true
+        mockSensors = thread
+        report("传感器：模拟模式（静止平放）")
+        thread.start()
     }
 
     private inner class SensorSource : SensorEventListener {
