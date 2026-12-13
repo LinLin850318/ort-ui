@@ -58,9 +58,11 @@ object ImportPartitions {
                         .any { it == k }
                 Choice(
                     key = k,
-                    label = k,
+                    // payload.bin 是一个整体，里面的 boot/system/vendor 在向导阶段列不出来，
+                    // 写清楚「全部」比只显示一个 payload 更像回事，也避免用户以为少解了分区。
+                    label = if (k == "payload") "全部系统分区（payload 内含 boot / system / vendor…）" else k,
                     sizeLabel = if (size > 0) com.ortui.model.human(size) else "—",
-                    critical = k in BOOT_CRITICAL,
+                    critical = k in BOOT_CRITICAL || k == "payload",
                     optional = optional,
                     selected = !optional
                 )

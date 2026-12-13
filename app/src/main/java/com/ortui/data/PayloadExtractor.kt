@@ -30,10 +30,15 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
     private data class Extent(val startBlock: Long, val numBlocks: Long)
     companion object {
         /** 超过这么久没有新字节就当卡死，而不是慢；测试里可以调小。 */
-        @Volatile internal var STALL_MS: Long = 12_000
+        @Volatile internal var STALL_MS: Long = 60_000
 
         /** 单个分区的总时长上限：慢可以，卡死不行。 */
-        @Volatile internal var PARTITION_BUDGET_MS: Long = 120_000
+        /**
+         * 单个分区的时间上限。vendor 的 system 有 3–4 GB，手机上解 XZ 要几分钟到十几分钟，
+         * 早期给 120 秒等于把大分区判死——分区没解出来，系统自然起不来。这里放到 15 分钟，
+         * 真的卡住由 [STALL_MS]（60 秒没有任何新字节）负责识别。
+         */
+        @Volatile internal var PARTITION_BUDGET_MS: Long = 900_000
 
         /**
          * 虚拟机不接基带/不看 dtbo 之外的私有固件：这些分区对启动没有任何作用，

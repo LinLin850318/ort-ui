@@ -235,10 +235,15 @@ class QemuVncActivity : ComponentActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val socket = java.io.File(cacheDir, "qmp-${image.id}.sock").apply {
+                // QEMU 的 unix socket 路径上限 108 字节：长 id 直接拼接会被 QEMU 拒绝，
+                // 换成一个短哈希名，长度稳定在 40 字节左右。
+                val shortId = Integer.toHexString(image.id.hashCode())
+                val socket = java.io.File(cacheDir, "q$shortId.sock").apply {
                     delete()
                     parentFile?.mkdirs()
                 }
+                // 上一次没退干净的 QEMU 可能还占着 5900，先清掉再选端口。
+                runCatching { QemuProcess(this@QemuVncActivity).reapOrphans() }
                 // 运行时读取策略与 root 状态：引擎不是界面开关，是启动路径的一部分。
                 val policy = com.ortui.hal.DevicePolicy.parse(
                     getSharedPreferences("ort-ui", MODE_PRIVATE).getString("device-policy", null)
@@ -268,17 +273,18 @@ class QemuVncActivity : ComponentActivity() {
                             venus, guestFile, vncPort = vncPort, gpu = gpu
                         )
                     val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
-                    // 等 RFB 端口真的起来再连，避免第一帧连不上就判失败。
-                    runCatching {
-                        repeat(40) {
-                            val ok = runCatching {
-                                java.net.Socket("127.0.0.1", vncPort).close()
-                                true
-                            }.getOrDefault(false)
-                            if (ok) return@repeat
-                            Thread.sleep(100)
-                        }
+                    // 等 RFB 端口真的起来再连：起来就立刻走，别空转满 4 秒。
+                    var rfbUp = false
+                    for (i in 0 until 60) {
+                        if (!proc.isAlive) break
+                        rfbUp = runCatching {
+                            java.net.Socket("127.0.0.1", vncPort).use { }
+                            true
+                        }.getOrDefault(false)
+                        if (rfbUp) break
+                        Thread.sleep(100)
                     }
+                    if (!rfbUp) Log.w(TAG, "venus: RFB $vncPort 未在 6s 内监听，仍尝试连接")
                     val reader = Thread {
                         proc.inputStream.bufferedReader().forEachLine { line ->
                             Log.i("venus", line)
@@ -365,6 +371,26 @@ class QemuVncActivity : ComponentActivity() {
                     if (client.isConnected()) startCapture(client)
                 }
                 Log.i(TAG, "QEMU command: ${config.commandLine()}")
+                // 进程起来不等于端口起来：先等 VNC 真正监听，否则客户端只会一直重连失败。
+                val vncReady = runCatching {
+                    QemuProcess(this@QemuVncActivity).awaitPort(handle)
+                }.getOrDefault(false)
+                if (!vncReady) {
+                    val diag = runCatching {
+                        QemuDiagnostics.write(this@QemuVncActivity, image, config, handle)
+                    }.getOrNull()
+                    val why = if (handle.running)
+                        "QEMU 在跑，但 ${handle.port} 端口没有监听"
+                    else
+                        "QEMU 已退出（${handle.exitCode()}）"
+                    Log.w(TAG, "vnc not ready: $why")
+                    withContext(Dispatchers.Main) {
+                        status.value = "$why · 诊断已保存：${diag?.absolutePath ?: "未生成"}"
+                        controlNote.value = handle.tail(3).joinToString(" · ").ifBlank { "QEMU 没有输出" }
+                        // VNC 没起来时把 QMP 直采打开：只要 QEMU 还活着，用户至少能看到画面。
+                        if (qmp?.isConnected() == true) captureOn.value = true
+                    }
+                }
                 startNative(handle.port)
             } catch (t: Throwable) {
                 Log.e(TAG, "failed to start VM", t)

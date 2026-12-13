@@ -57,6 +57,8 @@ fun DevicePage(
     onLaunchVenusDemo: () -> Unit = {}
 ) {
     val qemuReport by QemuSelfCheck.report.collectAsState()
+    val localContext = androidx.compose.ui.platform.LocalContext.current
+    val avfState = remember { com.ortui.vm.AvfProbe.inspect(localContext) }
     Column(
         Modifier
             .fillMaxSize()
@@ -130,6 +132,12 @@ fun DevicePage(
                 MetaRow("系统", "Android ${caps.release}")
                 HLine()
                 MetaRow("虚拟化", if (caps.kvmAvailable) "KVM / 硬件" else "TCG / 软件（无 /dev/kvm）")
+                HLine()
+                MetaRow(
+                    "AVF / pKVM",
+                    avfState.status,
+                    if (avfState.available) Jade else TextMuted
+                )
                 HLine()
                 MetaRow(
                     "QEMU",

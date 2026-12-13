@@ -134,7 +134,11 @@ class RomUnpacker(private val context: Context) {
                 extractor.onDiag = { f -> notes += "解包停滞诊断已保存：${f.absolutePath}" }
                 try {
                     val extracted = extractor.extract(
-                        only = only,
+                        // payload 内的分区在向导阶段根本列不出来（它是一整个文件），
+                        // 按勾选解会漏掉 system/vendor 之外的分区；这里一律全解，
+                        // 私有固件也不再默认丢掉，避免「分区不全所以起不来」。
+                        only = null,
+                        includeOptional = true,
                         onProgress = { message, pct -> onProgress(12 + pct * 55 / 100, message) },
                         isActive = { ctx.isActive }
                     )
