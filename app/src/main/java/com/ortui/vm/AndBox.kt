@@ -77,6 +77,26 @@ object AndBox {
         true
     }.getOrDefault(false)
 
+    /** 动态链接用例：guest 二进制的 PT_INTERP 是 /system/bin/linker64，宿主没有。 */
+    private fun runDyn(context: Context): String = runCatching {
+        val tool = prepare(context)
+        val root = boxRoot(context)
+        if (!bootstrapLinker(context)) return@runCatching "无 linker 种子"
+        val exe = File(root, "system/bin/dynhello")
+        if (!exe.isFile) {
+            context.assets.open("$ASSET_PREFIX/hello-dyn-arm64").use { input ->
+                exe.outputStream().use { output -> input.copyTo(output) }
+            }
+            exe.setExecutable(true, false)
+        }
+        val proc = ProcessBuilder(tool.absolutePath, root.absolutePath, "/system/bin/dynhello")
+            .redirectErrorStream(true)
+            .start()
+        val text = proc.inputStream.bufferedReader().readText().trim()
+        val code = proc.waitFor()
+        if (text.contains("DYN-OK")) "动态 OK" else "动态失败 $code · ${text.take(80)}"
+    }.getOrElse { "动态失败 · ${it.message}" }
+
     /**
      * 自检：盒子内只有 <root>/system/bin/hello，宿主没有这个路径。
      * 能打印 ANDBOX-OK 就说明路径改写与执行链路成立。
@@ -97,7 +117,8 @@ object AndBox {
                 .start()
             val text = proc.inputStream.bufferedReader().readText().trim()
             val code = proc.waitFor()
-            if (text.contains("ANDBOX-OK")) "可用 · $text" else "退出 $code · ${text.take(80)}"
+            val stat = if (text.contains("ANDBOX-OK")) "静态 OK" else "静态失败 $code · ${text.take(60)}"
+            "$stat · ${runDyn(context)}"
         }.getOrElse { "失败 · ${it.message}" }
     }
 }
