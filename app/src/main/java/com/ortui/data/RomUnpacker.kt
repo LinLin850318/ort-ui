@@ -43,6 +43,7 @@ class RomUnpacker(private val context: Context) {
         pkg: PackageInspector.InspectedPackage,
         packageFile: File,
         targetDir: File,
+        only: Set<String>? = null,
         onProgress: (Int, String) -> Unit
     ): Result {
         val workDir = File(targetDir, "unpacked").apply { mkdirs() }
@@ -50,11 +51,11 @@ class RomUnpacker(private val context: Context) {
         val lowerName = pkg.displayName.lowercase(Locale.US)
 
         when {
-            lowerName.endsWith(".ozip") -> unpackOzip(packageFile, workDir, notes, onProgress)
+            lowerName.endsWith(".ozip") -> unpackOzip(packageFile, workDir, notes, only, onProgress)
             lowerName.endsWith(".ipsw") -> throw RomImportException(
                 "iOS 固件 .ipsw 不能在本应用运行：本应用不做 iOS 虚拟化。可用爱思助手（i4Tools）查看/导出固件，但无法启动。"
             )
-            PackageInspector.isZip(packageFile) -> unpackZip(packageFile, workDir, notes, onProgress)
+            PackageInspector.isZip(packageFile) -> unpackZip(packageFile, workDir, notes, only, onProgress)
             PackageInspector.isTarLike(packageFile) -> unpackTar(packageFile, workDir, notes, onProgress)
             else -> {
                 onProgress(30, "写入单文件镜像")
@@ -106,6 +107,7 @@ class RomUnpacker(private val context: Context) {
         file: File,
         workDir: File,
         notes: MutableList<String>,
+        only: Set<String>?,
         onProgress: (Int, String) -> Unit
     ) {
         ZipOpen.open(file).use { zip ->
@@ -131,6 +133,7 @@ class RomUnpacker(private val context: Context) {
                 val extractor = PayloadExtractor(payloadFile, workDir)
                 try {
                     val extracted = extractor.extract(
+                        only = only,
                         onProgress = { message, pct -> onProgress(12 + pct * 55 / 100, message) },
                         isActive = { ctx.isActive }
                     )
@@ -177,6 +180,10 @@ class RomUnpacker(private val context: Context) {
                 val name = entry.name
                 val lowerName = name.lowercase(Locale.US)
                 if (!PackageInspector.isImageEntry(name)) return@forEach
+                // 用户勾掉的分区不解，省一次 GB 级写入与一次卡死可能。
+                if (only != null && ImportPartitions.key(name) !in only &&
+                    name.substringAfterLast('/').substringBeforeLast('.').lowercase(Locale.US) !in only
+                ) return@forEach
                 if (lowerName.endsWith("payload.bin") || lowerName.endsWith(".transfer.list") ||
                     lowerName.contains(".new.dat")
                 ) return@forEach
@@ -227,6 +234,7 @@ class RomUnpacker(private val context: Context) {
         file: File,
         workDir: File,
         notes: MutableList<String>,
+        only: Set<String>?,
         onProgress: (Int, String) -> Unit
     ) {
         onProgress(10, "解密 OPPO .ozip")
@@ -239,7 +247,7 @@ class RomUnpacker(private val context: Context) {
             (if (decrypted.sha1Verified) "，SHA-1 校验通过" else "，头部无 SHA-1，未做哈希校验") + "）"
         if (decrypted.zip) {
             onProgress(40, "解包解密后的 zip")
-            unpackZip(decrypted.output, workDir, notes, onProgress)
+            unpackZip(decrypted.output, workDir, notes, only, onProgress)
             decrypted.output.delete()
         } else {
             val target = File(workDir, "ozip-decrypted.img")

@@ -20,6 +20,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "aurora.h"
+#include "a3d.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -158,6 +159,24 @@ static asurf *g_fb;             /* 扫描输出的合成目标 */
 static vnc_server *g_vnc;
 static uint32_t g_scanout_res;
 static uint64_t g_gpu_frames;
+static a3d_ctx *g_a3d;          /* 3D 管线：和 2D 共用同一块扫描输出 */
+static atex g_a3d_tex;
+
+static a3d_ctx *a3d_ensure(void)
+{
+    if (!g_fb) return NULL;
+    if (!g_a3d) {
+        g_a3d = a3d_new(g_fb, g_fb->w, g_fb->h);
+        if (g_a3d) a3d_clear(g_a3d, 0xff000000, 1.0f);
+    }
+    return g_a3d;
+}
+
+/* 3D 命令直接改扫描输出，画完就把脏矩形推给 VNC。 */
+static void a3d_flush(void)
+{
+    if (g_fb) vnc_dirty(g_vnc, 0, 0, g_fb->w, g_fb->h);
+}
 
 static gpu_res_t *res_find(uint32_t id, int create, uint32_t w, uint32_t h, uint32_t fmt)
 {
@@ -298,10 +317,102 @@ static uint32_t gpu_ctrl(vdev_t *d)
     }
     case 0x0107:                               /* DETACH_BACKING */
         break;
-    case 0x0108:                               /* GET_CAPSET_INFO */
+    case 0x0108: {                             /* GET_CAPSET_INFO：广告 virgl + Aurora3D */
         resp_type = 0x1102;
         rlen = 24 + 16;
+        uint32_t capset = 1, ver = 1, size = 0x1000;   /* VIRGL capset */
+        memcpy(resp + 24, &capset, 4);
+        memcpy(resp + 28, &ver, 4);
+        memcpy(resp + 32, &size, 4);
+        uint32_t a3 = 0x3d;                            /* AURORA3D 私有 capset */
+        memcpy(resp + 36, &a3, 4);
         break;
+    }
+    /* ---- Aurora3D：走同一块扫描输出，不需要 GL ---- */
+    case 0x3D01: {                             /* CLEAR(color, depth) */
+        uint32_t color; uint32_t depth_bits;
+        memcpy(&color, cmd + 24, 4);
+        memcpy(&depth_bits, cmd + 28, 4);
+        float dz = (float)(int32_t)depth_bits / 2147483648.0f;
+        a3d_ctx *c = a3d_ensure();
+        if (c) { a3d_clear(c, color, dz); a3d_flush(); }
+        break;
+    }
+    case 0x3D02: {                             /* SET_MVP：16 个 float */
+        a3d_ctx *c = a3d_ensure();
+        if (c && clen >= 24 + 64) {
+            amat4 m;
+            memcpy(m.m, cmd + 24, 64);
+            a3d_set_mvp(c, &m);
+        }
+        break;
+    }
+    case 0x3D03: {                             /* SET_LIGHT(dir xyz, ambient) */
+        a3d_ctx *c = a3d_ensure();
+        if (c && clen >= 24 + 16) {
+            float d[3], amb;
+            memcpy(d, cmd + 24, 12);
+            memcpy(&amb, cmd + 36, 4);
+            a3d_set_light(c, d, amb, 0xffffffff);
+        }
+        break;
+    }
+    case 0x3D04: {                             /* SET_TEXTURE(guest_addr, w, h) */
+        uint64_t addr; uint32_t w, h;
+        memcpy(&addr, cmd + 24, 8);
+        memcpy(&w, cmd + 32, 4);
+        memcpy(&h, cmd + 36, 4);
+        a3d_ctx *c = a3d_ensure();
+        if (c && w > 0 && h > 0 && w <= 512 && h <= 512) {
+            uint32_t *px = malloc((size_t)w * h * 4);
+            if (px) {
+                uint8_t *src = g2h(addr, (uint64_t)w * h * 4);
+                if (src) {
+                    for (uint32_t i = 0; i < w * h; i++) {
+                        px[i] = 0xff000000u | ((uint32_t)src[i * 4 + 0] << 16) |
+                                ((uint32_t)src[i * 4 + 1] << 8) | src[i * 4 + 2];
+                    }
+                    g_a3d_tex.w = (int)w;
+                    g_a3d_tex.h = (int)h;
+                    g_a3d_tex.px = px;
+                    a3d_set_texture(c, &g_a3d_tex);
+                }
+            }
+        }
+        break;
+    }
+    case 0x3D05: {                             /* DRAW(顶点数, 每顶点 12 float) */
+        uint32_t n;
+        memcpy(&n, cmd + 24, 4);
+        a3d_ctx *c = a3d_ensure();
+        size_t need = 28 + (size_t)n * 48;
+        if (c && n >= 3 && n <= 60 && clen >= need) {
+            a3d_vertex *v = calloc(n, sizeof(a3d_vertex));
+            if (v) {
+                const float *f = (const float *)(cmd + 28);
+                for (uint32_t i = 0; i < n; i++) {
+                    const float *b = f + i * 12;
+                    v[i].pos[0] = b[0]; v[i].pos[1] = b[1]; v[i].pos[2] = b[2]; v[i].pos[3] = 1.0f;
+                    v[i].nrm[0] = b[3]; v[i].nrm[1] = b[4]; v[i].nrm[2] = b[5];
+                    v[i].uv[0] = b[6]; v[i].uv[1] = b[7];
+                    v[i].col[0] = b[8]; v[i].col[1] = b[9]; v[i].col[2] = b[10]; v[i].col[3] = b[11];
+                }
+                a3d_draw_triangles(c, v, (int)n);
+                free(v);
+                a3d_flush();
+            }
+        }
+        break;
+    }
+    case 0x3D06: {                             /* VIRGL_SUBMIT：virgl-lite 命令流 */
+        a3d_ctx *c = a3d_ensure();
+        if (c && clen > 24) {
+            int miss = 0;
+            a3d_virgl_exec(c, (const uint32_t *)(cmd + 24), (int)((clen - 24) / 4), &miss);
+            a3d_flush();
+        }
+        break;
+    }
     default:
         resp_type = 0x1202;                    /* ERR_INVALID_PARAM */
         break;

@@ -492,3 +492,12 @@ Kotlin 侧 `vm/VenusEngine.kt`（binary/available/command/isRunnableGuest/elfPro
   下次报障能直接定位是哪种 op。
 - `modem` / `modem_ab` / `mdtp` / `tz` / `xbl` / `aop` 等私有固件默认整体跳过
   （虚拟机不接基带，这些分区对启动无用），需要时 `includeOptional = true`。
+
+## vc68 · 导入向导 + Aurora3D
+
+- 导入改成四步向导：选包 → 选分区 → 解包 → 完成。体检与解包拆成 `RomImporter.prepare()` / `run()`，体检阶段一个字节都不解，分区清单由包内条目生成（A/B 槽位合并成一行，boot/init_boot/system/super 标「启动必需」，modem 一类的私有固件标「可跳过」且默认不勾）。
+- 导入挂到应用级 `ImportCenter`：解包跑在进程作用域，不再是页面的 `rememberCoroutineScope`，因此切 Tab、回桌面都不中断；任何页面底部有进度胶囊，点一下回向导。分区勾选状态也留在 `ImportCenter`，退出向导再进来不丢。
+- `RomUnpacker.unpack(..., only)` 贯通到 payload 与 zip 条目两级：勾掉的分区不解、不写盘。
+- Aurora3D（`native/aurora/a3d.{c,h}`）：自研着色器 VM（16 个 vec4 寄存器、MOV/IMM/MUL/ADD/MAD/DP3/DP4/NRM/SAMPLE/LERP/POW/MAX/MIN）、六平面齐次裁剪、透视校正光栅、深度缓冲、双线性 + repeat 纹理采样、Blinn-Phong 顶点光照、alpha 混合、背面剔除。
+- virgl-lite：按 `(长度<<16)|命令号` 解析 virtio-gpu 的 3D 命令流，CLEAR/VIEWPORT/FRAMEBUFFER/CREATE/BIND 记执行，DRAW_VBO/BLIT/COPY_REGION 记不支持数（没有 TGSI 翻译，不假装成功）。
+- Venus 控制面新增 3D 段：GET_CAPSET_INFO 广告 virgl + Aurora3D capset；CLEAR / SET_MVP / SET_LIGHT / SET_TEXTURE / DRAW / VIRGL_SUBMIT 直接画进扫描输出并推 VNC。自检场景 `cs=8d6f6b61`（640×360，旋转立方体 + 地面 + 棋盘纹理）。

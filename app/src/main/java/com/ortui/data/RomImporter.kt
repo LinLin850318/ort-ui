@@ -32,12 +32,27 @@ class RomImporter(
     private val repo: RomRepository
 ) {
 
-    suspend fun import(
+    /** 体检完成、尚未解包的导入：分区选择与后台解包都基于它。 */
+    data class Prepared(
+        val id: String,
+        val name: String,
+        val ext: String,
+        val display: String,
+        val targetDir: File,
+        val working: File,
+        val pkg: PackageInspector.InspectedPackage,
+        val match: ProfileMatch?,
+        val entries: List<String>,
+        internal val temp: File,
+        internal val decrypted: File?
+    )
+
+    /** 第一步：拷贝 + 体检 + 机型匹配。只做这些，不写分区镜像。 */
+    suspend fun prepare(
         uri: Uri,
         profiles: List<DeviceProfile> = emptyList(),
-        onProgress: (Int, String) -> Unit,
-        onPackage: (PackageInspector.InspectedPackage, ProfileMatch?) -> Unit = { _, _ -> }
-    ): SystemImage = withContext(Dispatchers.IO) {
+        onProgress: (Int, String) -> Unit = { _, _ -> }
+    ): Prepared = withContext(Dispatchers.IO) {
         val display = displayName(uri)
         val ext = display.substringAfterLast('.', "").lowercase(Locale.US)
         val name = display.substringBeforeLast('.').ifBlank { "system-image" }
@@ -47,7 +62,7 @@ class RomImporter(
         var decrypted: File? = null
 
         onProgress(2, "读取 $display")
-        copyToTemp(uri, temp) { pct -> onProgress(2 + pct * 8 / 100, "复制到临时区 ${pct}%") }
+        copyToTemp(uri, temp) { pct -> onProgress(2 + pct * 8 / 100, "复制到临时区 $pct%") }
 
         try {
             coroutineContext.ensureActive()
@@ -66,11 +81,6 @@ class RomImporter(
                     inspectName = display.substringBeforeLast('.') +
                         if (result.zip) ".zip" else ".img"
                     pkg = inspector.inspect(working, inspectName, working.length())
-                    onProgress(
-                        14,
-                        "OZIP 已解密（${result.format.label}" +
-                            (if (result.sha1Verified) "，SHA-1 校验通过" else "") + "）"
-                    )
                 } catch (e: OzipDecryptor.OzipException) {
                     throw RomImportException("无法解密 OPPO .ozip：${e.message}")
                 }
@@ -80,12 +90,10 @@ class RomImporter(
                     "OPPO 的 .ozip 仍无法解密；请使用 OPPO 官方工具，或导入已解包的 fastboot/卡刷包。"
                 )
                 pkg.type == PackageType.IPSW -> throw RomImportException(
-                    "Apple 固件 .ipsw 不在这里解包：iOS 请到 Apple 页用内置 iDroid 下载安装；iPadOS 请选择已解包的固件目录（System/cryptex/DeviceTree）安装；设备树只带 iPhone14,7 与 iPad17,1，Mac 固件不再支持。"
+                    "Apple 固件 .ipsw 不在这里解包：iOS 请到 Apple 页用内置 iDroid 下载安装；iPadOS 请选择已解包的固件目录安装。"
                 )
             }
             val match = inspector.match(pkg, profiles)
-            onPackage(pkg, match)
-
             if (pkg.estimatedUnpacked > 0) {
                 val need = pkg.estimatedUnpacked + 256L * 1024 * 1024
                 val free = repo.libraryDir().usableSpace
@@ -93,41 +101,57 @@ class RomImporter(
                     "空间不足：预计需要 ${com.ortui.model.human(need)}，当前可用 ${com.ortui.model.human(free)}"
                 )
             }
+            val entries = pkg.entries.map { it.name }
+            onProgress(13, "体检完成 · ${pkg.type.label}")
+            Prepared(id, name, ext, display, targetDir, working, pkg, match, entries, temp, decrypted)
+        } catch (e: Exception) {
+            temp.delete()
+            decrypted?.delete()
+            throw e
+        }
+    }
 
-            onProgress(14, "开始解包 ${pkg.type.label}")
-            val result = RomUnpacker(context).unpack(pkg, working, targetDir) { pct, message ->
+    /**
+     * 第二步：按用户勾选解包并登记。挂在应用级作用域里跑，切页面不会取消；
+     * [only] 为 null 表示按包内默认可启动分区全解。
+     */
+    suspend fun run(
+        p: Prepared,
+        only: Set<String>? = null,
+        onProgress: (Int, String) -> Unit
+    ): SystemImage = withContext(Dispatchers.IO) {
+        try {
+            coroutineContext.ensureActive()
+            onProgress(14, "开始解包 ${p.pkg.type.label}")
+            val result = RomUnpacker(context).unpack(p.pkg, p.working, p.targetDir, only) { pct, message ->
                 onProgress(14 + pct * 72 / 100, message)
             }
-            // A pure Google GSI has only system.img and no boot.img. It is still a real
-            // image and must appear in the library, with its missing launch condition shown
-            // on BootActivity; it must not be deleted as a failed import.
-            val bootFile = result.bootDisk.takeIf { it.isNotBlank() }?.let { File(targetDir, it) }
-                ?: result.images.firstOrNull()?.path?.let { File(targetDir, it) }
+            val bootFile = result.bootDisk.takeIf { it.isNotBlank() }?.let { File(p.targetDir, it) }
+                ?: result.images.firstOrNull()?.path?.let { File(p.targetDir, it) }
             if (bootFile == null || !bootFile.isFile) {
-                targetDir.deleteRecursively()
+                p.targetDir.deleteRecursively()
                 throw RomImportException(
                     "解包完成但没有可登记的分区镜像。" + result.notes.joinToString("；").ifBlank {
-                        "请确认包内包含 boot.img + system/vendor 分区、完整磁盘镜像或 ISO。"
+                        "请确认勾选的分区里有 boot.img 或 system/vendor。"
                     }
                 )
             }
             onProgress(88, "计算 SHA-256")
             val sha = sha256(bootFile) { pct -> onProgress(88 + pct * 8 / 100, "校验 SHA-256 $pct%") }
 
-            val files = targetDir.walkTopDown().filter { it.isFile }
-                .map { it.relativeTo(targetDir).path }.toList()
-            val totalSize = targetDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            // 读镜像内部：build.prop 决定它是 Android 还是 OHOS，也决定 vendor 里有没有 HDF。
+            val files = p.targetDir.walkTopDown().filter { it.isFile }
+                .map { it.relativeTo(p.targetDir).path }.toList()
+            val totalSize = p.targetDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             val inside = ImageContents.inspect(
                 system = result.images.firstOrNull { it.name.startsWith("system", true) }
-                    ?.let { File(targetDir, it.path) },
+                    ?.let { File(p.targetDir, it.path) },
                 vendor = result.images.firstOrNull { it.name.startsWith("vendor", true) }
-                    ?.let { File(targetDir, it.path) }
+                    ?.let { File(p.targetDir, it.path) }
             )
-            val kind = kindFor(pkg, result, bootFile, inside)
-            val matchLine = match?.summary ?: "未匹配到机型"
+            val kind = kindFor(p.pkg, result, bootFile, inside)
+            val matchLine = p.match?.summary ?: "未匹配到机型"
             val note = buildString {
-                append(pkg.type.label)
+                append(p.pkg.type.label)
                 append(" · 启动镜像 ").append(result.bootDisk.ifBlank { "缺失 boot.img（可在启动条件页提取）" })
                 append("\n").append(matchLine)
                 if (result.notes.isNotEmpty()) append("\n").append(result.notes.joinToString("；"))
@@ -136,38 +160,49 @@ class RomImporter(
             }
 
             val image = SystemImage(
-                id = id,
-                name = name,
+                id = p.id,
+                name = p.name,
                 kind = kind,
-                arch = archFor(pkg, bootFile),
-                format = ext.ifBlank { "bin" },
+                arch = archFor(p.pkg, bootFile),
+                format = p.ext.ifBlank { "bin" },
                 sizeBytes = totalSize,
                 sha256 = sha,
                 importedAt = System.currentTimeMillis(),
-                dir = targetDir.absolutePath,
+                dir = p.targetDir.absolutePath,
                 bootDisk = result.bootDisk,
                 files = files,
                 bootable = result.bootDisk.isNotBlank(),
                 note = note,
-                packageType = pkg.type.name,
-                matchedDevice = match?.profile?.title.orEmpty(),
+                packageType = p.pkg.type.name,
+                matchedDevice = p.match?.profile?.title.orEmpty(),
                 verifySummary = matchLine,
                 unpacked = true
             )
-            onProgress(100, "完成 · ${com.ortui.model.human(totalSize)} · ${pkg.type.label}")
+            onProgress(100, "完成 · ${com.ortui.model.human(totalSize)} · ${p.pkg.type.label}")
             repo.upsert(image)
             image
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) {
-                targetDir.deleteRecursively()
+                p.targetDir.deleteRecursively()
                 throw e
             }
-            if (targetDir.exists() && targetDir.listFiles().isNullOrEmpty()) targetDir.delete()
             throw e
         } finally {
-            temp.delete()
-            decrypted?.delete()
+            p.temp.delete()
+            p.decrypted?.delete()
         }
+    }
+
+    /** 老入口：体检 + 全量解包一次做完（市场页与脚本仍用它）。 */
+    suspend fun import(
+        uri: Uri,
+        profiles: List<DeviceProfile> = emptyList(),
+        onProgress: (Int, String) -> Unit,
+        onPackage: (PackageInspector.InspectedPackage, ProfileMatch?) -> Unit = { _, _ -> }
+    ): SystemImage {
+        val prepared = prepare(uri, profiles) { pct, msg -> onProgress(pct * 13 / 100, msg) }
+        onPackage(prepared.pkg, prepared.match)
+        return run(prepared, null) { pct, msg -> onProgress(pct, msg) }
     }
 
     private fun kindFor(

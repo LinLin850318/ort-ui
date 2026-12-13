@@ -62,74 +62,20 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
-fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
+fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit, onOpenLibrary: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val main = remember { Handler(Looper.getMainLooper()) }
     val config by app.config.state.collectAsState()
 
-    var running by remember { mutableStateOf(false) }
-    var progress by remember { mutableStateOf(0) }
-    var progressText by remember { mutableStateOf("") }
-    var report by remember { mutableStateOf("") }
-    var pkg by remember { mutableStateOf<PackageInspector.InspectedPackage?>(null) }
-    var match by remember { mutableStateOf<ProfileMatch?>(null) }
-    var lastImage by remember { mutableStateOf<SystemImage?>(null) }
-    var job by remember { mutableStateOf<Job?>(null) }
-    var advanced by remember { mutableStateOf(false) }
     var overwriteConfig by remember { mutableStateOf(false) }
-
+    var advanced by remember { mutableStateOf(false) }
     var mVendor by remember { mutableStateOf("") }
     var mModel by remember { mutableStateOf("") }
     var mCodename by remember { mutableStateOf("") }
     var mOsVersion by remember { mutableStateOf("") }
     var mFingerprint by remember { mutableStateOf("") }
     var manualResult by remember { mutableStateOf<ProfileMatch?>(null) }
-
-    val pickRom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        running = true
-        progress = 0
-        progressText = "准备中"
-        report = ""
-        pkg = null
-        match = null
-        lastImage = null
-        job = scope.launch {
-            try {
-                val image = RomImporter(context, app.repo).import(
-                    uri = uri,
-                    profiles = config.profiles,
-                    onProgress = { pct, message ->
-                        main.post {
-                            progress = pct
-                            progressText = message
-                        }
-                    },
-                    onPackage = { inspected, matched ->
-                        main.post {
-                            pkg = inspected
-                            match = matched
-                        }
-                    }
-                )
-                lastImage = image
-                report = "导入完成 · ${image.name} · ${image.kind.label} · ${image.bootDisk.ifBlank { "无主引导文件" }}"
-            } catch (e: CancellationException) {
-                report = "已取消"
-                throw e
-            } catch (e: Exception) {
-                report = "导入失败：${e.message ?: e.javaClass.simpleName}"
-            } finally {
-                running = false
-                progressText = ""
-                job = null
-            }
-        }
-    }
 
     val pickConfig = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) app.config.importUserConfig(uri, overwriteConfig)
@@ -142,42 +88,8 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .padding(bottom = 18.dp)
     ) {
-        GlassPanel(Modifier.fillMaxWidth(), accent = Jade) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    Modifier
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Jade.copy(alpha = 0.10f))
-                        .border(1.dp, Jade.copy(alpha = 0.24f), RoundedCornerShape(18.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    androidx.compose.foundation.Image(
-                        imageVector = CouiIcons.Filled.CloudData,
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp),
-                        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Jade)
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                BasicText(
-                    "选择系统包",
-                    style = TextStyle(color = TextMain, fontSize = 18.sp, lineHeight = 24.8.sp, fontWeight = FontWeight.SemiBold)
-                )
-                Spacer(Modifier.height(4.dp))
-                BasicText(
-                    "ZIP · IMG · TAR · ISO · QCOW2 · VHD · IPSW · OZIP",
-                    style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace, letterSpacing = 0.7.sp)
-                )
-                Spacer(Modifier.height(16.dp))
-                ActionButton(
-                    text = if (running) "导入中" else "选择文件",
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !running,
-                    onClick = { pickRom.launch(arrayOf("*/*")) }
-                )
-            }
-        }
+        ImportWizard(app, onOpenLibrary = onOpenLibrary)
+        Spacer(Modifier.height(12.dp))
 
         var gsiApi by rememberSaveable { mutableStateOf(17) }
         var bootUri by remember { mutableStateOf<String?>(null) }
@@ -302,98 +214,6 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                 if (pairLine.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     BasicText(pairLine, style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp))
-                }
-            }
-        }
-
-        if (running) {
-            Spacer(Modifier.height(10.dp))
-            GlassPanel(Modifier.fillMaxWidth()) {
-                Column {
-                    Row {
-                        BasicText(
-                            "$progress%",
-                            style = TextStyle(color = Jade, fontSize = 16.sp, lineHeight = 22.1.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                        )
-                        Spacer(Modifier.weight(1f))
-                        BasicText(
-                            progressText,
-                            style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    OrtProgressBar(progress)
-                    Spacer(Modifier.height(10.dp))
-                    ActionButton(
-                        text = "取消",
-                        modifier = Modifier.fillMaxWidth(),
-                        primary = false,
-                        onClick = { job?.cancel() }
-                    )
-                }
-            }
-        }
-
-        pkg?.let { inspected ->
-            SectionLabel("包", inspected.type.label)
-            GlassPanel(Modifier.fillMaxWidth()) {
-                Column {
-                    MetaRow("来源", inspected.vendorGuess.ifBlank { "未知" })
-                    MetaRow("解包后", human(inspected.estimatedUnpacked))
-                    MetaRow("镜像", "${inspected.images.size} 个")
-                    if (inspected.images.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        BasicText(
-                            inspected.images.take(4).joinToString("  ·  ") { "${it.name} ${human(it.size)}" },
-                            style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp)
-                        )
-                    }
-                }
-            }
-        }
-
-        match?.let { matched ->
-            Spacer(Modifier.height(10.dp))
-            GlassPanel(Modifier.fillMaxWidth(), accent = if (matched.matched) Jade else Color.Transparent) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        BasicText(
-                            if (matched.matched) matched.profile.title else "未匹配机型",
-                            style = TextStyle(color = TextMain, fontSize = 13.sp, lineHeight = 17.9.sp, fontWeight = FontWeight.Medium)
-                        )
-                        BasicText(
-                            matched.summary,
-                            style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp)
-                        )
-                    }
-                    StatusChip(if (matched.matched) "MATCH" else "UNKNOWN", active = matched.matched, warn = !matched.matched)
-                }
-            }
-        }
-
-        if (report.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
-            GlassPanel(Modifier.fillMaxWidth()) {
-                Column {
-                    BasicText(
-                        report,
-                        style = TextStyle(color = TextMain, fontSize = 12.sp, lineHeight = 18.sp)
-                    )
-                    lastImage?.let { image ->
-                        Spacer(Modifier.height(10.dp))
-                        ActionButton(
-                            text = "启动并打开控制台",
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                if (QemuLocator.hasAny(context)) {
-                                    QemuVncActivity.open(context, image.id)
-                                } else {
-                                    app.console.start(image, match?.profile)
-                                    onOpenConsole()
-                                }
-                            }
-                        )
-                    }
                 }
             }
         }

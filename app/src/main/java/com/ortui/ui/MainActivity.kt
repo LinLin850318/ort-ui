@@ -193,6 +193,7 @@ class MainActivity : ComponentActivity() {
                                         .widthIn(max = 720.dp)
                                         .fillMaxSize()
                                 ) {
+                                ImportBanner(onOpenImport = { tabIndex = AppTab.IMPORT.ordinal })
                                 if (overlay == "console") {
                                     ConsolePage(app, onClose = { consoleOpen = false })
                                 } else if (overlay == "market") {
@@ -249,10 +250,15 @@ class MainActivity : ComponentActivity() {
                                             onMarket = { marketOpen = true },
                                             onManage = { vmManageOpen = true }
                                         )
-                                        AppTab.IMPORT -> ImportPage(app) { consoleOpen = true }
+                                        AppTab.IMPORT -> ImportPage(
+                                            app,
+                                            onOpenConsole = { consoleOpen = true },
+                                            onOpenLibrary = { tabIndex = AppTab.LIBRARY.ordinal }
+                                        )
                                         AppTab.SUPPORT -> SupportPage(config)
                                     }
                                 }
+                                ImportBanner(onOpenImport = { tabIndex = AppTab.IMPORT.ordinal })
                                 }
                             }
                         }
