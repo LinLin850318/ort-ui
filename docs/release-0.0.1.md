@@ -289,3 +289,10 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 - 协议与接线写进 `docs/hal-bridge.md`；新增 `HalProtocolTest` 7 条、`QemuHalArgsTest` 3 条，总计 222 条用例通过。
 - 明确边界：客机侧仍需要 `audio.primary.ortui.so`、camera provider、sensor HAL 三个 AOSP 模块按该协议实现（要对着客机 AOSP 源码树编），宿主端与协议已经固定，后续不用再改 QEMU。
 
+## vc29（0.0.1）
+
+- 新增 `VmManager`：删除、重置数据、导出备份（zip，可选含用户数据）、导入备份（拒绝 `../` 越界）、复制（带镜像与精简清单，不含用户数据）、保留数据重装、精简/恢复组件清单、内容导入导出、概览与镜像指纹。
+- 新增 `VmTuning` + `PortForward`：端口映射进 slirp `hostfwd`，共享文件夹走 `-virtfs`（挂载点 `ortui_share`），SELinux 进 `-append androidboot.selinux=`，分辨率进 `virtio-gpu` 的 `xres/yres`，网络开关写 `androidboot.ortui.network=off`；DPI / build.prop / GLES / 剪贴板 / 通知 / 代理落在 `buildPropOverrides()` 供客机读取。
+- 新增 `VmManagerTest` 11 条、`VmTuningTest` 8 条，总计 241 条用例通过。
+- 未做：管理 UI 页面、客机侧读取 `ortui.*` 的 init 与 HAL 模块、宿主内核引擎（容器运行时）。
+

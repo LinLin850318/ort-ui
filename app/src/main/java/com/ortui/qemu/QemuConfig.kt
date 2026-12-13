@@ -53,7 +53,9 @@ data class QemuConfig(
     /** 图形设备路线；AUTO 沿用按镜像类型自动挑选的历史行为。 */
     val gpuRoute: GpuRoute = GpuRoute.AUTO,
     /** 客机 HAL 桥：每个通道一条 virtio-serial 口，走应用自己开的 unix socket。 */
-    val halPorts: List<HalPort> = emptyList()
+    val halPorts: List<HalPort> = emptyList(),
+    /** 一台虚拟机的可调项（端口映射、共享目录、SELinux、分辨率…）。 */
+    val tuning: VmTuning = VmTuning()
 ) {
     val isX86: Boolean get() = systemBinary.endsWith("x86_64")
 
@@ -102,6 +104,9 @@ data class QemuConfig(
         add(buildString {
             append("user,id=net0")
             if (adbPort > 0) append(",hostfwd=tcp:127.0.0.1:$adbPort-:5555")
+            tuning.portForwards
+                .filter { it.hostPort != adbPort }
+                .forEach { append("," + it.toHostFwd()) }
         })
         add("-device")
         add(if (isX86) "e1000,netdev=net0" else "virtio-net-pci,netdev=net0")
@@ -120,11 +125,15 @@ data class QemuConfig(
             //  VIRTIO_VGA 统一走 virtio-vga，同时提供 VGA 兼容面
             // ramfb 让 UEFI 在加载 virtio-gpu 驱动前就能出画面，避免刚连上
             // VNC 时只看到 "Display output is not active."。
-            val device = when (route) {
+            var device = when (route) {
                 GpuRoute.VIRTIO_GPU -> "virtio-gpu-pci,ramfb=on"
                 GpuRoute.VIRTIO_VGA -> "virtio-vga"
                 GpuRoute.AUTO ->
                     if (androidBoot && androidGsi) "virtio-vga" else "virtio-gpu-pci,ramfb=on"
+            }
+            tuning.displaySize()?.let { (w, h) ->
+                // virtio-gpu 支持固定 EDID 尺寸；客机据此选分辨率，不再被宿主机缩放。
+                if (device.startsWith("virtio-gpu")) device += ",xres=$w,yres=$h"
             }
             add("-device"); add(device)
         }
@@ -148,10 +157,15 @@ data class QemuConfig(
             add("-device")
             add("virtio-blk-pci,drive=$id,serial=${part.name}")
         }
+        addAll(tuning.shareArgs)
         kernel?.let {
             add("-kernel"); add(it.absolutePath)
             initrd?.let { ramdisk -> add("-initrd"); add(ramdisk.absolutePath) }
-            kernelAppend?.let { append -> add("-append"); add(append) }
+            val extra = tuning.appendExtra()
+            val merged = listOfNotNull(kernelAppend, extra).joinToString(" ").trim()
+            if (merged.isNotEmpty()) {
+                add("-append"); add(merged)
+            }
         }
         serialLog?.let {
             add("-serial"); add("file:${it.absolutePath}")
