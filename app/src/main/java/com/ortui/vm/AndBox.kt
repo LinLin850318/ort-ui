@@ -67,6 +67,13 @@ object AndBox {
         return File(dir, "binder.sock")
     }
 
+    /** guest 的 libbinder 用这个 so 顶掉 ioctl，走我们自己的中继。 */
+    fun binderShim(context: Context): File = install(context, "libbindershim-arm64.so")
+
+    /** SurfaceFlinger 事务代理的 socket，guest 侧的 QUEUE_BUFFER 走这里。 */
+    fun surfaceSocket(context: Context): File =
+        File(context.filesDir, "andbox/surface.sock")
+
     /** 显示通路自检：fb0 能建、能导成 PPM，说明 guest 画的东西宿主看得见。 */
     fun displayTest(context: Context): String = runCatching {
         prepare(context)
