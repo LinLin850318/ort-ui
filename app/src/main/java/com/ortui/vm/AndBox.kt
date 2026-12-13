@@ -46,6 +46,11 @@ object AndBox {
         if (!File(root, "dev/__properties__/properties_serial").isFile) {
             runCatching { ProcessBuilder(prop.absolutePath, root.absolutePath).start().waitFor() }
         }
+        runCatching {
+            val sp = install(context, "sepolicy-arm64")
+            if (!File(root, "system/etc/selinux/plat_file_contexts").isFile)
+                ProcessBuilder(sp.absolutePath, root.absolutePath).start().waitFor()
+        }
         val fb = install(context, "fbtool-arm64")
         if (!File(root, "dev/graphics/fb0").isFile) {
             runCatching {
@@ -54,6 +59,12 @@ object AndBox {
             }
         }
         return tool
+    }
+
+    /** binder 中继：guest 侧 libbinder 的出口，起在盒子目录下。 */
+    fun binderSocket(context: Context): File {
+        val dir = File(context.filesDir, "andbox").apply { mkdirs() }
+        return File(dir, "binder.sock")
     }
 
     /** 显示通路自检：fb0 能建、能导成 PPM，说明 guest 画的东西宿主看得见。 */
@@ -142,7 +153,8 @@ object AndBox {
             val text = proc.inputStream.bufferedReader().readText().trim()
             val code = proc.waitFor()
             val stat = if (text.contains("ANDBOX-OK")) "静态 OK" else "静态失败 $code · ${text.take(60)}"
-            "$stat · ${runDyn(context)} · ${displayTest(context)}"
+            val bs = binderSocket(context)
+            "$stat · ${runDyn(context)} · ${displayTest(context)} · binder ${bs.absolutePath}"
         }.getOrElse { "失败 · ${it.message}" }
     }
 }
