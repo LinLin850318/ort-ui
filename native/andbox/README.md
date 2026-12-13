@@ -44,3 +44,22 @@ sh native/andbox/test.sh          # 路径改写
 /tmp/bp serve /tmp/b.sock & /tmp/bp listen /tmp/b.sock surfaceflinger &
 /tmp/bp get /tmp/b.sock surfaceflinger && /tmp/bp call /tmp/b.sock 1 4 hi
 ```
+
+## 从 OTA 包直接取系统分区（tools/otapull.py）
+系统包是 11.4 GB 的 zip 套 payload.bin，整包下不动也放不下。otapull 只做该做的：
+1. 认 zip 本地头，定位 payload.bin 的数据起点；
+2. 解析 payload 头（CrAU + manifest 大小）和 DeltaArchiveManifest protobuf，
+   按分区名取出 InstallOperation（type / data_offset / data_length / dst_extents）；
+3. 跳过 manifest 与数据区之间的 4 字节长度 + 523 字节签名；
+4. 用 HTTP Range 分块只拉目标分区的那段数据（OPPO 这包 741 MB），
+   边拉边按块区写进稀疏镜像，REPLACE_XZ / REPLACE_BZ / REPLACE / ZERO 都支持。
+
+实测（OPPO Find X10 Pro Max · PMX110_17.0.2.301）：
+```
+payload 数据起点 61 → manifest 403207 字节（前 4 字节前缀）→ 47 个分区，minor=9
+system: 513 个 op，741.3 MB 压缩数据，1.07 GB 目标镜像
+完成：/tmp/system_part.img 写 1022.4 MB，用时 64s
+```
+该分区文件系统是 **EROFS**（magic `e2e1f5e2`，feature_incompat=0x3 即
+ZERO_PADDING|COMPR_CFGS，259373 个 4K 块）。imgfs 目前读 ext4，读 EROFS 还要补
+inode 布局（FLAT_PLAIN / FLAT_INLINE）和 lz4 压缩簇。
