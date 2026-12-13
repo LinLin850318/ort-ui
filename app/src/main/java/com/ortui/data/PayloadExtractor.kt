@@ -30,7 +30,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
     private data class Extent(val startBlock: Long, val numBlocks: Long)
     companion object {
         /** 超过这么久没有新字节就当卡死，而不是慢；测试里可以调小。 */
-        @Volatile internal var STALL_MS: Long = 30_000
+        @Volatile internal var STALL_MS: Long = 12_000
 
         /** 单个分区的总时长上限：慢可以，卡死不行。 */
         @Volatile internal var PARTITION_BUDGET_MS: Long = 120_000
@@ -61,6 +61,11 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
     private class Abort {
         @Volatile var aborted = false
         @Volatile var reason = "解包停滞"
+        /** 卡住时的定位信息：写到第几个 op、写到多少字节、目标文件偏移。 */
+        @Volatile var opIndex = -1
+        @Volatile var written = 0L
+        @Volatile var dataOff = 0L
+        @Volatile var opType = -1
     }
 
     private data class Operation(
@@ -206,11 +211,40 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 abort.aborted = true
                 runCatching { handle.get()?.channel?.close() }
                 worker.join(5_000)
+                dumpDiagnostics(part, abort)
                 break
             }
         }
         return result.get() ?: Extracted(part.name, null, part.size, false, abort.reason)
     }
+
+    /**
+     * 卡死取证：把分区元数据、卡住时的 op 序号/偏移、以及当时所有线程的栈写进文件。
+     * 「卡在 2–10 MB」这种没有日志就无法定位的现象，靠这一次快照就能判定是
+     * XZ 解码、channel 写盘还是别的地方停住，不用再靠猜。
+     */
+    private fun dumpDiagnostics(part: Partition, abort: Abort) {
+        runCatching {
+            val f = File(outDir, "import-diag-${part.name}.txt")
+            f.bufferedWriter().use { w ->
+                w.write("time=${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())}\n")
+                w.write("partition=${part.name} size=${part.size} blocks=${part.ops.sumOf { o -> o.dst.sumOf { it.numBlocks } }}\n")
+                w.write("reason=${abort.reason}\n")
+                w.write("stuckAtOp=${abort.opIndex}/${part.ops.size} opType=${abort.opType} dataOff=${abort.dataOff} written=${abort.written}\n")
+                val byType = part.ops.groupingBy { it.type }.eachCount().entries.joinToString(", ") { "type${it.key}x${it.value}" }
+                w.write("opsByType=$byType\n\n")
+                Thread.getAllStackTraces().forEach { (t, st) ->
+                    w.write("\"${t.name}\" state=${t.state}\n")
+                    st.take(18).forEach { w.write("    at $it\n") }
+                    w.write("\n")
+                }
+            }
+            onDiag?.invoke(f)
+        }
+    }
+
+    /** 诊断文件写好后回调，让 UI 能告诉用户「已保存到哪里」。 */
+    var onDiag: ((File) -> Unit)? = null
 
     /**
      * One partition. Writes go through a channel positioned per extent instead of
@@ -251,9 +285,10 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
             RandomAccessFile(target, "rw").use { out ->
                 out.setLength(expected)
                 out.channel.use { sink ->
-                    for (op in part.ops) {
+                    for ((opIdx, op) in part.ops.withIndex()) {
                         if (!isActive()) throw IOException("已取消")
                         if (abort.aborted) throw IOException(abort.reason)
+                        abort.opIndex = opIdx; abort.opType = op.type; abort.dataOff = op.dataOffset
                         if (op.dataLength > 0 && manifest.dataStart + op.dataOffset + op.dataLength > payload.length())
                             throw IOException("payload 数据区不完整：" + part.name + " 的操作超出文件末尾")
                         when (op.type) {
@@ -370,6 +405,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 capacity -= read
                 remaining -= read
                 total += read
+                abort.written = already + total
                 if (already + total >= nextReport) {
                     nextReport = already + total + 1024L * 1024
                     onProgress(total)

@@ -131,6 +131,7 @@ class RomUnpacker(private val context: Context) {
                 }
                 val ctx = coroutineContext
                 val extractor = PayloadExtractor(payloadFile, workDir)
+                extractor.onDiag = { f -> notes += "解包停滞诊断已保存：${f.absolutePath}" }
                 try {
                     val extracted = extractor.extract(
                         only = only,
