@@ -59,6 +59,9 @@ fun DevicePage(
     val qemuReport by QemuSelfCheck.report.collectAsState()
     val localContext = androidx.compose.ui.platform.LocalContext.current
     val avfState = remember { com.ortui.vm.AvfProbe.inspect(localContext) }
+    val andBoxState = remember {
+        runCatching { com.ortui.vm.AndBox.selfTest(localContext) }.getOrDefault("未就绪")
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -143,6 +146,13 @@ fun DevicePage(
                     "QEMU",
                     if (qemuReport?.ok == true || (qemuReport == null && caps.engineReady)) "READY" else "MISSING",
                     if (qemuReport?.ok == true || (qemuReport == null && caps.engineReady)) Jade else TextMuted
+                )
+                HLine()
+                // 容器路线的现场：盒子里的 /system/bin/hello 能跑，说明路径改写链路成立。
+                MetaRow(
+                    "路径沙盒",
+                    andBoxState,
+                    if (andBoxState.startsWith("可用")) Jade else TextMuted
                 )
             }
             qemuReport?.let { report ->

@@ -220,6 +220,29 @@ static void handle_syscall(pid_t pid, regs_t *r)
 #endif
 }
 
+#ifndef __WALL
+#define __WALL 0x40000000
+#endif
+
+#define MAX_TIDS 512
+static pid_t g_tids[MAX_TIDS];
+static int g_ntid;
+
+static void add_tid(pid_t t)
+{
+    for (int i = 0; i < g_ntid; i++) if (g_tids[i] == t) return;
+    if (g_ntid < MAX_TIDS) g_tids[g_ntid++] = t;
+}
+
+static void drop_tid(pid_t t)
+{
+    for (int i = 0; i < g_ntid; i++) {
+        if (g_tids[i] != t) continue;
+        g_tids[i] = g_tids[--g_ntid];
+        return;
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) {
@@ -242,45 +265,67 @@ int main(int argc, char **argv)
     }
 
     int status;
-    waitpid(pid, &status, 0);
+    if (waitpid(pid, &status, 0) < 0) return 1;
     if (ptrace(PTRACE_SETOPTIONS, pid, NULL,
-               (void *)(PTRACE_O_TRACESYSGOOD | PTRACE_O_EXITKILL)) != 0) {
+               (void *)(long)(PTRACE_O_TRACESYSGOOD | PTRACE_O_EXITKILL |
+                              PTRACE_O_TRACECLONE | PTRACE_O_TRACEFORK |
+                              PTRACE_O_TRACEVFORK | PTRACE_O_TRACEEXEC)) != 0) {
         perror("andbox: PTRACE_SETOPTIONS");
         return 1;
     }
+    add_tid(pid);
+    ptrace(PTRACE_SYSCALL, pid, NULL, NULL);
 
-    int in_call = 1; (void)in_call;
     for (;;) {
-        ptrace(PTRACE_SYSCALL, pid, NULL, NULL);
-        if (waitpid(pid, &status, 0) < 0) break;
-        if (WIFEXITED(status)) return WEXITSTATUS(status);
-        if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+        pid_t t = waitpid(-1, &status, __WALL);
+        if (t < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (WIFEXITED(status) || WIFSIGNALED(status)) {
+            drop_tid(t);
+            if (g_ntid == 0) {
+                if (WIFEXITED(status)) return WEXITSTATUS(status);
+                return 128 + WTERMSIG(status);
+            }
+            continue;
+        }
         if (!WIFSTOPPED(status)) continue;
 
         int sig = WSTOPSIG(status);
-        if (getenv("ANDBOX_TRACE")) fprintf(stderr, "[andbox] stop sig=%d\n", sig);
-        if (sig == (SIGTRAP | 0x80)) {
-            /* 用内核给的结构判断 entry，比靠翻转计数可靠（信号中断会打乱计数）。 */
-            struct andbox_syscall_info si;
-            memset(&si, 0, sizeof si);
-            long got = ptrace(PTRACE_GET_SYSCALL_INFO, pid, (void *)sizeof si, &si);
-            regs_t r;
-            if (getenv("ANDBOX_TRACE")) fprintf(stderr, "[andbox] info got=%ld op=%d nr=%lld\n", got, (int)si.op, (long long)si.entry.nr);
-            if (got >= 56 && si.op == 1) {
-                if (get_regs(pid, &r) == 0) {
-                    if (getenv("ANDBOX_TRACE")) fprintf(stderr, "[andbox] syscall %lld\n", (long long)si.entry.nr);
-                    handle_syscall(pid, &r);
-                }
+        unsigned event = (unsigned)status >> 16;
+
+        /* 新线程/子进程：内核先把创建者停住，新 tid 也在等我们接手。 */
+        if (sig == SIGTRAP && event) {
+            if (event == PTRACE_EVENT_CLONE || event == PTRACE_EVENT_FORK ||
+                event == PTRACE_EVENT_VFORK) {
+                unsigned long ntid = 0;
+                if (ptrace(PTRACE_GETEVENTMSG, t, NULL, &ntid) == 0 && ntid)
+                    add_tid((pid_t)ntid);
             }
-            in_call = 0;
+            ptrace(PTRACE_SYSCALL, t, NULL, NULL);
             continue;
         }
-        /* execve 成功后内核给一个 SIGTRAP；转发给 guest 会把新进程直接打死。 */
-        if (sig == SIGTRAP) continue;
-        /* 其余信号原样转交，避免 guest 卡死在 SIGSTOP/SIGCHLD 上。 */
-        ptrace(PTRACE_SYSCALL, pid, NULL, (void *)(long)sig);
-        if (waitpid(pid, &status, 0) < 0) break;
-        if (WIFEXITED(status)) return WEXITSTATUS(status);
+
+        if (sig == (SIGTRAP | 0x80)) {
+            struct andbox_syscall_info si;
+            memset(&si, 0, sizeof si);
+            long got = ptrace(PTRACE_GET_SYSCALL_INFO, t, (void *)sizeof si, &si);
+            regs_t r;
+            if (got >= 56 && si.op == 1 && get_regs(t, &r) == 0) {
+                if (getenv("ANDBOX_TRACE")) fprintf(stderr, "[andbox] pid=%d syscall %lld\n", (int)t, (long long)si.entry.nr);
+                handle_syscall(t, &r);
+            }
+            ptrace(PTRACE_SYSCALL, t, NULL, NULL);
+            continue;
+        }
+
+        /* execve 成功后的 SIGTRAP 不能转发，否则新进程当场被打死。 */
+        if (sig == SIGTRAP) {
+            ptrace(PTRACE_SYSCALL, t, NULL, NULL);
+            continue;
+        }
+        ptrace(PTRACE_SYSCALL, t, NULL, (void *)(long)sig);
     }
     return 1;
 }

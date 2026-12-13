@@ -1,0 +1,78 @@
+package com.ortui.vm
+
+import android.content.Context
+import java.io.File
+
+/**
+ * 容器式运行时的入口（对应 AndVM 那条路线）。
+ *
+ * 不模拟 CPU、不加载固件：把包里的 /system 当盒子根，用 [andbox] 这个 ptrace 沙盒
+ * 改写成宿主目录后直接执行 guest 的 ELF。这里只负责把二进制落地、建盒子、跑自检；
+ * 真正的 guest init 起来之后由 guest 自己拉服务。
+ */
+object AndBox {
+
+    private const val ASSET_PREFIX = "andbox"
+
+    private fun binDir(context: Context): File =
+        File(context.filesDir, "andbox/bin").apply { mkdirs() }
+
+    /** 盒子根：guest 看到的 / 就是它。 */
+    fun boxRoot(context: Context): File =
+        File(context.filesDir, "andbox/box").apply { mkdirs() }
+
+    private fun install(context: Context, name: String): File {
+        val out = File(binDir(context), name)
+        if (!out.isFile || out.length() == 0L) {
+            context.assets.open("$ASSET_PREFIX/$name").use { input ->
+                out.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+        out.setExecutable(true, false)
+        return out
+    }
+
+    /** 把 guest 的 /system 指到盒子，返回可执行的 andbox 路径。 */
+    fun prepare(context: Context): File {
+        val tool = install(context, "andbox-arm64")
+        val root = boxRoot(context)
+        File(root, "system/bin").mkdirs()
+        File(root, "data").mkdirs()
+        File(root, "vendor").mkdirs()
+        File(root, "apex").mkdirs()
+        return tool
+    }
+
+    /** 把一个宿主上的目录/文件装进盒子的对应位置（软链不跨设备，直接拷贝）。 */
+    fun mount(context: Context, host: File, guestPath: String): Boolean = runCatching {
+        val target = File(boxRoot(context), guestPath.removePrefix("/"))
+        target.parentFile?.mkdirs()
+        if (host.isDirectory) host.copyRecursively(target, overwrite = true)
+        else host.copyTo(target, overwrite = true)
+        true
+    }.getOrDefault(false)
+
+    /**
+     * 自检：盒子内只有 <root>/system/bin/hello，宿主没有这个路径。
+     * 能打印 ANDBOX-OK 就说明路径改写与执行链路成立。
+     */
+    fun selfTest(context: Context): String {
+        val tool = prepare(context)
+        val root = boxRoot(context)
+        val hello = File(root, "system/bin/hello")
+        if (!hello.isFile) {
+            context.assets.open("$ASSET_PREFIX/hello-arm64").use { input ->
+                hello.outputStream().use { output -> input.copyTo(output) }
+            }
+            hello.setExecutable(true, false)
+        }
+        return runCatching {
+            val proc = ProcessBuilder(tool.absolutePath, root.absolutePath, "/system/bin/hello")
+                .redirectErrorStream(true)
+                .start()
+            val text = proc.inputStream.bufferedReader().readText().trim()
+            val code = proc.waitFor()
+            if (text.contains("ANDBOX-OK")) "可用 · $text" else "退出 $code · ${text.take(80)}"
+        }.getOrElse { "失败 · ${it.message}" }
+    }
+}
