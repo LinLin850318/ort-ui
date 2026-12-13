@@ -136,11 +136,11 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                     Column(Modifier.weight(1f)) {
                         BasicText(
                             target.platform.label,
-                            style = TextStyle(color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                            style = TextStyle(color = TextMain, fontSize = 19.sp, lineHeight = 26.2.sp, fontWeight = FontWeight.SemiBold)
                         )
                         BasicText(
                             target.engine,
-                            style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
                         )
                     }
                     StatusChip(
@@ -175,7 +175,7 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                     Spacer(Modifier.height(8.dp))
                     BasicText(
                         "CPU 缺少指令：$missing",
-                        style = TextStyle(color = androidx.compose.ui.graphics.Color(0xFFFFB86B), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        style = TextStyle(color = androidx.compose.ui.graphics.Color(0xFFFFB86B), fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
                     )
                 }
             }
@@ -319,7 +319,7 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                     "固件已下载到 ${IpadFirmware.dir(context).path} · 已交给 fwprep"
                 else
                     "尚未导入 iPadOS 固件：可从 Apple 直接拉取，或选择一个已解包的目录",
-                style = TextStyle(color = if (installedAppleFirmware.installable) Jade else TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                style = TextStyle(color = if (installedAppleFirmware.installable) Jade else TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
             )
             var models by remember { mutableStateOf<List<IpadFirmware.Model>>(emptyList()) }
             var chosen by remember { mutableStateOf<IpadFirmware.Model?>(null) }
@@ -425,7 +425,7 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                 Spacer(Modifier.height(6.dp))
                 BasicText(
                     release.display + " · " + printfGb(release.size),
-                    style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
                 )
             }
             if (line.isNotBlank()) {
@@ -622,7 +622,7 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                         )
                         BasicText(
                             if (active) "正在用" else "切到这条",
-                            style = TextStyle(color = if (active) Jade else TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                            style = TextStyle(color = if (active) Jade else TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace)
                         )
                     }
                 }
@@ -780,7 +780,7 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                 if (report == null) {
                     BasicText(
                         "正在统计各目录占用…",
-                        style = TextStyle(color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                        style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 15.2.sp, fontFamily = FontFamily.Monospace)
                     )
                 } else {
                     MetaRow("总计", report.human, if (report.used > report.budget) Color(0xFFFFB86B) else TextMain)
@@ -793,7 +793,7 @@ fun IosPage(onOpenConsole: () -> Unit = {}) {
                             MetaRow("可回收", StorageGuard.gb(plan.total), Color(0xFF7DD3FC))
                             BasicText(
                                 plan.summary(),
-                                style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
                             )
                         }
                     }

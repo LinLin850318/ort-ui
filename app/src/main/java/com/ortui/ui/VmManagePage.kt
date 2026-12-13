@@ -87,14 +87,14 @@ fun VmManagePage(
             Spacer(Modifier.height(0.dp))
             BasicText(
                 "  虚拟机管理",
-                style = TextStyle(color = TextMain, fontSize = 18.sp)
+                style = TextStyle(color = TextMain, fontSize = 18.sp, lineHeight = 24.8.sp)
             )
         }
         Spacer(Modifier.height(10.dp))
         if (status.isNotBlank()) {
             BasicText(
                 status,
-                style = TextStyle(color = Jade, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                style = TextStyle(color = Jade, fontSize = 11.sp, lineHeight = 15.2.sp, fontFamily = FontFamily.Monospace)
             )
             Spacer(Modifier.height(8.dp))
         }
@@ -103,7 +103,7 @@ fun VmManagePage(
         if (images.isEmpty()) {
             BasicText(
                 "还没有导入的系统。先在「系统」里导入一个 ROM，再回来管理。",
-                style = TextStyle(color = TextMuted, fontSize = 12.sp)
+                style = TextStyle(color = TextMuted, fontSize = 12.sp, lineHeight = 16.6.sp)
             )
             return@Column
         }
@@ -127,7 +127,7 @@ fun VmManagePage(
                     .background(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.035f))
                     .padding(12.dp)
             ) {
-                BasicText(image.name, style = TextStyle(color = TextMain, fontSize = 14.sp))
+                BasicText(image.name, style = TextStyle(color = TextMain, fontSize = 14.sp, lineHeight = 19.3.sp))
                 Spacer(Modifier.height(4.dp))
                 BasicText(
                     buildString {
@@ -137,13 +137,13 @@ fun VmManagePage(
                         append(" · 精简 ${overview?.slimmed?.size ?: 0}")
                         append(" · 快照 ${overview?.snapshots ?: 0}")
                     },
-                    style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
                 )
                 if ((overview?.slimmed?.size ?: 0) > 0) {
                     Spacer(Modifier.height(2.dp))
                     BasicText(
                         overview!!.slimmed.joinToString(", "),
-                        style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                        style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace)
                     )
                 }
                 Spacer(Modifier.height(10.dp))
@@ -204,7 +204,7 @@ fun VmManagePage(
         BasicText(
             "备份包是普通 ZIP（manifest + images + 可选 userdata），可用「导入」恢复；" +
                 "复制不会带用户数据；重置数据只清 userdata 与快照。",
-            style = TextStyle(color = TextMuted, fontSize = 10.sp)
+            style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp)
         )
     }
 
@@ -270,11 +270,11 @@ fun VmManagePage(
                     .background(androidx.compose.ui.graphics.Color(0xFF101A22))
                     .padding(16.dp)
             ) {
-                BasicText("精简 ${image.name} 的组件", style = TextStyle(color = TextMain, fontSize = 15.sp))
+                BasicText("精简 ${image.name} 的组件", style = TextStyle(color = TextMain, fontSize = 15.sp, lineHeight = 20.7.sp))
                 Spacer(Modifier.height(6.dp))
                 BasicText(
                     "填包名，逗号或换行分隔；清空并保存即恢复全部。清单由客机侧执行。",
-                    style = TextStyle(color = TextMuted, fontSize = 10.sp)
+                    style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp)
                 )
                 Spacer(Modifier.height(10.dp))
                 com.itos.coui.textfield.TextField(

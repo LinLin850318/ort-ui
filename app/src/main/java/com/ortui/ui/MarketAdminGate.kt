@@ -55,12 +55,12 @@ fun PasswordDialog(onDismiss: () -> Unit, onOk: (String) -> Unit, error: String 
         ) {
             BasicText(
                 "开发者密码",
-                style = TextStyle(color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                style = TextStyle(color = TextMain, fontSize = 19.sp, lineHeight = 26.2.sp, fontWeight = FontWeight.SemiBold)
             )
             Spacer(Modifier.height(6.dp))
             BasicText(
                 "输入后可录入系统条目；密码只在本机比对。",
-                style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
             )
             Spacer(Modifier.height(14.dp))
             androidx.compose.foundation.layout.Box(
@@ -81,7 +81,7 @@ fun PasswordDialog(onDismiss: () -> Unit, onOk: (String) -> Unit, error: String 
                 Spacer(Modifier.height(8.dp))
                 BasicText(
                     error,
-                    style = TextStyle(color = Color(0xFFFF8A80), fontSize = 11.sp)
+                    style = TextStyle(color = Color(0xFFFF8A80), fontSize = 11.sp, lineHeight = 15.2.sp)
                 )
             }
             Spacer(Modifier.height(16.dp))

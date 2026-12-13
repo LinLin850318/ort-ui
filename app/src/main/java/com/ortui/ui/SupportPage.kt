@@ -137,18 +137,18 @@ private fun SupportRow(badge: String, title: String, meta: String, state: Suppor
         ) {
             BasicText(
                 badge,
-                style = TextStyle(color = Jade, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+                style = TextStyle(color = Jade, fontSize = 8.sp, lineHeight = 11.0.sp, fontFamily = FontFamily.Monospace)
             )
         }
         Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
             BasicText(
                 title,
-                style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                style = TextStyle(color = TextMain, fontSize = 13.sp, lineHeight = 17.9.sp, fontWeight = FontWeight.Medium)
             )
             BasicText(
                 meta,
-                style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace)
             )
         }
         StatusChip(

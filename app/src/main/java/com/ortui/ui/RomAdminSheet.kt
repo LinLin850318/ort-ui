@@ -108,14 +108,14 @@ fun RomAdminSheet(onClose: () -> Unit, onSaved: () -> Unit) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             BasicText(
                 "开发者录入",
-                style = TextStyle(color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                style = TextStyle(color = TextMain, fontSize = 22.sp, lineHeight = 30.4.sp, fontWeight = FontWeight.SemiBold)
             )
             ActionButton(text = "关闭", primary = false, modifier = Modifier.size(width = 88.dp, height = 38.dp), onClick = onClose)
         }
         Spacer(Modifier.height(6.dp))
         BasicText(
             "写入 ${MarketAdmin.REPO}/${MarketAdmin.FILE}，截图上传到同仓库 roms/ 目录。",
-            style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
         )
         Spacer(Modifier.height(14.dp))
 
@@ -143,7 +143,7 @@ fun RomAdminSheet(onClose: () -> Unit, onSaved: () -> Unit) {
             images.forEach { link ->
                 BasicText(
                     link,
-                    style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace),
+                    style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace),
                     modifier = Modifier.padding(vertical = 2.dp)
                 )
             }
@@ -188,7 +188,7 @@ fun RomAdminSheet(onClose: () -> Unit, onSaved: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             BasicText(
                 status,
-                style = TextStyle(color = if (status.startsWith("失败")) Color(0xFFFF8A80) else Jade, fontSize = 11.sp)
+                style = TextStyle(color = if (status.startsWith("失败")) Color(0xFFFF8A80) else Jade, fontSize = 11.sp, lineHeight = 15.2.sp)
             )
         }
         Spacer(Modifier.height(30.dp))
@@ -199,7 +199,7 @@ fun RomAdminSheet(onClose: () -> Unit, onSaved: () -> Unit) {
 private fun Field(label: String, value: String, singleLine: Boolean = true, onChange: (String) -> Unit) {
     BasicText(
         label,
-        style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace),
+        style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace),
         modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
     )
     Box(

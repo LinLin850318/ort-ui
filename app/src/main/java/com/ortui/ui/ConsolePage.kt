@@ -55,11 +55,11 @@ fun ConsolePage(app: OrtApp, onClose: () -> Unit = {}) {
             Column(Modifier.weight(1f)) {
                 BasicText(
                     state.title,
-                    style = TextStyle(color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    style = TextStyle(color = TextMain, fontSize = 16.sp, lineHeight = 22.1.sp, fontWeight = FontWeight.SemiBold)
                 )
                 BasicText(
                     state.subtitle,
-                    style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
                 )
             }
             StatusChip(
@@ -87,12 +87,12 @@ fun ConsolePage(app: OrtApp, onClose: () -> Unit = {}) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     BasicText(
                         "TTY0 / ORT",
-                        style = TextStyle(color = Jade.copy(alpha = 0.8f), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
+                        style = TextStyle(color = Jade.copy(alpha = 0.8f), fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
                     )
                     Spacer(Modifier.weight(1f))
                     BasicText(
                         if (state.running) "● REC" else "○ PAUSED",
-                        style = TextStyle(color = if (state.running) Color(0xFFFF8A65) else TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                        style = TextStyle(color = if (state.running) Color(0xFFFF8A65) else TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace)
                     )
                 }
                 Spacer(Modifier.height(8.dp))

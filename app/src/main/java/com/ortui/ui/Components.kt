@@ -133,7 +133,7 @@ fun CollapsibleLabel(
             Spacer(Modifier.size(6.dp))
             BasicText(
                 "$count",
-                style = TextStyle(color = Jade.copy(alpha = 0.85f), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                style = TextStyle(color = Jade.copy(alpha = 0.85f), fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
             )
         }
         if (trailing != null) {
@@ -210,7 +210,7 @@ fun StatTile(value: String, label: String, modifier: Modifier = Modifier) {
             Spacer(Modifier.height(4.dp))
             BasicText(
                 label,
-                style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
             )
         }
     }

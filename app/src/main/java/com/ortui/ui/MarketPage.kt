@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,6 +40,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -213,6 +215,13 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
             // 这样背后内容在动也能看出来是"毛玻璃"，关掉弹层立刻恢复清晰。
             .blur(if (askPassword || adminOpen) 18.dp else 0.dp)
             .verticalScroll(rememberScrollState())
+            // 长按页面任意位置（条目上的上传链接、固件信息都算）：没解锁就先要密码，
+            // 解锁了才直接进录入表单。普通用户不会碰到这一步。
+            .pointerInput(devMode) {
+                detectTapGestures(onLongPress = {
+                    if (devMode) adminOpen = true else askPassword = true
+                })
+            }
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .padding(bottom = 24.dp)
     ) {
@@ -221,7 +230,7 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                 Column {
                     BasicText(
                         "索引（开发者）",
-                        style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.4.sp)
+                        style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.4.sp)
                     )
                     Spacer(Modifier.height(6.dp))
                     TextField(
@@ -250,7 +259,7 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                     Spacer(Modifier.height(10.dp))
                     BasicText(
                         status,
-                        style = TextStyle(color = TextMain.copy(alpha = 0.82f), fontSize = 11.sp)
+                        style = TextStyle(color = TextMain.copy(alpha = 0.82f), fontSize = 11.sp, lineHeight = 15.2.sp)
                     )
                     if (busy) {
                         Spacer(Modifier.height(8.dp))
@@ -263,12 +272,12 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                 Column {
                     BasicText(
                         "在线索引",
-                        style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.4.sp)
+                        style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.4.sp)
                     )
                     Spacer(Modifier.height(6.dp))
                     BasicText(
                         status,
-                        style = TextStyle(color = TextMain.copy(alpha = 0.82f), fontSize = 11.sp)
+                        style = TextStyle(color = TextMain.copy(alpha = 0.82f), fontSize = 11.sp, lineHeight = 15.2.sp)
                     )
                     if (busy) {
                         Spacer(Modifier.height(8.dp))
@@ -285,7 +294,7 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
             GlassPanel(Modifier.fillMaxWidth()) {
                 BasicText(
                     "这里放维护者自己录入的系统（名称、版本、大小、标签、介绍、截图、直链）。长按页面标题并输入开发者密码即可新增。",
-                    style = TextStyle(color = TextMuted, fontSize = 11.sp)
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 15.2.sp)
                 )
             }
         } else {
@@ -295,7 +304,7 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                     Column {
                         BasicText(
                             entry.name,
-                            style = TextStyle(color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            style = TextStyle(color = TextMain, fontSize = 15.sp, lineHeight = 20.7.sp, fontWeight = FontWeight.SemiBold)
                         )
                         BasicText(
                             listOfNotNull(
@@ -310,7 +319,7 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                             Spacer(Modifier.height(6.dp))
                             BasicText(
                                 entry.tags.joinToString("  /  "),
-                                style = TextStyle(color = Jade, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                style = TextStyle(color = Jade, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace)
                             )
                         }
                         if (entry.description.isNotBlank()) {
@@ -324,7 +333,7 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                             Spacer(Modifier.height(8.dp))
                             BasicText(
                                 "截图 ${entry.images.size} 张：" + entry.images.joinToString("\n"),
-                                style = TextStyle(color = TextMuted.copy(alpha = 0.8f), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                style = TextStyle(color = TextMuted.copy(alpha = 0.8f), fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace)
                             )
                         }
                         Spacer(Modifier.height(10.dp))
@@ -348,11 +357,11 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                     Column(Modifier.weight(1f)) {
                         BasicText(
                             source.label,
-                            style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            style = TextStyle(color = TextMain, fontSize = 13.sp, lineHeight = 17.9.sp, fontWeight = FontWeight.Medium)
                         )
                         BasicText(
                             (if (source.android.isNotBlank()) "Android ${source.android} · " else "") + source.note,
-                            style = TextStyle(color = TextMuted, fontSize = 9.sp)
+                            style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp)
                         )
                     }
                     ActionButton(
@@ -378,7 +387,7 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                         snap.fromCache -> "${snap.tag} · 缓存于 ${timeLabel(snap.fetchedAt)}"
                         else -> "${snap.tag} · 同步于 ${timeLabel(snap.fetchedAt)} · ${snap.entries.size} 个镜像"
                     },
-                    style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
                 )
                 if (LiveRomSource.sources.size > 1) {
                     Spacer(Modifier.height(8.dp))
@@ -421,7 +430,7 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
                     Column {
                         BasicText(
                             source.first,
-                            style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                            style = TextStyle(color = TextMain, fontSize = 13.sp, lineHeight = 17.9.sp, fontWeight = FontWeight.Medium),
                             maxLines = 1
                         )
                         BasicText(
@@ -461,7 +470,7 @@ fun MarketPage(app: OrtApp, onClose: () -> Unit) {
             GlassPanel(Modifier.fillMaxWidth()) {
                 BasicText(
                     "还没有索引条目。索引是一份 JSON：{\"entries\":[{\"id\",\"title\",\"vendor\",\"kind\",\"api\",\"size\",\"url\",\"sha256\",\"note\"}]}",
-                    style = TextStyle(color = TextMuted, fontSize = 11.sp)
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 15.2.sp)
                 )
             }
         } else {
@@ -530,14 +539,14 @@ private fun EntryCard(entry: RomMarket.Entry, busy: Boolean, onAction: () -> Uni
                 ) {
                     BasicText(
                         entry.kind.take(2),
-                        style = TextStyle(color = TextMain.copy(alpha = 0.8f), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                        style = TextStyle(color = TextMain.copy(alpha = 0.8f), fontSize = 11.sp, lineHeight = 15.2.sp, fontFamily = FontFamily.Monospace)
                     )
                 }
                 Spacer(Modifier.size(10.dp))
                 Column(Modifier.weight(1f)) {
                     BasicText(
                         entry.title,
-                        style = TextStyle(color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                        style = TextStyle(color = TextMain, fontSize = 15.sp, lineHeight = 20.7.sp, fontWeight = FontWeight.SemiBold),
                         maxLines = 1
                     )
                     BasicText(
@@ -547,7 +556,7 @@ private fun EntryCard(entry: RomMarket.Entry, busy: Boolean, onAction: () -> Uni
                             entry.sizeBytes.takeIf { it > 0 }?.let { human(it) },
                             if (entry.downloadable) "直链" else "来源页"
                         ).joinToString(" · "),
-                        style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                        style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace)
                     )
                 }
             }
@@ -555,7 +564,7 @@ private fun EntryCard(entry: RomMarket.Entry, busy: Boolean, onAction: () -> Uni
                 Spacer(Modifier.height(8.dp))
                 BasicText(
                     entry.note,
-                    style = TextStyle(color = TextMuted, fontSize = 11.sp)
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 15.2.sp)
                 )
             }
             Spacer(Modifier.height(10.dp))

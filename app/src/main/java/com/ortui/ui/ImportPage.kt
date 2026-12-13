@@ -162,12 +162,12 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 BasicText(
                     "选择系统包",
-                    style = TextStyle(color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    style = TextStyle(color = TextMain, fontSize = 18.sp, lineHeight = 24.8.sp, fontWeight = FontWeight.SemiBold)
                 )
                 Spacer(Modifier.height(4.dp))
                 BasicText(
                     "ZIP · IMG · TAR · ISO · QCOW2 · VHD · IPSW · OZIP",
-                    style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 0.7.sp)
+                    style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace, letterSpacing = 0.7.sp)
                 )
                 Spacer(Modifier.height(16.dp))
                 ActionButton(
@@ -225,13 +225,13 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                     ) {
                         BasicText(
                             version.name,
-                            style = TextStyle(color = if (active) Jade else TextMain, fontSize = 11.sp, fontFamily = FontFamily.Monospace),
+                            style = TextStyle(color = if (active) Jade else TextMain, fontSize = 11.sp, lineHeight = 15.2.sp, fontFamily = FontFamily.Monospace),
                             modifier = Modifier.weight(1f)
                         )
                         BasicText(
                             GsiCatalog.gki(version.api)?.let { "GKI ${it.kernel}" }
                                 ?: if (version.gsi) version.codename else "无镜像",
-                            style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                            style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace)
                         )
                     }
                 }
@@ -313,12 +313,12 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                     Row {
                         BasicText(
                             "$progress%",
-                            style = TextStyle(color = Jade, fontSize = 16.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                            style = TextStyle(color = Jade, fontSize = 16.sp, lineHeight = 22.1.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         )
                         Spacer(Modifier.weight(1f))
                         BasicText(
                             progressText,
-                            style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
                         )
                     }
                     Spacer(Modifier.height(8.dp))
@@ -359,7 +359,7 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                     Column(Modifier.weight(1f)) {
                         BasicText(
                             if (matched.matched) matched.profile.title else "未匹配机型",
-                            style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            style = TextStyle(color = TextMain, fontSize = 13.sp, lineHeight = 17.9.sp, fontWeight = FontWeight.Medium)
                         )
                         BasicText(
                             matched.summary,
@@ -408,7 +408,7 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     BasicText(
                         "覆盖用户配置",
-                        style = TextStyle(color = TextMain, fontSize = 12.sp)
+                        style = TextStyle(color = TextMain, fontSize = 12.sp, lineHeight = 16.6.sp)
                     )
                     Spacer(Modifier.weight(1f))
                     Switch(checked = overwriteConfig, onCheckedChange = { overwriteConfig = it })
@@ -438,12 +438,12 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit) {
         ) {
             BasicText(
                 "手动验证",
-                style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
+                style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
             )
             Spacer(Modifier.weight(1f))
             BasicText(
                 if (advanced) "−" else "+",
-                style = TextStyle(color = Jade, fontSize = 16.sp, fontFamily = FontFamily.Monospace)
+                style = TextStyle(color = Jade, fontSize = 16.sp, lineHeight = 22.1.sp, fontFamily = FontFamily.Monospace)
             )
         }
         AnimatedVisibility(advanced) {
@@ -487,7 +487,7 @@ private fun ManualField(label: String, value: String, onChange: (String) -> Unit
     Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         BasicText(
             label,
-            style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+            style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace)
         )
         TextField(value = value, onValueChange = onChange, maxLines = 1)
     }

@@ -76,17 +76,17 @@ fun LibraryPage(
                 Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     BasicText(
                         "LIB / 000",
-                        style = TextStyle(color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
+                        style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 15.2.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
                     )
                     Spacer(Modifier.height(8.dp))
                     BasicText(
                         "还没有系统镜像",
-                        style = TextStyle(color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        style = TextStyle(color = TextMain, fontSize = 16.sp, lineHeight = 22.1.sp, fontWeight = FontWeight.Medium)
                     )
                     Spacer(Modifier.height(4.dp))
                     BasicText(
                         "从「导入」页选择安装包",
-                        style = TextStyle(color = TextMuted, fontSize = 11.sp)
+                        style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 15.2.sp)
                     )
                 }
             }
@@ -122,12 +122,12 @@ fun LibraryPage(
                         Column(Modifier.weight(1f)) {
                             BasicText(
                                 image.name,
-                                style = TextStyle(color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                                style = TextStyle(color = TextMain, fontSize = 15.sp, lineHeight = 20.7.sp, fontWeight = FontWeight.SemiBold),
                                 maxLines = 1
                             )
                             BasicText(
                                 "${image.kind.label} · ${human(image.sizeBytes)}",
-                                style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace)
                             )
                         }
                         StatusChip(
@@ -148,7 +148,7 @@ fun LibraryPage(
                         Spacer(Modifier.height(8.dp))
                         BasicText(
                             "Windows：纯 TCG 软件模拟，较慢（实验性）",
-                            style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
                         )
                     }
 
@@ -197,7 +197,7 @@ private fun MetaPill(key: String, value: String) {
     ) {
         BasicText(
             "$key ",
-            style = TextStyle(color = TextMuted.copy(alpha = 0.65f), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+            style = TextStyle(color = TextMuted.copy(alpha = 0.65f), fontSize = 8.sp, lineHeight = 11.0.sp, fontFamily = FontFamily.Monospace)
         )
         BasicText(
             value,

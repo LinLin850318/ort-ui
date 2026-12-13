@@ -148,7 +148,7 @@ fun DevicePage(
                 if (config.profiles.isEmpty()) {
                     BasicText(
                         "没有机型配置",
-                        style = TextStyle(color = TextMuted, fontSize = 12.sp)
+                        style = TextStyle(color = TextMuted, fontSize = 12.sp, lineHeight = 16.6.sp)
                     )
                 }
                 config.profiles.forEachIndexed { index, profile ->

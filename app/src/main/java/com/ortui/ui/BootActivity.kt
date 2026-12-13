@@ -68,7 +68,7 @@ class BootActivity : ComponentActivity() {
                 val image = images.firstOrNull { it.id == id }
                 if (image == null) {
                     Box(Modifier.fillMaxSize().background(Ink), contentAlignment = androidx.compose.ui.Alignment.Center) {
-                        BasicText("镜像已删除", style = TextStyle(color = TextMuted, fontSize = 14.sp))
+                        BasicText("镜像已删除", style = TextStyle(color = TextMuted, fontSize = 14.sp, lineHeight = 19.3.sp))
                     }
                 } else {
                     Launcher(app, image, onBack = { finish() })
@@ -98,14 +98,14 @@ class BootActivity : ComponentActivity() {
                     .padding(bottom = 24.dp)
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    BasicText("启动条件", style = TextStyle(color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.SemiBold))
+                    BasicText("启动条件", style = TextStyle(color = TextMain, fontSize = 24.sp, lineHeight = 33.1.sp, fontWeight = FontWeight.SemiBold))
                     ActionButton("返回", Modifier, primary = false, onClick = onBack)
                 }
                 Spacer(Modifier.height(12.dp))
-                BasicText(image.name, style = TextStyle(color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold))
+                BasicText(image.name, style = TextStyle(color = TextMain, fontSize = 16.sp, lineHeight = 22.1.sp, fontWeight = FontWeight.SemiBold))
                 BasicText(
                     "${image.kind.label} · ${human(image.sizeBytes)} · ${image.arch.ifBlank { "*" }}",
-                    style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
                 )
                 Spacer(Modifier.height(14.dp))
                 GlassPanel(Modifier.fillMaxWidth()) {
@@ -131,7 +131,7 @@ class BootActivity : ComponentActivity() {
                         Column(Modifier.padding(14.dp)) {
                             BasicText(
                                 "移植体检 · ${report.verdict()}",
-                                style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                style = TextStyle(color = TextMain, fontSize = 13.sp, lineHeight = 17.9.sp, fontWeight = FontWeight.SemiBold)
                             )
                             if (report.romDevice.isNotBlank() || report.romSdk > 0) {
                                 Spacer(Modifier.height(4.dp))
@@ -141,7 +141,7 @@ class BootActivity : ComponentActivity() {
                                         .joinToString(" ")
                                         .ifBlank { "来源机型未知" } +
                                         " · SDK ${report.romSdk} · ${report.romPlatform.ifBlank { "平台未知" }}",
-                                    style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                    style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
                                 )
                             }
                             report.findings.forEach { finding ->
@@ -151,7 +151,7 @@ class BootActivity : ComponentActivity() {
                                     com.ortui.data.PortedRomAdvisor.Level.OK -> Jade
                                 }
                                 Spacer(Modifier.height(8.dp))
-                                BasicText("● ${finding.title}", style = TextStyle(color = color, fontSize = 11.sp))
+                                BasicText("● ${finding.title}", style = TextStyle(color = color, fontSize = 11.sp, lineHeight = 15.2.sp))
                                 BasicText(
                                     finding.detail,
                                     style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp)
@@ -161,7 +161,7 @@ class BootActivity : ComponentActivity() {
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                BasicText("图形路线", style = TextStyle(color = TextMuted, fontSize = 10.sp))
+                BasicText("图形路线", style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp))
                 Spacer(Modifier.height(6.dp))
                 var gpuRoute by remember { mutableStateOf(com.ortui.qemu.GpuRoutePref.current) }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -184,7 +184,7 @@ class BootActivity : ComponentActivity() {
                     } else {
                         "${gpuRoute.note}；x86 客机仍用 VGA"
                     },
-                    style = TextStyle(color = TextMuted, fontSize = 10.sp)
+                    style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp)
                 )
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -298,11 +298,11 @@ class BootActivity : ComponentActivity() {
                         Column {
                             BasicText(
                                 superFile.name,
-                                style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                style = TextStyle(color = TextMain, fontSize = 13.sp, lineHeight = 17.9.sp, fontWeight = FontWeight.Medium)
                             )
                             BasicText(
                                 if (partitions.isEmpty()) "metadata 读不出来" else "${partitions.size} 个分区 · 改动只写进这张 super",
-                                style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
                             )
                             if (partitions.isEmpty()) return@GlassPanel
                             Spacer(Modifier.height(8.dp))
@@ -344,11 +344,11 @@ class BootActivity : ComponentActivity() {
                                     Column(Modifier.weight(1f)) {
                                         BasicText(
                                             name,
-                                            style = TextStyle(color = TextMain, fontSize = 12.sp)
+                                            style = TextStyle(color = TextMain, fontSize = 12.sp, lineHeight = 16.6.sp)
                                         )
                                         BasicText(
                                             human(size),
-                                            style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                            style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace)
                                         )
                                     }
                                     ActionButton(
