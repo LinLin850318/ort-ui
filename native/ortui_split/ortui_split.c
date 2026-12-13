@@ -48,6 +48,10 @@ struct ortui_vm {
 	char cgroup[64];
 };
 
+static char ortui_helper[128] = "/data/local/tmp/ortui-cg";
+module_param_string(helper, ortui_helper, sizeof(ortui_helper), 0444);
+MODULE_PARM_DESC(helper, "写 cgroup 的助手脚本路径");
+
 static struct ortui_vm ortui_vms[ORTUI_MAX_VM];
 static DEFINE_MUTEX(ortui_lock);
 static dev_t ortui_dev;
@@ -81,7 +85,7 @@ static int ortui_apply_limits(struct ortui_vm *vm)
 		 vm->limits.cpu_period ?: 100000);
 	snprintf(pids, sizeof(pids), "%u", vm->limits.pids_max);
 
-	argv[0] = "/system/bin/ortui-cg";
+	argv[0] = ortui_helper;
 	argv[1] = vm->cgroup;
 	argv[2] = mem;
 	argv[3] = cpu;

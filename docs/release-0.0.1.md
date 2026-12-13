@@ -335,3 +335,12 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 - `qemu/HostCompat.kt`：信息转换层。SoC/EGL/页大小/KVM 情况翻译成保守的 CPU 型号、GPU 设备（Android 客机 virtio-gpu+ramfb，Linux 客机 virtio-vga）、网卡 virtio-net-pci，固定 `usb-tablet` 与 `-display none + VNC` 图形通路；16K 页宿主、angle 驱动都会给出显式提示。
 - 新增 `PrivilegeTest` 5 条、`HostCompatTest` 5 条，全量 261 条通过；包体 105 MB。
 
+## vc35（0.0.1）
+
+- GKI 支持表 `native/ortui_split/gki/versions.json`：14→6.1、15→6.6、16→6.12、17→6.12、18(beta)→6.18，10(4.19) 标 phase 2。
+- `build-gki.sh` 按 Android 版本编模块：校验版本映射、检查 `Module.symvers`、`LLVM=1` 交叉编到 `out-<版本>/`，编完打 `modinfo`。
+- 模块助手路径改为模块参数 `helper=`（默认 `/data/local/tmp/ortui-cg`），不再写死 `/system/bin`，避免只读分区。
+- `ortui-cg` 助手脚本进 assets：建 cgroup 子树、写 `memory.max`/`cpu.max`/`pids.max`、失败回滚。
+- `vm/SplitModule.kt`：GKI 表、`kernelMatches()` 只比 major.minor、装载命令（拷助手 → chmod → insmod，Shizuku 身份直接返回 null）、限额字节/微秒换算。
+- 新增 `SplitModuleTest` 5 条，全量 266 条通过。
+
