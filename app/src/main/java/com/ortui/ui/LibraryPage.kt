@@ -43,7 +43,8 @@ fun LibraryPage(
     app: OrtApp,
     onStart: (SystemImage) -> Unit,
     onDetails: (SystemImage) -> Unit,
-    onMarket: () -> Unit = {}
+    onMarket: () -> Unit = {},
+    onManage: () -> Unit = {}
 ) {
     val images by app.repo.images.collectAsState()
     var pendingDelete by remember { mutableStateOf<SystemImage?>(null) }
@@ -61,6 +62,13 @@ fun LibraryPage(
             modifier = Modifier.fillMaxWidth(),
             primary = false,
             onClick = onMarket
+        )
+        Spacer(Modifier.height(8.dp))
+        ActionButton(
+            text = "虚拟机管理 · 备份 / 复制 / 重装 / 精简",
+            modifier = Modifier.fillMaxWidth(),
+            primary = false,
+            onClick = onManage
         )
         Spacer(Modifier.height(12.dp))
         if (images.isEmpty()) {

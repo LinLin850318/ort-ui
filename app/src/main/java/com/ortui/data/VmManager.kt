@@ -7,6 +7,7 @@ import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import java.util.Locale
 
 /**
  * 虚拟机实例的落地管理：删除、重置数据、导出/导入、复制、保留数据重装、
@@ -31,7 +32,8 @@ class VmManager(private val root: File) {
         val manifest: Manifest
     ) {
         val name: String get() = manifest.name
-        val imagesDir: File get() = File(dir, "images")
+        /** 新建实例用 `images/`；直接登记进来的镜像目录就没有子目录，落回自身。 */
+        val imagesDir: File get() = File(dir, "images").takeIf { it.isDirectory } ?: dir
         val userData: File get() = File(dir, USERDATA)
         val slimFile: File get() = File(dir, "slim.txt")
         val snapshotsDir: File get() = File(dir, "snapshots")
@@ -162,7 +164,7 @@ class VmManager(private val root: File) {
                     addFile(zip, vm.userData, USERDATA)
                 }
                 if (vm.slimFile.isFile) addFile(zip, vm.slimFile, "slim.txt")
-                vm.imagesDir.listFiles()?.filter { it.isFile }?.forEach { image ->
+                imageFiles(vm).forEach { image ->
                     onProgress?.invoke("打包 ${image.name}")
                     addFile(zip, image, "images/${image.name}")
                 }
@@ -240,7 +242,7 @@ class VmManager(private val root: File) {
         val dir = File(root, newId)
         dir.mkdirs()
         try {
-            source.imagesDir.listFiles()?.forEach { image ->
+            imageFiles(source).forEach { image ->
                 image.copyTo(File(dir, "images/${image.name}"), overwrite = true)
             }
             if (source.slimFile.isFile) source.slimFile.copyTo(File(dir, "slim.txt"), overwrite = true)
@@ -278,16 +280,17 @@ class VmManager(private val root: File) {
             }
             val produced = staging.listFiles()?.filter { it.isFile } ?: emptyList()
             if (produced.isEmpty()) throw VmException("镜像复制失败，未替换任何分区")
-            vm.imagesDir.deleteRecursively()
-            if (!staging.renameTo(vm.imagesDir)) {
-                vm.imagesDir.mkdirs()
-                produced.forEach { it.copyTo(File(vm.imagesDir, it.name), overwrite = true) }
+            val imagesDir = vm.imagesDir
+            imagesDir.deleteRecursively()
+            if (!staging.renameTo(imagesDir)) {
+                imagesDir.mkdirs()
+                produced.forEach { it.copyTo(File(imagesDir, it.name), overwrite = true) }
                 staging.deleteRecursively()
             }
             val manifest = vm.manifest.copy(
                 rom = romName ?: vm.manifest.rom,
                 updatedAt = System.currentTimeMillis(),
-                images = (vm.imagesDir.listFiles() ?: emptyArray()).filter { it.isFile }.map { it.name }
+                images = imageFiles(vm).map { it.name }
             )
             File(vm.dir, MANIFEST).writeText(manifest.encode())
             return Vm(vm.id, vm.dir, manifest)
@@ -380,7 +383,7 @@ class VmManager(private val root: File) {
 
     fun overview(id: String): Overview {
         val vm = byId(id) ?: throw VmException("虚拟机不存在：$id")
-        val images = vm.imagesDir.listFiles()?.filter { it.isFile } ?: emptyList()
+        val images = imageFiles(vm)
         return Overview(
             id = vm.id,
             name = vm.manifest.name,
@@ -399,7 +402,7 @@ class VmManager(private val root: File) {
     fun fingerprint(id: String): String {
         val vm = byId(id) ?: throw VmException("虚拟机不存在：$id")
         val digest = MessageDigest.getInstance("SHA-256")
-        vm.imagesDir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.forEach { image ->
+        imageFiles(vm).sortedBy { it.name }.forEach { image ->
             digest.update(image.name.toByteArray())
             image.inputStream().use { input ->
                 val buffer = ByteArray(1 shl 20)
@@ -423,8 +426,39 @@ class VmManager(private val root: File) {
         zip.closeEntry()
     }
 
+    /** 镜像目录里混着日志、配置时只认这些扩展名，避免把整个目录打进备份。 */
+    private fun imageFiles(vm: Vm): List<File> {
+        val dir = vm.imagesDir
+        val all = dir.listFiles()?.filter { it.isFile } ?: return emptyList()
+        if (dir != vm.dir) return all
+        return all.filter {
+            it.extension.lowercase(Locale.US) in IMAGE_EXTENSIONS && it.name != USERDATA
+        }
+    }
+
+    /**
+     * 把已经导入的镜像目录登记成虚拟机（不搬文件）：写一份 manifest.txt，
+     * 之后导出、复制、重置数据、精简都按同一套接口走。
+     */
+    fun adopt(imageDir: File, id: String, name: String, rom: String = "", arch: String = "arm64"): Vm {
+        if (!imageDir.isDirectory) throw VmException("镜像目录不存在：${imageDir.absolutePath}")
+        val existing = open(imageDir)
+        if (existing != null && existing.manifest.name.isNotBlank()) return existing
+        val manifest = Manifest(
+            id = id,
+            name = name,
+            rom = rom,
+            arch = arch,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+        File(imageDir, MANIFEST).writeText(manifest.encode())
+        return Vm(id, imageDir, manifest)
+    }
+
     companion object {
         const val MANIFEST = "manifest.txt"
+        private val IMAGE_EXTENSIONS = setOf("img", "raw", "qcow2", "bin", "iso", "qcow", "vhd", "vhdx", "vmdk", "vdi")
         const val USERDATA = "userdata.img"
     }
 }

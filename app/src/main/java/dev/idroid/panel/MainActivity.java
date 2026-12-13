@@ -111,7 +111,7 @@ public final class MainActivity extends Activity {
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
         if (device == Device.PHONE) quickActions = new GuestQuickActions(this);
         if (savedInstanceState == null) handleQuickActions(getIntent());
-        UpdateCheck.onLaunch(this);  // a newer release on GitHub: offered in a dialog
+        // 更新提示已按用户要求关闭：不在启动时弹「iDroid x 已发布」，设置页仍可手动检查。
     }
 
     @Override

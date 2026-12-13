@@ -186,10 +186,15 @@ object IpadFirmware {
                 have = 0
             }
             if (have == 0L) part.delete()
-            val connection = openRange(release.url, member.offset + have, member.offset + member.compressed - 1)
+            val body = openRange(release.url, member.offset + have, member.offset + member.compressed - 1)
                 ?: return "无法下载 ${target.name}"
+            val connection = body.connection
             try {
-                connection.inputStream.use { input ->
+                connection.inputStream.use { raw ->
+                    if (!skipFully(raw, body.skip)) {
+                        return "下载 ${target.name} 时服务器未按范围返回"
+                    }
+                    val input = raw
                     java.io.FileOutputStream(part, true).use { output ->
                         val buffer = ByteArray(1 shl 20)
                         var inMember = have
@@ -261,16 +266,21 @@ object IpadFirmware {
         into.mkdirs()
         val memberName = tree.name.substringAfterLast('/')
         val target = File(into, memberName)
-        if (target.isFile && target.length() == tree.compressed) {
+        if (target.isFile && target.length() == tree.compressed && DeviceTreeStore.magicOk(target)) {
             onProgress("设备树已就绪", 100)
             return TreeDownload("", target, memberName)
         }
         val part = File(target.path + ".part")
         part.delete()
-        val connection = openRange(release.url, tree.offset, tree.offset + tree.compressed - 1)
+        val body = openRange(release.url, tree.offset, tree.offset + tree.compressed - 1)
             ?: return TreeDownload("无法下载 ${target.name}", null, memberName)
+        val connection = body.connection
         try {
-            connection.inputStream.use { input ->
+            connection.inputStream.use { raw ->
+                if (!skipFully(raw, body.skip)) {
+                    return TreeDownload("${target.name} 下载时服务器未按范围返回，可重试", null, memberName)
+                }
+                val input = raw
                 java.io.FileOutputStream(part).use { output ->
                     val buffer = ByteArray(1 shl 16)
                     var done = 0L
@@ -289,6 +299,10 @@ object IpadFirmware {
         if (part.length() != tree.compressed) {
             part.delete()
             return TreeDownload("${target.name} 下载不完整，可重试", null, memberName)
+        }
+        if (!DeviceTreeStore.magicOk(part)) {
+            part.delete()
+            return TreeDownload("${target.name} 不是 IM4P（内容与范围对不上），已删除，可重试", null, memberName)
         }
         if (!part.renameTo(target)) return TreeDownload("${target.name} 无法写入", null, memberName)
         onProgress("设备树已就绪", 100)
@@ -326,33 +340,67 @@ object IpadFirmware {
         }
     }
 
-    private fun openRange(url: String, start: Long, end: Long): HttpURLConnection? = runCatching {
+    /**
+     * 一次 Range 请求。[skip] 是服务器忽略 Range、改回 200 整包时要先丢掉的字节数。
+     * Apple 的 CDN 在重定向链上也偶尔回 200：以前直接在 0 位置开始读，写出来的文件
+     * 长度对、内容错，DeviceTree 就不是 IM4P 了。
+     */
+    private class RangeBody(val connection: HttpURLConnection, val skip: Long)
+
+    private fun openRange(url: String, start: Long, end: Long): RangeBody? = runCatching {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 15000
         c.readTimeout = 30000
         c.setRequestProperty("Range", "bytes=$start-$end")
         c.setRequestProperty("User-Agent", "ORT-UI")
-        if (c.responseCode !in 200..299) {
-            c.disconnect()
-            return null
+        when (c.responseCode) {
+            206 -> RangeBody(c, 0)
+            200 -> RangeBody(c, start) // 服务器没按 Range 返回：自己跳过前面的字节
+            else -> {
+                c.disconnect()
+                null
+            }
         }
-        c
     }.getOrNull()
 
-    internal fun fetch(url: String, start: Long, end: Long): Pair<ByteArray, Long>? = runCatching {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 15000
-        c.readTimeout = 30000
-        c.setRequestProperty("Range", "bytes=$start-$end")
-        c.setRequestProperty("User-Agent", "ORT-UI")
-        if (c.responseCode !in 200..299) {
-            c.disconnect()
-            return null
+    /** 跳过 [bytes] 字节，读不满就返回 false。 */
+    private fun skipFully(input: java.io.InputStream, bytes: Long): Boolean {
+        var left = bytes
+        val sink = ByteArray(64 * 1024)
+        while (left > 0) {
+            val n = input.read(sink, 0, minOf(sink.size.toLong(), left).toInt())
+            if (n <= 0) return false
+            left -= n
         }
-        val total = c.getHeaderField("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: 0L
-        val bytes = c.inputStream.readBytes()
-        c.disconnect()
-        bytes to total
+        return true
+    }
+
+    /**
+     * 读 [start]..[end]（闭区间）的字节。服务器按 Range 回 206 就直接读；回 200 就先跳过
+     * 前 [start] 字节，绝不把整包开头当成这一段。返回长度与 Content-Range 里的总长。
+     */
+    internal fun fetch(url: String, start: Long, end: Long): Pair<ByteArray, Long>? = runCatching {
+        val body = openRange(url, start, end) ?: return null
+        val connection = body.connection
+        try {
+            val total = connection.getHeaderField("Content-Range")
+                ?.substringAfterLast('/')?.toLongOrNull() ?: 0L
+            val want = (end - start + 1).coerceAtLeast(0).toInt()
+            connection.inputStream.use { input ->
+                if (!skipFully(input, body.skip)) return null
+                val buffer = ByteArray(want)
+                var done = 0
+                while (done < want) {
+                    val n = input.read(buffer, done, want - done)
+                    if (n <= 0) break
+                    done += n
+                }
+                if (done != want) return null
+                buffer to total
+            }
+        } finally {
+            connection.disconnect()
+        }
     }.getOrNull()
 
     /**

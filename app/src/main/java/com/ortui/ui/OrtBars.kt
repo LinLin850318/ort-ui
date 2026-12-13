@@ -107,36 +107,20 @@ fun OrtBottomBar(
     onSelect: (AppTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // A tablet or an unfolded foldable is 600–900 dp wide; a strip stretched edge to edge
-    // reads as a toolbar, so the capsule keeps a phone-like width and sits centred.
-    Box(
-        modifier = modifier
-            .navigationBarsPadding()
-            .padding(horizontal = 14.dp)
-            .padding(bottom = 10.dp)
-            .fillMaxWidth(),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            modifier = Modifier
-                .widthIn(max = 520.dp)
-                .fillMaxWidth()
-                .height(62.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(InkRaised),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            AppTab.entries.forEach { tab ->
-                OrtBottomItem(
-                    tab = tab,
-                    active = tab == selected,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onSelect(tab) },
-                )
-            }
-        }
+    // 底栏用 COUI 自带的 NavigationBar（与 MyTools 同一套实现），不再手写胶囊与指示条。
+    val items = AppTab.entries.map { tab ->
+        com.itos.coui.navigation.CouiNavigationItem(
+            title = tab.label,
+            icon = tab.icon(),
+            selectedIcon = tab.icon(),
+        )
     }
+    com.itos.coui.navigation.NavigationBar(
+        items = items,
+        selectedIndex = selected.ordinal,
+        onSelection = { index: Int -> AppTab.entries.getOrNull(index)?.let(onSelect) },
+        modifier = modifier.navigationBarsPadding(),
+    )
 }
 
 @Composable

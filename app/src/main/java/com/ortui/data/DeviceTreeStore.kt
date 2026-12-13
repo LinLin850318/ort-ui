@@ -63,7 +63,7 @@ object DeviceTreeStore {
         val name = fileName(board)
         return roots(context)
             .map { File(it, name) }
-            .firstOrNull { it.isFile && it.length() > 0 }
+            .firstOrNull { it.isFile && it.length() > 0 && magicOk(it) }
     }
 
     fun installed(context: Context, board: String): Boolean = find(context, board) != null

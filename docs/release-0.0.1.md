@@ -296,3 +296,11 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 - 新增 `VmManagerTest` 11 条、`VmTuningTest` 8 条，总计 241 条用例通过。
 - 未做：管理 UI 页面、客机侧读取 `ortui.*` 的 init 与 HAL 模块、宿主内核引擎（容器运行时）。
 
+## vc30（0.0.1）
+
+- 虚拟机管理界面：`系统`页新增「虚拟机管理」入口，按镜像卡片展示镜像/数据/分区/精简/快照统计，提供导出备份（落 `Download/ORT-UI`）、复制、重置数据、删除、精简组件（包名清单）五项操作；镜像目录首次打开时写 `manifest.txt` 登记。
+- 底栏改用 COUI 自带的 `NavigationBar`（与 MyTools 同一套组件），删掉手写胶囊与指示条；顶部栏不动。
+- iOS 启动不再弹「iDroid x 已发布」的更新对话框（`UpdateCheck.onLaunch` 注释掉），设置页手动检查仍可用。
+- 设备树下载：`openRange` 现在区分 206/200，服务器忽略 Range 时按 `start` 跳过前缀再读，`fetch` 按闭区间读满；下载后校验 IM4P magic，错包删除并报「不是 IM4P」。新增 `IpadFirmwareRangeTest` 3 条覆盖 206 / 200 / 越界。
+- 总计 244 条用例通过。
+

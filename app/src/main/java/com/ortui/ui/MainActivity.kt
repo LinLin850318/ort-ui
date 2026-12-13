@@ -69,14 +69,16 @@ class MainActivity : ComponentActivity() {
                 var consoleOpen by rememberSaveable { mutableStateOf(false) }
                 // The market is reached from the library page, same rule as the console.
                 var marketOpen by rememberSaveable { mutableStateOf(false) }
+                var vmManageOpen by rememberSaveable { mutableStateOf(false) }
                 val config by app.config.state.collectAsState()
                 val console by app.console.state.collectAsState()
                 val tab = AppTab.entries[tabIndex.coerceIn(0, AppTab.entries.lastIndex)]
                 val selectedProfile = config.profiles.firstOrNull { it.id == selectedProfileId }
 
-                BackHandler(enabled = consoleOpen || marketOpen) {
+                BackHandler(enabled = consoleOpen || marketOpen || vmManageOpen) {
                     consoleOpen = false
                     marketOpen = false
+                    vmManageOpen = false
                 }
 
                 Box(Modifier.fillMaxSize().background(Ink)) {
@@ -84,7 +86,7 @@ class MainActivity : ComponentActivity() {
                     Scaffold(
                         containerColor = androidx.compose.ui.graphics.Color.Transparent,
                         topBar = {
-                            val back: @androidx.compose.runtime.Composable () -> Unit = { if (consoleOpen || marketOpen) {
+                            val back: @androidx.compose.runtime.Composable () -> Unit = { if (consoleOpen || marketOpen || vmManageOpen) {
                                 Box(
                                     Modifier
                                         .size(36.dp)
@@ -93,6 +95,7 @@ class MainActivity : ComponentActivity() {
                                         .clickable {
                                             consoleOpen = false
                                             marketOpen = false
+                                            vmManageOpen = false
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -111,22 +114,24 @@ class MainActivity : ComponentActivity() {
                                 OrtTopBar(
                                     title = when {
                                         consoleOpen -> "控制台"
+                                        vmManageOpen -> "虚拟机管理"
                                         marketOpen -> "ROM 市场"
                                         else -> tab.label
                                     },
                                     subtitle = when {
                                         consoleOpen -> console.title
+                                        vmManageOpen -> "备份 · 复制 · 重装 · 精简"
                                         marketOpen -> "索引 · 直链 · 官方来源"
                                         else -> tab.subtitle
                                     },
                                     tag = if (consoleOpen) "LIVE" else null,
-                                    navigation = if (consoleOpen || marketOpen) back else null,
+                                    navigation = if (consoleOpen || marketOpen || vmManageOpen) back else null,
                                     onTitleLongPress = if (marketOpen) ({ MarketAdminGate.request() }) else null,
                                 )
                             }
                         },
                         bottomBar = {
-                            if (!consoleOpen && !marketOpen) {
+                            if (!consoleOpen && !marketOpen && !vmManageOpen) {
                                 OrtBottomBar(
                                     selected = tab,
                                     onSelect = { chosen -> tabIndex = chosen.ordinal },
@@ -138,6 +143,7 @@ class MainActivity : ComponentActivity() {
                             targetState = (when {
                                 consoleOpen -> "console"
                                 marketOpen -> "market"
+                                vmManageOpen -> "vms"
                                 else -> "tab"
                             }) to tab,
                             transitionSpec = {
@@ -173,6 +179,13 @@ class MainActivity : ComponentActivity() {
                                     ConsolePage(app, onClose = { consoleOpen = false })
                                 } else if (overlay == "market") {
                                     MarketPage(app, onClose = { marketOpen = false })
+                                } else if (overlay == "vms") {
+                                    VmManagePage(
+                                        images = app.repo.images.collectAsState().value,
+                                        libraryDir = app.repo.libraryDir(),
+                                        onClose = { vmManageOpen = false },
+                                        onChanged = { app.repo.reload() }
+                                    )
                                 } else {
                                     when (current) {
                                         AppTab.DEVICE -> DevicePage(
@@ -207,7 +220,8 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             },
                                             onDetails = { image -> BootActivity.open(this@MainActivity, image.id) },
-                                            onMarket = { marketOpen = true }
+                                            onMarket = { marketOpen = true },
+                                            onManage = { vmManageOpen = true }
                                         )
                                         AppTab.IMPORT -> ImportPage(app) { consoleOpen = true }
                                         AppTab.SUPPORT -> SupportPage(config)
