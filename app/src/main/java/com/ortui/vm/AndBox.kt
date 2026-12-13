@@ -43,6 +43,31 @@ object AndBox {
         return tool
     }
 
+    /**
+     * guest 的动态程序要靠盒子里的 linker 拉起。宿主自带的 /system/bin/linker64
+     * 与 libc 是所有 Android 都有的，先复制进去做种子，之后导入的包里自带的会覆盖它。
+     */
+    fun bootstrapLinker(context: Context): Boolean = runCatching {
+        val root = boxRoot(context)
+        val pairs = listOf(
+            "/system/bin/linker64" to "system/bin/linker64",
+            "/apex/com.android.runtime/bin/linker64" to "system/bin/linker64",
+            "/system/lib64/libc.so" to "system/lib64/libc.so",
+            "/system/lib64/libdl.so" to "system/lib64/libdl.so",
+            "/system/lib64/libm.so" to "system/lib64/libm.so"
+        )
+        var ok = false
+        for ((src, dst) in pairs) {
+            val from = File(src)
+            if (!from.isFile) continue
+            val to = File(root, dst)
+            to.parentFile?.mkdirs()
+            if (!to.isFile) { from.copyTo(to, overwrite = true); to.setExecutable(true, false) }
+            ok = ok || dst.endsWith("linker64")
+        }
+        ok
+    }.getOrDefault(false)
+
     /** 把一个宿主上的目录/文件装进盒子的对应位置（软链不跨设备，直接拷贝）。 */
     fun mount(context: Context, host: File, guestPath: String): Boolean = runCatching {
         val target = File(boxRoot(context), guestPath.removePrefix("/"))

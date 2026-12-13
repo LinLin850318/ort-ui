@@ -24,6 +24,8 @@
 #include <errno.h>
 #include <stdint.h>
 #include <limits.h>
+#include <elf.h>
+#include <sys/stat.h>
 
 #if defined(__x86_64__)
 #include <sys/user.h>
@@ -220,6 +222,32 @@ static void handle_syscall(pid_t pid, regs_t *r)
 #endif
 }
 
+/* 动态链接的 guest 程序，PT_INTERP 写的是 /system/bin/linker64（宿主没有这个路径）。
+ * 这里读出 interp，若盒子内存在，就直接用盒子里的 linker 启动 guest 程序。 */
+static int elf_interp(const char *path, char *out, size_t cap)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    Elf64_Ehdr eh;
+    if (read(fd, &eh, sizeof eh) != (ssize_t)sizeof eh || memcmp(eh.e_ident, ELFMAG, 4) != 0) {
+        close(fd);
+        return 0;
+    }
+    for (int i = 0; i < eh.e_phnum; i++) {
+        Elf64_Phdr ph;
+        if (pread(fd, &ph, sizeof ph, (off_t)eh.e_phoff + (off_t)i * eh.e_phentsize) != (ssize_t)sizeof ph)
+            break;
+        if (ph.p_type != PT_INTERP) continue;
+        if (ph.p_filesz == 0 || ph.p_filesz >= cap) break;
+        if (pread(fd, out, ph.p_filesz, (off_t)ph.p_offset) != (ssize_t)ph.p_filesz) break;
+        out[ph.p_filesz - 1] = '\0';
+        close(fd);
+        return 1;
+    }
+    close(fd);
+    return 0;
+}
+
 #ifndef __WALL
 #define __WALL 0x40000000
 #endif
@@ -254,13 +282,45 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    /* 决定实际要 exec 的宿主路径：动态程序交给盒子里的 linker 拉起。 */
+    char hostExe[PATH_MAX];
+    char interp[PATH_MAX];
+    char *childArgv[64];
+    const char *execPath = argv[2];
+    int childArgc = 0;
+    childArgv[childArgc++] = argv[2];
+    for (int i = 3; i < argc && childArgc < 62; i++) childArgv[childArgc++] = argv[i];
+    childArgv[childArgc] = NULL;
+
+    if (map_path(argv[2], hostExe, sizeof hostExe) && elf_interp(hostExe, interp, sizeof interp)) {
+        char mappedInterp[PATH_MAX];
+        if (map_path(interp, mappedInterp, sizeof mappedInterp) &&
+            access(mappedInterp, X_OK) == 0) {
+            char *alt[64];
+            int n = 0;
+            alt[n++] = mappedInterp;
+            alt[n++] = argv[2];
+            for (int i = 3; i < argc && n < 62; i++) alt[n++] = argv[i];
+            alt[n] = NULL;
+            for (int i = 0; i <= n; i++) childArgv[i] = alt[i];
+            execPath = mappedInterp;
+            if (getenv("ANDBOX_TRACE"))
+                fprintf(stderr, "[andbox] 动态程序经 %s 启动 %s\n", mappedInterp, argv[2]);
+        }
+    }
+
     pid_t pid = fork();
     if (pid < 0) { perror("fork"); return 1; }
     if (pid == 0) {
+        /* guest 的库都在盒子里，ld 必须按盒子找，不能回落到宿主 /system/lib64。 */
+        char libs[PATH_MAX * 3];
+        snprintf(libs, sizeof libs, "%s/system/lib64:%s/system/lib:%s/system_ext/lib64:%s/vendor/lib64",
+                 g_root, g_root, g_root, g_root);
+        setenv("LD_LIBRARY_PATH", libs, 1);
         ptrace(PTRACE_TRACEME, 0, NULL, NULL);
         raise(SIGSTOP);
-        execvp(argv[2], &argv[2]);
-        perror("execvp");
+        execv(execPath, childArgv);
+        perror("execv");
         _exit(127);
     }
 
