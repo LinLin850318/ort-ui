@@ -15,6 +15,7 @@ data class EngineAvailability(
     val qemu: Boolean,
     val hostKernel: Boolean,
     val splitKernel: Boolean,
+    val rootless: Boolean,
     val reason: Map<String, String>
 )
 
@@ -28,6 +29,7 @@ object Capability {
         // 分裂内核要内核模块，模块只能由真 root 装入。
         val split = p.root && p.moduleLoaded
         val reason = buildMap {
+            put("rootless", "用户态路径虚拟化（ortshim），无需任何权限")
             put("qemu", "用户态 QEMU，无需特权")
             put(
                 "host",
@@ -44,7 +46,7 @@ object Capability {
                 }
             )
         }
-        return EngineAvailability(qemu, host, split, reason)
+        return EngineAvailability(qemu, host, split, rootless = true, reason)
     }
 
     /** 推荐先用哪条：能分裂就分裂，能容器就容器，否则 QEMU。 */

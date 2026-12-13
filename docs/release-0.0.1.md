@@ -365,3 +365,15 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 - 同文件列出「只有 Shizuku 时仍能做」的 shell 任务（pm install / pm grant / settings put / logcat / am start）与明确做不到的任务，避免用户在界面上反复点。
 - 新增 `CapabilityTest` 5 条，全量 271 条通过。
 
+
+## vc39 — 第四条引擎路线：无特权 rootfs（ortshim）
+
+场景：设备只有无障碍 + Shizuku（uid 2000，无 CAP_SYS_ADMIN / CAP_SYS_MODULE），QEMU 的 KVM 用不上、分裂内核模块加载不了。此前的三条路线（QEMU 全模拟 / 共享宿主内核 / 分裂内核）全部需要 root，对这类设备等于不可用。
+
+做法：`native/ortshim/ortshim.c`，fork + `PTRACE_TRACEME` + `PTRACE_O_TRACESYSGOOD|EXITKILL|TRACECLONE|TRACEFORK|TRACEVFORK`，per-pid 记录进出 syscall；覆盖 openat/openat2/newfstatat/faccessat/readlinkat/mkdirat/unlinkat/renameat2/fchmodat/fchownat/utimensat/symlinkat/mknodat/execve/chdir/statfs/truncate 等路径类调用。只有 `root + path` 在宿主上真实存在时才重写参数（把新串写到 `sp - len - 32` 对齐后 POKEDATA），否则原样放行，`/proc /sys /dev /system /vendor /apex` 因此保持宿主语义。
+
+bionic 没有 `PTRACE_GETREGS/SETREGS`，统一用 `PTRACE_GETREGSET/SETREGSET` + `NT_PRSTATUS`；aarch64 与 x86_64 双架构寄存器宏。x86_64 本机验证通过（`./ortshim /tmp/rootfs /bin/sh -c 'cat /etc/marker'` → `hello-from-guest`，且 fork 后的子进程仍被追踪），arm64 用 NDK clang 静态编译后放进 `jniLibs/arm64-v8a/libortshim.so`。
+
+Kotlin 侧 `vm/RootlessEngine.kt`（binary/available/rootfsOk/command/boot），`Capability.EngineAvailability` 增 `rootless` 字段与说明。`RootlessEngineTest` 5 条。
+
+**能力边界（明确写死）**：只做路径虚拟化，不做设备虚拟化。它能跑 Linux ARM64 用户空间和命令行工具，跑不了带 SurfaceFlinger 的完整 Android，也不提供 VNC。内核模块继续作为 root 设备专属能力存在。
