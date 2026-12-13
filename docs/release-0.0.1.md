@@ -352,3 +352,10 @@ vc20 的 GLES 路每帧把整张 Bitmap 走 `GLUtils.texSubImage2D`，等于每�
 - `native/ortui_split/GKI-REQUIREMENTS.md`：编模块到底需要哪些东西（源码树、`Module.symvers`、`.config`、`/proc/version`），以及只给 boot.img 时能做到哪一步。
 - 266 条用例通过。
 
+## vc37（0.0.1）
+
+- 在真实内核树上编出了 `ortui_split.ko`：android14-6.1 源码（1.5 GB），NDK r27 clang + `LLVM=1`，`modules_prepare` + `KBUILD_MODPOST_WARN=1 modules`，产物 291 KB，vermagic `6.1.155 SMP preempt mod_unload modversions aarch64`。
+- 6.1 的 `.ko` 打进 APK assets（`assets/ortui/ortui_split-6.1.ko`），「安装模块」时若 files 目录没有就先从 assets 解出来再 insmod。
+- `native/ortui_split/BUILD-LOG.md`：完整可复现命令、flex/bison 无 root 解法、三个加载卡点（vermagic 子版本、缺 Module.symvers、MODULE_SIG_PROTECT）。
+- 266 条用例通过。
+

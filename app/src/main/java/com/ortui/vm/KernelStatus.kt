@@ -51,6 +51,13 @@ object KernelProbe {
         val level = PrivilegeLevel.ROOT
         val commands = SplitModule.loadCommands(level, moduleOnDisk.absolutePath)
             ?: return "需要 root 才能 insmod"
+        if (!moduleOnDisk.exists()) {
+            runCatching {
+                context.assets.open("ortui/ortui_split-6.1.ko").use { input ->
+                    moduleOnDisk.outputStream().use { input.copyTo(it) }
+                }
+            }.onFailure { return "模块写入失败：${it.message}" }
+        }
         val helper = File(context.filesDir, "ortui-cg")
         if (!helper.exists()) {
             runCatching {
