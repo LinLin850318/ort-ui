@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -101,21 +105,27 @@ private fun DemoPage(
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val logs = remember { mutableListOf<String>() }
     var logText by remember { mutableStateOf("") }
+    val taps = remember { mutableListOf<String>() }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var tapHint by remember { mutableStateOf("") }
 
-    fun boot(targetPage: String) {
+    fun boot(targetPage: String, keepTaps: Boolean = true) {
         if (busy) return
         busy = true
         page = targetPage
+        if (!keepTaps) taps.clear()
         logs.clear()
         logText = ""
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val img = if (imagePath.isNotBlank()) java.io.File(imagePath) else null
+                    runCatching { DemoSystem.installGfx(ctx, DemoSystem.rootDir(ctx)) { line -> logs += line } }
                     DemoSystem.render(
                         ctx,
                         page = targetPage,
                         size = "1080x2400",
+                        taps = taps.toList(),
                         imageOverride = img?.takeIf { it.isFile }
                     ) { line -> logs += line }
                 }
@@ -124,10 +134,33 @@ private fun DemoPage(
             logText = logs.takeLast(8).joinToString("\n")
             result.onSuccess {
                 bmp = it
-                status = "已出帧 · ${it.width}×${it.height} · 页 $targetPage"
+                status = "已出帧 · ${it.width}×${it.height} · 页 $targetPage" +
+                    if (taps.isEmpty()) "" else " · 已点 ${taps.size} 次"
             }.onFailure {
                 status = "容器启动失败：${it.message}" +
                     if (imageId.isNotBlank()) "（可点下方「改用 QEMU」兜底）" else ""
+                failed = true
+            }
+        }
+    }
+
+    fun gfxTest() {
+        if (busy) return
+        busy = true
+        logs.clear()
+        status = "跑软件 GL 自检：libEGL/libGLESv2 → 光栅 → framebuffer"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { DemoSystem.gfxSelfTest(ctx, "1080x2400") { line -> logs += line } }
+            }
+            busy = false
+            logText = logs.takeLast(8).joinToString("\n")
+            result.onSuccess {
+                bmp = it
+                status = "软件 GL 自检通过 · ${it.width}×${it.height}"
+                failed = false
+            }.onFailure {
+                status = "软件 GL 自检失败：${it.message}"
                 failed = true
             }
         }
@@ -156,7 +189,20 @@ private fun DemoPage(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(InkCard)
-                .aspectRatio(1080f / 2400f),
+                .aspectRatio(1080f / 2400f)
+                .onSizeChanged { boxSize = it }
+                .pointerInput(Unit) {
+                    detectTapGestures { off ->
+                        if (busy || boxSize.width <= 0) return@detectTapGestures
+                        val sx = 1080f / boxSize.width
+                        val sy = 2400f / boxSize.height
+                        val gx = (off.x * sx).toInt().coerceIn(0, 1079)
+                        val gy = (off.y * sy).toInt().coerceIn(0, 2399)
+                        taps += "$gx,$gy"
+                        tapHint = "点在 ($gx, $gy)"
+                        boot(page)
+                    }
+                },
             contentAlignment = Alignment.Center
         ) {
             val cur = bmp
@@ -178,9 +224,14 @@ private fun DemoPage(
         Spacer(Modifier.height(10.dp))
         BasicText(status, style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 15.sp))
 
+        if (tapHint.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            BasicText("$tapHint · 画面已按客机坐标重绘", style = TextStyle(color = Jade, fontSize = 11.sp))
+        }
+
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Pill("启动演示系统", primary = true) { boot("home") }
+            Pill("启动演示系统", primary = true) { boot("home", keepTaps = false) }
             Pill("回桌面") { boot("home") }
         }
         Spacer(Modifier.height(8.dp))
@@ -188,6 +239,10 @@ private fun DemoPage(
             Pill("全部应用") { boot("allapps") }
             Pill("通知") { boot("notify") }
             Pill("设置") { boot("settings") }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Pill("图形自检（软件 GL）") { gfxTest() }
         }
 
         if (logText.isNotBlank()) {

@@ -1,0 +1,40 @@
+# 软件图形栈（andgfx / soft EGL / soft GLES2）
+
+容器路线不依赖 host GPU，也不搬 AndVM 的 gfxstream blob。这一层自己实现：
+
+| 文件 | 作用 |
+| --- | --- |
+| `andgfx.c/h` | 软件帧缓冲（RGBA8888 内部）、输出成 `ANDFB01\n` + RGB565 的 fb、触摸事件注入（单点 + 多点协议 B） |
+| `egl_soft.c` | EGL 1.4 表面：`eglCreateWindowSurface` / `eglMakeCurrent` / `eglSwapBuffers`（Swap 即推 fb） |
+| `gles2_soft.c` | GLES2 子集：shader 对象、纹理、FBO、viewport/scissor、alpha 混合、三角形/条带/扇形、`glReadPixels` |
+| `test_quad.c` | 自检：4×4 棋盘纹理铺满 + 半透明色块叠加，推 fb |
+
+## 设计要点
+
+- **状态只有一份**：`libGLESv2.so` 持有全部状态；`libEGL.so` 通过 `ortui_surface_new/bind/present` 转发，避免两个 so 各存一份导致「EGL 绑了表面、GLES 还在画空表面」。
+- **方向**：内部像素低字节是 R，输出 RGB565 时按 `R7 G6 B5` 重排（早期版本按 BGR 重排，画面颜色全错）。
+- **viewport 为 0** 视作整屏——不少合成器第一帧就这么传。
+- **uniform 解析** 跳过 `lowp/mediump/highp`；`sampler2D` 单独归类，否则颜色因子会被误认成采样器，整屏发黑。
+- **纹理坐标** 支持 `GL_UNSIGNED_SHORT` + 4 分量（SurfaceFlinger 常见的「两个字节坐标」写法）。
+
+## 验证情况
+
+宿主（x86_64, gcc）实测：
+
+```
+gcc -O2 -fPIC -shared -o libGLESv2.so gles2_soft.c andgfx.c -lm
+gcc -O2 -fPIC -shared -o libEGL.so egl_soft.c -L. -lGLESv2 -Wl,-rpath,. -lm
+gcc -O2 -o test_quad test_quad.c -L. -lEGL -lGLESv2 -Wl,-rpath,. -lm
+ORTUI_FB=quad.fb ORTUI_FB_SIZE=320x200 ./test_quad
+```
+
+输出 320×200 棋盘 + 半透明叠加层，采样像素 `(41,133,222)` 与纹理色 `#2E86DE` 一致，
+方向、通道、混合都对。arm64 版本交叉编译为 `libEGL.so` / `libGLESv2.so` / `gltest`，
+由 `DemoSystem.installGfx` 落到客机 `system/lib64` 与 `system/bin`，
+界面上的「图形自检（软件 GL）」按钮就是跑 `gltest` 并解码 `ANDFB01` 显示。
+
+## 未覆盖（诚实口径）
+
+- 深度/模板、mipmap、MRT、复杂 GLSL（分支、循环、自定义函数）没有实现；
+- 真实 GSI 的 SurfaceFlinger 合成尚未端到端跑通（缺的是 gralloc/binder 那一环，不是光栅）；
+- 这不是 gfxstream 的替代品名分——gfxstream 的 GLES/Vulkan 命令流传输没做，做的是「不用它也能出画面」。

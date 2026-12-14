@@ -78,6 +78,7 @@ object DemoSystem {
         log: (String) -> Unit = {}
     ): Bitmap {
         val root = if (imageOverride != null) extractExternal(context, imageOverride, log) else ensureRoot(context, log)
+        prepareBox(context, root, page)
         val out = File(baseDir(context), "frame_$page.ppm")
         out.delete()
         val bin = File(root, "system/bin/mocomp")
@@ -93,8 +94,10 @@ object DemoSystem {
             .start()
         val text = p.inputStream.bufferedReader().readText()
         val code = p.waitFor()
+        val full = "page=$page size=$size taps=$taps rc=$code\n---- mocomp ----\n$text"
+        saveRunLog(context, "mocomp_$page", full)
         if (!out.isFile || out.length() == 0L) {
-            error("mocomp 没出帧（rc=$code）${text.takeLast(160)}")
+            error("mocomp 没出帧（rc=$code）${text.takeLast(200)}")
         }
         log("出帧 ${out.length() / 1024} KB")
         return decodePpm(out) ?: error("PPM 解码失败")
@@ -123,6 +126,54 @@ object DemoSystem {
         }
         if (!marker.isFile) error("镜像里没有客机用户态（system/bin/mocomp），容器跑不了这个包")
         return root
+    }
+
+    /**
+     * 客机需要的宿主节点。mocomp 是静态链接的，LD_PRELOAD 拦不住它的 open()，
+     * 所以这些路径必须真实存在（放在盒子根下，用 --root 传进去）。
+     */
+    fun prepareBox(context: Context, root: File, page: String = "home", log: (String) -> Unit = {}) {
+        fun put(rel: String, text: String = "") {
+            val f = File(root, rel)
+            f.parentFile?.mkdirs()
+            if (!f.exists()) runCatching { f.writeText(text) }
+        }
+        val w = "androidboot.hardware=moyun androidboot.selinux=permissive " +
+                "console=ttyAMA0 qemu=1 androidboot.vm=ortui"
+        put("proc/cmdline", w)
+        put("proc/version", "Linux version 6.1.0-ortui (ortui@box) (clang 18) #1 SMP\n")
+        put("proc/meminfo", "MemTotal:        4194304 kB\nMemFree:         2097152 kB\nMemAvailable:    3145728 kB\n")
+        put("proc/stat", "cpu  0 0 0 0 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0 0 0\nbtime 1700000000\n")
+        put("proc/sys/kernel/osrelease", "6.1.0-ortui\n")
+        put("proc/sys/vm/overcommit_memory", "0\n")
+        put("sys/devices/system/cpu/online", "0-7\n")
+        put("sys/kernel/mm/transparent_hugepage/enabled", "always madvise [never]\n")
+        put("etc/localtime", "")
+        // 设备节点：fb0 带 ANDFB01 头，DRM/输入/串口各给一个占位
+        val fb = File(root, "dev/graphics/fb0")
+        if (!fb.exists()) {
+            fb.parentFile?.mkdirs()
+            runCatching {
+                FileOutputStream(fb).use { out ->
+                    out.write("ANDFB01\n".toByteArray())
+                    out.write(ByteArray(1080 * 2400 * 2))
+                }
+            }
+        }
+        listOf("dev/dri/card0", "dev/input/event0", "dev/input/event1", "dev/input/event2",
+            "dev/input/event3", "dev/ttyAMA0", "dev/ttyAMA1", "dev/null", "dev/full", "dev/zero")
+            .forEach { put(it) }
+        File(root, "tmp").mkdirs()
+        File(root, "run").mkdirs()
+        put("system/etc/box_page", page)
+    }
+
+    /** 把一次运行的完整输出落盘，方便你回头发我定位 */
+    fun saveRunLog(context: Context, name: String, body: String): File {
+        val dir = File(context.filesDir, "diag").apply { mkdirs() }
+        val f = File(dir, "$name.log")
+        runCatching { f.writeText(body) }
+        return f
     }
 
     /** 镜像里没有 mocomp 时，补一份内置的客机合成器，让容器仍能出画面 */
@@ -177,6 +228,80 @@ object DemoSystem {
             m == 0xE0F5E1E2.toInt()
         }
     }.getOrDefault(false)
+
+    /**
+     * 软件 GL 图形栈：libEGL.so / libGLESv2.so 落到客机 system/lib64，
+     * gltest 落到 system/bin。客机里 dlopen("libEGL.so") 就能拿到自研后端。
+     */
+    fun installGfx(context: Context, root: File, log: (String) -> Unit = {}) {
+        runCatching {
+            val lib = File(root, "system/lib64").apply { mkdirs() }
+            for (name in listOf("libEGL.so", "libGLESv2.so")) {
+                val dst = File(lib, name)
+                context.assets.open("andbox/$name").use { ins ->
+                    FileOutputStream(dst).use { out -> ins.copyTo(out, 1 shl 16) }
+                }
+                dst.setReadable(true, false)
+            }
+            val bin = File(root, "system/bin").apply { mkdirs() }
+            val gltest = File(bin, "gltest")
+            context.assets.open("andbox/gltest-arm64").use { ins ->
+                FileOutputStream(gltest).use { out -> ins.copyTo(out, 1 shl 16) }
+            }
+            gltest.setExecutable(true, false)
+            log("软件 GL 栈就位：libEGL/libGLESv2 + gltest")
+        }
+    }
+
+    /** 在真机上跑一次软件 GL 自检，出图说明光栅路径是通的 */
+    fun gfxSelfTest(context: Context, size: String = "1080x2400", log: (String) -> Unit = {}): Bitmap {
+        val root = ensureRoot(context, log)
+        installGfx(context, root, log)
+        val fb = File(baseDir(context), "gltest.fb")
+        fb.delete()
+        val p = ProcessBuilder(File(root, "system/bin/gltest").absolutePath)
+            .directory(root)
+            .redirectErrorStream(true)
+            .apply {
+                environment()["ORTUI_FB"] = fb.absolutePath
+                environment()["ORTUI_FB_SIZE"] = size
+            }
+            .start()
+        val text = p.inputStream.bufferedReader().readText()
+        val rc = p.waitFor()
+        log("gltest rc=$rc ${text.trim().take(120)}")
+        if (!fb.isFile) error("软件 GL 没有生成 framebuffer（rc=$rc）${text.take(120)}")
+        return decodeAndfb(fb) ?: error("framebuffer 解不出图")
+    }
+
+    /** ANDFB01 + RGB565 → Bitmap */
+    fun decodeAndfb(file: File): Bitmap? {
+        val bytes = file.readBytes()
+        val magic = byteArrayOf(0x41, 0x4E, 0x44, 0x46, 0x42, 0x30, 0x31, 0x0A)
+        if (bytes.size < magic.size + 8 || !bytes.copyOfRange(0, magic.size).contentEquals(magic)) return null
+        val payload = bytes.size - magic.size
+        val w: Int
+        val h: Int
+        // 尺寸从像素数反推：优先按 1080 宽，其次 1344 / 720
+        val candidates = listOf(1080, 1344, 720, 1440, 320)
+        w = candidates.firstOrNull { payload % (it * 2) == 0 } ?: 1080
+        h = payload / (w * 2)
+        if (h <= 0) return null
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val row = IntArray(w)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val o = magic.size + (y * w + x) * 2
+                val v = (bytes[o].toInt() and 0xFF) or ((bytes[o + 1].toInt() and 0xFF) shl 8)
+                val r = ((v shr 11) and 0x1F) * 255 / 31
+                val g = ((v shr 5) and 0x3F) * 255 / 63
+                val b = (v and 0x1F) * 255 / 31
+                row[x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            bmp.setPixels(row, 0, w, 0, y, w, 1)
+        }
+        return bmp
+    }
 
     /** P6 二进制 PPM → Bitmap */
     private fun decodePpm(file: File): Bitmap? {
