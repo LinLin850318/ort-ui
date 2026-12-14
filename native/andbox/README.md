@@ -63,3 +63,10 @@ system: 513 个 op，741.3 MB 压缩数据，1.07 GB 目标镜像
 该分区文件系统是 **EROFS**（magic `e2e1f5e2`，feature_incompat=0x3 即
 ZERO_PADDING|COMPR_CFGS，259373 个 4K 块）。imgfs 目前读 ext4，读 EROFS 还要补
 inode 布局（FLAT_PLAIN / FLAT_INLINE）和 lz4 压缩簇。
+
+## EROFS 解包实测（vc93，OPPO PMX110 system 分区）
+
+- `erofs info/ls`：真机镜像 `/system/bin` 230 项全部列出，目录项/大小/mode 正确。
+- `erofs extract --path /system/bin`：150 项落盘（26 文件 + 124 符号链接），13 个完整 ELF；79 个压缩文件失败。
+- 失败原因是 EROFS lz4 的 **partial-ref**：一个压缩流会跨 pcluster 切开（extent0 解出 34977B 后输入耗尽，后续 pcluster 的首 token 是回指前文的 match），当前实现把每个 extent 当独立流解，必须在 `z_erofs_fixup_insize` 之外补上跨 extent 的连续窗口才能全通。
+- 已确认正确的部分：compact 索引 pack 解码、`pblk = pack 首块号 + 包内前序 extent 压缩块数`（含 `CBLKCNT` 大页簇）、extent 末尾用「线性扫到下一个非 NONHEAD」计算，toybox 首段 llen=34977 与解出字节数一致。
