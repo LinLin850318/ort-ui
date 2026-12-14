@@ -109,7 +109,9 @@ object DemoSystem {
         val root = File(baseDir(context), "ext-$tag")
         val marker = File(root, "system/bin/mocomp")
         if (marker.isFile) return root
-        val real = resolvePartition(image)
+        /* 动态分区包（super.img）先按 liblp 元数据把 system 单独导出来 */
+        val unwrapped = if (isSuperImage(image)) extractSuper(context, image, log) else image
+        val real = resolvePartition(unwrapped)
         val erofs = isErofs(real)
         val tool = installTool(context, if (erofs) "erofs-arm64" else "imgfs-arm64")
         log("容器解包 ${real.name} · ${if (real != image) "（跳过 boot/内核文件）" else ""}")
@@ -217,6 +219,59 @@ object DemoSystem {
         if (cands.isEmpty()) error("这个包里没有可解的分区镜像（只有 boot.img/内核这类文件时容器跑不了）")
         return cands.firstOrNull { it.name.contains("system", true) }
             ?: cands.maxByOrNull { it.length() }!!
+    }
+
+    /** super.img：开头是 liblp 的 geometry magic 'gDla'(0x616c4467) */
+    fun isSuperImage(f: File): Boolean = runCatching {
+        if (!f.isFile || f.length() < 4096 * 4) return@runCatching false
+        f.inputStream().use { ins ->
+            val head = ByteArray(4)
+            if (ins.read(head) < 4) return@use false
+            val m = (head[0].toInt() and 0xFF) or ((head[1].toInt() and 0xFF) shl 8) or
+                    ((head[2].toInt() and 0xFF) shl 16) or ((head[3].toInt() and 0xFF) shl 24)
+            m == 0x616c4467
+        }
+    }.getOrDefault(false)
+
+    /**
+     * 从 super.img 里导出 system（找不到就 system_ext / vendor / product，再不行取最大），
+     * 导出结果缓存在 filesDir/super-<hash>/system.img，重复导入不重解。
+     */
+    fun extractSuper(context: Context, superFile: File, log: (String) -> Unit = {}): File {
+        val tag = Integer.toHexString(superFile.absolutePath.hashCode())
+        val dir = File(baseDir(context), "super-$tag").apply { mkdirs() }
+        val cached = File(dir, "system.img")
+        if (cached.isFile && cached.length() > 4096) {
+            log("复用已导出的逻辑分区 · ${cached.length() / 1024 / 1024} MB")
+            return cached
+        }
+        val tool = installTool(context, "superimg-arm64")
+        val p = ProcessBuilder(*arrayOf(tool.absolutePath, "list", superFile.absolutePath))
+            .redirectErrorStream(true).start()
+        val text = p.inputStream.bufferedReader().readText()
+        p.waitFor()
+        if (p.exitValue() != 0) error("super.img 解析失败：${text.trim().take(120)}")
+
+        data class Part(val name: String, val kib: Long)
+        val parts = text.lines().mapNotNull { line ->
+            val m = Regex("^\\s*(\\S+)\\s+(\\d+)\\s+KiB").find(line) ?: return@mapNotNull null
+            Part(m.groupValues[1], m.groupValues[2].toLong())
+        }
+        if (parts.isEmpty()) error("super.img 里没有逻辑分区")
+        val pick = parts.firstOrNull { it.name == "system" }
+            ?: parts.firstOrNull { it.name == "system_ext" }
+            ?: parts.firstOrNull { it.name == "vendor" }
+            ?: parts.firstOrNull { it.name == "product" }
+            ?: parts.maxByOrNull { it.kib }!!
+        log("super.img 逻辑分区 ${parts.size} 个，取 ${pick.name}（${pick.kib / 1024} MB）")
+
+        val q = ProcessBuilder(*arrayOf(tool.absolutePath, "extract", superFile.absolutePath,
+                                        pick.name, cached.absolutePath))
+            .redirectErrorStream(true).start()
+        val out = q.inputStream.bufferedReader().readText()
+        q.waitFor()
+        if (q.exitValue() != 0 || !cached.isFile) error("导出 ${pick.name} 失败：${out.trim().take(120)}")
+        return cached
     }
 
     fun isErofs(image: File): Boolean = runCatching {

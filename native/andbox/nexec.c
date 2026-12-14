@@ -70,6 +70,7 @@ struct nexec_syscall_info {
 #  define SET_NR(r, v)  (r).regs[8] = (uint64_t)(v)
 #  define SET_ARG(r, n, v) (r).regs[(n)] = (uint64_t)(v)
 #  define GET_ARG(r, n) ((long)(r).regs[(n)])
+#  define GET_RET(r)    ((long)(r).regs[0])
 #  define SP_REG        regs.regs[31]
 #  define GET_SP        ((unsigned long)regs.regs[31])
 #  define SYS_MMAP      222
@@ -82,6 +83,7 @@ struct nexec_syscall_info {
         else if ((n) == 2) (r).rdx = (uint64_t)(v); else if ((n) == 3) (r).r10 = (uint64_t)(v); \
         else if ((n) == 4) (r).r8 = (uint64_t)(v); else (r).r9 = (uint64_t)(v); } while (0)
 #  define GET_ARG(r, n) ((long)((n) == 0 ? (r).rdi : (n) == 1 ? (r).rsi : (n) == 2 ? (r).rdx : (n) == 3 ? (r).r10 : (n) == 4 ? (r).r8 : (r).r9))
+#  define GET_RET(r)    ((long)(r).rax)
 #  define SP_REG        regs.rsp
 #  define GET_SP        ((unsigned long)regs.rsp)
 #  define SYS_MMAP      9
@@ -348,10 +350,15 @@ int main(int argc, char **argv)
         long si_ret = ptrace(PTRACE_GET_SYSCALL_INFO, pid, (void *)sizeof(si), &si);
         if (g_debug >= 2) fprintf(stderr, "[nexec] info ret=%ld op=%d\n", si_ret, (int)si.op);
         /* 有的内核（容器/gVisor 之类）对 GET_SYSCALL_INFO 只回 24 字节且 op=0，
-           这时必须退回「进入/退出交替」判断，不能把 op=0 当成「不是入口」 */
+           这时不能靠「进入/退出交替」——exec 的 PTRACE_EVENT_EXEC 会多插一个停，
+           相位一错就整轮把参数改在退出侧，等于没改（真机上表现为 open 仍 ENOENT）。
+           硬判据：内核在 syscall 入口停时必定把返回寄存器写成 -ENOSYS。 */
         if (si_ret > 0 && si.op >= 1 && si.op <= 3) {
             is_entry = (si.op == PTRACE_SYSCALL_INFO_ENTRY);
             if (is_entry) nr = (long)si.u.entry.nr;
+        } else {
+            is_entry = (GET_RET(regs) == -ENOSYS);
+            if (!is_entry && GET_RET(regs) == -ENOSYS) nr = (long)REG_NR;
         }
         if (g_debug >= 2 && is_entry) fprintf(stderr, "[nexec] entry nr=%ld\n", nr);
         if (is_entry) {

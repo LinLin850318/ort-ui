@@ -99,3 +99,9 @@ inode 布局（FLAT_PLAIN / FLAT_INLINE）和 lz4 压缩簇。
 1. **pblk 必须用内核的倒推法**。`z_erofs_load_compact_lcluster` 不是「本包首块 + 前序 extent 块数」，而是从当前索引项往回走：遇到 NONHEAD 且带 `CBLKCNT` 就把它的块数加上并跳过它的 HEAD，遇到普通 NONHEAD 直接 `i -= delta[0]`（big pcluster 是 `i -= delta[0] - 2`），遇到 HEAD 才 `nblk++`。前向累加会在一个 extent 链里多算，导致后面每个 pcluster 的起点全偏，这就是原先 4.2% 失败的根因。
 2. **行内数据可以跨块**。`iloc % 4096 + inode_size` 可能越过块边界（本机就有 `iloc%4096=4064` 的 inode），此时行内数据从下一块开头起算，容量按 `bs - (off % bs)` 算，不能再按 iloc 所在块末尾截断。
 3. 顺带修了 Android 上没有 `/tmp` 的问题：临时文件改用 `TMPDIR` / `/data/local/tmp` / 当前目录。
+
+## vc102：nexec 真 open 打通 + super.img 支持
+
+- **nexec 的相位 bug（真问题）**：原先靠「进入/退出交替」判断当前停在哪一侧。exec 的 `PTRACE_EVENT_EXEC` 会多插一个停，相位一错整轮就把路径改在 syscall 退出时（改了没用），真机表现就是 `open("/system/etc/probe.txt")` 仍然 ENOENT。现在改用硬判据：**syscall 入口停时内核必定把返回寄存器写成 `-ENOSYS`**（x86_64 `rax`、aarch64 `x0`），`PTRACE_GET_SYSCALL_INFO` 可用时仍优先用它。宿主实测：`nexec --root ./boxroot ./readprobe` 打印 `guest read: hello-from-guest-root`，客机程序读的就是 boxroot 里的文件。
+- **superimg.c**：解析 liblp 元数据（geometry 偏移、双 slot、partition/extent 表），把动态分区包里的逻辑分区按 extent 拼成独立 img。宿主用合成 super.img 验证：3 个分区 / 4 个 extent 的大小正确，`system` 两段 extent 拼出的 2 MiB 里第一段 `SYSTEM` 在 0、第二段 `SYSMID` 在 1 MiB 处，拼接无误。
+- Kotlin 侧：`isSuperImage` + `extractSuper` 接进导入链，super.img 先导出 system 再交给 erofs/imgfs 解包，导出结果缓存。
