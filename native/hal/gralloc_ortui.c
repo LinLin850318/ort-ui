@@ -260,3 +260,35 @@ gralloc_module_t HAL_MODULE_INFO_SYM = {
 
 __attribute__((visibility("default")))
 gralloc_module_t *ortui_gralloc_module(void) { return &HAL_MODULE_INFO_SYM; }
+
+/*
+ * 给合成器（HWC）/ 截图用的扁平接口：不经过 gralloc_module_t 的函数指针表，
+ * 直接拿 map/unmap，省掉调用方去猜结构体偏移。
+ */
+__attribute__((visibility("default")))
+void *ortui_gralloc_map(const native_handle_t *h, int *stride, int *w, int *ht)
+{
+    if (!h || h->numInts < PRIV_NUM_INTS) return NULL;
+    const private_handle_t *ph = (const private_handle_t *)h;
+    int fd = PH_FD(ph);
+    if (fd < 0) return NULL;
+    void *base = map_lookup((buffer_handle_t)h, NULL);
+    if (!base) {
+        base = mmap(NULL, (size_t)PH_SIZE(ph), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (base == MAP_FAILED) return NULL;
+        map_store((buffer_handle_t)h, base, (size_t)PH_SIZE(ph));
+    }
+    if (stride) *stride = PH_STRIDE(ph);
+    if (w) *w = PH_WIDTH(ph);
+    if (ht) *ht = PH_HEIGHT(ph);
+    return base;
+}
+
+__attribute__((visibility("default")))
+void ortui_gralloc_unmap(const native_handle_t *h)
+{
+    if (!h) return;
+    void *base = NULL; size_t len = 0;
+    map_remove((buffer_handle_t)h, &base, &len);
+    if (base && len) munmap(base, len);
+}

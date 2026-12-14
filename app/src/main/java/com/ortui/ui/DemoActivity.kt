@@ -148,7 +148,7 @@ private fun DemoPage(
         if (busy) return
         busy = true
         logs.clear()
-        status = "跑图形栈自检：gralloc 分配 / binder 事务 / gfxstream 命令流回放"
+        status = "跑图形栈自检：gralloc · binder · gfxstream · hwcomposer · sf_bridge"
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { DemoSystem.gfxStackSelfTest(ctx) { line -> logs += line } }
@@ -157,8 +157,8 @@ private fun DemoPage(
             logText = logs.takeLast(10).joinToString("\n")
             result.onSuccess { out ->
                 if (out != null) bmp = out
-                val pass = logs.any { it.contains("gfxstream=PASS") }
-                status = if (pass) "图形栈自检通过：gralloc · binder · gfxstream 全 PASS"
+                val pass = logs.any { it.contains("sf_bridge=PASS") }
+                status = if (pass) "图形栈自检通过：gralloc · binder · gfxstream · hwc · sf 全 PASS"
                          else "图形栈自检未全过，看下方日志"
                 failed = !pass
             }.onFailure {
