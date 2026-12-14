@@ -233,22 +233,28 @@ class MainActivity : ComponentActivity() {
                                                 consoleOpen = true
                                             },
                                             onLaunchVenusDemo = {
-                                                val demo = com.ortui.data.VenusDemoSystem
-                                                    .ensure(this@MainActivity, app.repo)
-                                                QemuVncActivity.open(this@MainActivity, demo.id)
+                                                // 演示系统走容器路线，不再交给 QEMU 控制台
+                                                DemoActivity.open(this@MainActivity)
+                                            },
+                                            onLaunchContainerDemo = {
+                                                DemoActivity.open(this@MainActivity)
                                             }
                                         )
                                         AppTab.IOS -> IosPage(onOpenConsole = { consoleOpen = true })
                                         AppTab.LIBRARY -> LibraryPage(
                                             app,
                                             onStart = { image ->
-                                                if (image.kind != ImageKind.DEMO &&
-                                                    QemuLocator.hasAny(this@MainActivity)
-                                                ) {
-                                                    QemuVncActivity.open(this@MainActivity, image.id)
-                                                } else {
+                                                // 默认一律容器；容器起不来才退 QEMU / 控制台
+                                                if (image.kind == ImageKind.DEMO) {
                                                     app.console.start(image, selectedProfile)
                                                     consoleOpen = true
+                                                } else {
+                                                    DemoActivity.open(
+                                                        this@MainActivity,
+                                                        imagePath = image.bootDisk,
+                                                        imageId = image.id,
+                                                        name = image.name
+                                                    )
                                                 }
                                             },
                                             onDetails = { image -> BootActivity.open(this@MainActivity, image.id) },

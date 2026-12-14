@@ -1,0 +1,254 @@
+package com.ortui.ui
+
+import android.graphics.Bitmap
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ortui.qemu.QemuVncActivity
+import com.ortui.vm.DemoSystem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * MoYun OS 演示系统（容器路线）。
+ *
+ * 客机用户态直接跑在宿主内核上：解开内置 ext4 → 跑静态 mocomp → 出单帧 → 显示。
+ * 不启动 QEMU，不模拟 CPU，也不需要 root。
+ */
+class DemoActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_IMAGE = "image_path"
+        const val EXTRA_ID = "image_id"
+        const val EXTRA_NAME = "image_name"
+
+        /** 入口：容器优先。imagePath 为空时跑内置演示系统。 */
+        fun open(ctx: android.content.Context, imagePath: String = "", imageId: String = "", name: String = "") {
+            ctx.startActivity(
+                android.content.Intent(ctx, DemoActivity::class.java)
+                    .putExtra(EXTRA_IMAGE, imagePath)
+                    .putExtra(EXTRA_ID, imageId)
+                    .putExtra(EXTRA_NAME, name)
+            )
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val imagePath = intent.getStringExtra(EXTRA_IMAGE).orEmpty()
+        val imageId = intent.getStringExtra(EXTRA_ID).orEmpty()
+        val imageName = intent.getStringExtra(EXTRA_NAME).orEmpty()
+        setContent {
+            OrtTheme {
+                DemoPage(
+                    imagePath = imagePath,
+                    imageId = imageId,
+                    imageName = imageName,
+                    onQemuFallback = { if (imageId.isNotBlank()) QemuVncActivity.open(this, imageId); finish() },
+                    onBack = { finish() }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DemoPage(
+    imagePath: String = "",
+    imageId: String = "",
+    imageName: String = "",
+    onQemuFallback: () -> Unit = {},
+    onBack: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var bmp by remember { mutableStateOf<Bitmap?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var page by remember { mutableStateOf("home") }
+    var status by remember { mutableStateOf("点「启动演示系统」：先解系统盘，再跑客机用户态出帧。") }
+    var failed by remember { mutableStateOf(false) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val logs = remember { mutableListOf<String>() }
+    var logText by remember { mutableStateOf("") }
+
+    fun boot(targetPage: String) {
+        if (busy) return
+        busy = true
+        page = targetPage
+        logs.clear()
+        logText = ""
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val img = if (imagePath.isNotBlank()) java.io.File(imagePath) else null
+                    DemoSystem.render(
+                        ctx,
+                        page = targetPage,
+                        size = "1080x2400",
+                        imageOverride = img?.takeIf { it.isFile }
+                    ) { line -> logs += line }
+                }
+            }
+            busy = false
+            logText = logs.takeLast(8).joinToString("\n")
+            result.onSuccess {
+                bmp = it
+                status = "已出帧 · ${it.width}×${it.height} · 页 $targetPage"
+            }.onFailure {
+                status = "容器启动失败：${it.message}" +
+                    if (imageId.isNotBlank()) "（可点下方「改用 QEMU」兜底）" else ""
+                failed = true
+            }
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Ink)
+            .verticalScroll(rememberScrollState())
+            .padding(18.dp)
+    ) {
+        BasicText(
+            if (imageName.isNotBlank()) "容器运行 · $imageName" else "MoYun OS · 演示系统",
+            style = TextStyle(color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        )
+        Spacer(Modifier.height(4.dp))
+        BasicText(
+            "容器路线：宿主内核直接跑客机用户态，不需要 KVM、不需要 root。内置 60 MB ext4 系统盘，跑 mocomp 出帧。",
+            style = TextStyle(color = TextMuted, fontSize = 12.sp, lineHeight = 17.sp)
+        )
+        Spacer(Modifier.height(14.dp))
+
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(InkCard)
+                .aspectRatio(1080f / 2400f),
+            contentAlignment = Alignment.Center
+        ) {
+            val cur = bmp
+            if (cur != null) {
+                Image(
+                    bitmap = cur.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit
+                )
+            } else {
+                BasicText(
+                    if (busy) "正在出帧…" else "还没有画面",
+                    style = TextStyle(color = TextMuted, fontSize = 13.sp)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        BasicText(status, style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 15.sp))
+
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Pill("启动演示系统", primary = true) { boot("home") }
+            Pill("回桌面") { boot("home") }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Pill("全部应用") { boot("allapps") }
+            Pill("通知") { boot("notify") }
+            Pill("设置") { boot("settings") }
+        }
+
+        if (logText.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(InkCard)
+                    .padding(12.dp)
+            ) {
+                BasicText(logText, style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 14.sp))
+            }
+        }
+
+        if (failed && imageId.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(InkCard)
+                    .clickable { onQemuFallback() }
+                    .padding(vertical = 11.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText("改用 QEMU 启动", style = TextStyle(color = Jade, fontSize = 13.sp))
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(InkCard)
+                .clickable { onBack() }
+                .padding(vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            BasicText("返回", style = TextStyle(color = TextMuted, fontSize = 13.sp))
+        }
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.Pill(
+    label: String,
+    primary: Boolean = false,
+    onClick: () -> Unit
+) {
+    val bg = if (primary) Jade.copy(alpha = 0.18f) else InkCard
+    val fg = if (primary) Jade else TextMain
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 9.dp)
+    ) {
+        BasicText(label, style = TextStyle(color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium))
+    }
+}

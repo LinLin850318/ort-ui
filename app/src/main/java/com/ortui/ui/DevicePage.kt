@@ -54,7 +54,8 @@ fun DevicePage(
     root: RootState = RootState(rooted = false),
     policy: DevicePolicy = DevicePolicy(),
     onPolicy: (GuestDevice, AccessMode) -> Unit = { _, _ -> },
-    onLaunchVenusDemo: () -> Unit = {}
+    onLaunchVenusDemo: () -> Unit = {},
+    onLaunchContainerDemo: () -> Unit = {}
 ) {
     val qemuReport by QemuSelfCheck.report.collectAsState()
     val localContext = androidx.compose.ui.platform.LocalContext.current
@@ -210,6 +211,35 @@ fun DevicePage(
                 ) {
                     BasicText(
                         "运行 MoYun OS 演示系统",
+                        style = TextStyle(color = Jade, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    )
+                }
+            }
+        }
+
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                BasicText(
+                    "MoYun OS · 演示系统（容器）",
+                    style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                )
+                Spacer(Modifier.height(4.dp))
+                BasicText(
+                    "内置 60 MB ext4 系统盘，解包后由宿主内核直接跑客机的静态 aarch64 用户态（moinit/mocomp），出单帧后显示。不需要 root、不需要 KVM、不模拟 CPU。",
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp)
+                )
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Jade.copy(alpha = 0.16f))
+                        .clickable { onLaunchContainerDemo() }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        "启动容器演示系统",
                         style = TextStyle(color = Jade, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     )
                 }
