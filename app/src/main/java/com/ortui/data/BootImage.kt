@@ -79,15 +79,18 @@ object BootImage {
             if (kernelOffset + kernelSize > file.length()) {
                 throw BootImageException("boot.img 在 kernel 结束前被截断")
             }
-            if (ramdiskSize > 0 && ramdiskOffset + ramdiskSize > file.length()) {
-                throw BootImageException("boot.img 在 ramdisk 结束前被截断")
+            // 有些打包工具会把 ramdisk 长度写成解压后的大小，或尾巴被裁掉；
+            // 这里按实际剩余字节截断，能跑的先跑，别因为一个字段就整包判死
+            var ramdiskLen = ramdiskSize.toLong()
+            if (ramdiskLen > 0 && ramdiskOffset + ramdiskLen > file.length()) {
+                ramdiskLen = (file.length() - ramdiskOffset).coerceAtLeast(0)
             }
             val cmdline = when {
                 headerVersion >= 3 -> readString(raf, 44, 1536)
                 else -> (readString(raf, 64, 512) + " " + readString(raf, 608, 1024)).trim()
             }
             val board = if (headerVersion >= 3) "" else readString(raf, 48, 16)
-            val compression = if (ramdiskSize > 0) detectRamdiskCompression(raf, ramdiskOffset) else "none"
+            val compression = if (ramdiskLen > 0) detectRamdiskCompression(raf, ramdiskOffset) else "none"
             return Info(
                 version = headerVersion,
                 pageSize = pageSize,
@@ -95,7 +98,7 @@ object BootImage {
                 kernelOffset = kernelOffset,
                 kernelSize = kernelSize.toLong(),
                 ramdiskOffset = ramdiskOffset,
-                ramdiskSize = ramdiskSize.toLong(),
+                ramdiskSize = ramdiskLen,
                 cmdline = cmdline.replace('\u0000', ' ').trim(),
                 osVersion = readU32(raf, if (headerVersion >= 3) 16 else 44),
                 board = board,

@@ -106,19 +106,66 @@ object DemoSystem {
         val root = File(baseDir(context), "ext-$tag")
         val marker = File(root, "system/bin/mocomp")
         if (marker.isFile) return root
-        val erofs = isErofs(image)
+        val real = resolvePartition(image)
+        val erofs = isErofs(real)
         val tool = installTool(context, if (erofs) "erofs-arm64" else "imgfs-arm64")
-        log("容器解包 ${if (erofs) "EROFS" else "ext4/sparse"} → $root")
+        log("容器解包 ${real.name} · ${if (real != image) "（跳过 boot/内核文件）" else ""}")
         val argv = if (erofs)
-            arrayOf(tool.absolutePath, "extract", image.absolutePath, root.absolutePath, "--keep-mode")
+            arrayOf(tool.absolutePath, "extract", real.absolutePath, root.absolutePath, "--keep-mode")
         else
-            arrayOf(tool.absolutePath, "extract", image.absolutePath, "/", root.absolutePath, "--all")
+            arrayOf(tool.absolutePath, "extract", real.absolutePath, "/", root.absolutePath, "--all")
         val p = ProcessBuilder(*argv).redirectErrorStream(true).start()
         val text = p.inputStream.bufferedReader().readText()
         p.waitFor()
         log(text.trim().lines().lastOrNull() ?: "")
+        if (!marker.isFile) {
+            installBundledMocomp(context, root, log)
+        }
         if (!marker.isFile) error("镜像里没有客机用户态（system/bin/mocomp），容器跑不了这个包")
         return root
+    }
+
+    /** 镜像里没有 mocomp 时，补一份内置的客机合成器，让容器仍能出画面 */
+    fun installBundledMocomp(context: Context, root: File, log: (String) -> Unit = {}) {
+        runCatching {
+            val dir = File(root, "system/bin").apply { mkdirs() }
+            val dst = File(dir, "mocomp")
+            context.assets.open("andbox/mocomp-arm64").use { ins ->
+                FileOutputStream(dst).use { out -> ins.copyTo(out, 1 shl 16) }
+            }
+            dst.setExecutable(true, false)
+            log("镜像里没有 mocomp，已补内置合成器（${dst.length() / 1024} KB）")
+        }
+    }
+
+    /** 是不是可直接解的分区镜像（ext4 / EROFS / sparse） */
+    fun isPartitionImage(f: File): Boolean = runCatching {
+        if (!f.isFile || f.length() < 4096) return@runCatching false
+        f.inputStream().use { ins ->
+            val head = ByteArray(4096)
+            val n = ins.read(head)
+            if (n < 2048) return@runCatching false
+            val ext4 = (head[1080].toInt() and 0xFF) == 0x53 && (head[1081].toInt() and 0xFF) == 0xEF
+            val erofs = (head[1024].toInt() and 0xFF) == 0xE2 && (head[1025].toInt() and 0xFF) == 0xE1 &&
+                    (head[1026].toInt() and 0xFF) == 0xF5 && (head[1027].toInt() and 0xFF) == 0xE0
+            val sparse = (head[0].toInt() and 0xFF) == 0x3A && (head[1].toInt() and 0xFF) == 0xFF &&
+                    (head[2].toInt() and 0xFF) == 0x26 && (head[3].toInt() and 0xFF) == 0xED
+            ext4 || erofs || sparse
+        }
+    }.getOrDefault(false)
+
+    /**
+     * 容器只认分区镜像（system.img 这一类）。给的是 boot.img 或目录时，
+     * 在同目录里挑一个真的分区镜像，优先名字带 system 的、其次最大那个。
+     */
+    fun resolvePartition(hint: File): File {
+        if (isPartitionImage(hint)) return hint
+        val dir = if (hint.isDirectory) hint else hint.parentFile
+            ?: error("找不到镜像所在目录")
+        val cands = dir.listFiles()?.filter { it.isFile && isPartitionImage(it) }.orEmpty()
+        if (cands.isEmpty()) error("这个包里没有可解的分区镜像（只有 boot.img/内核这类文件时容器跑不了）")
+        return cands.firstOrNull { it.name.contains("system", true) }
+            ?: cands.maxByOrNull { it.length() }!!
     }
 
     fun isErofs(image: File): Boolean = runCatching {
