@@ -96,16 +96,30 @@ object AndBox {
      * 直接从 system.img 里把某个前缀解到盒子里，不需要先整包导入。
      * 支持 Android sparse 与 ext4；返回一行结论。
      */
+    /** 读 1024 处的魔数判断是 EROFS 还是 ext4/sparse */
+    private fun isErofs(image: File): Boolean = runCatching {
+        image.inputStream().use { ins ->
+            val head = ByteArray(1028)
+            if (ins.read(head) < 1028) return@use false
+            val m = ((head[1024].toInt() and 0xFF)) or ((head[1025].toInt() and 0xFF) shl 8) or
+                    ((head[1026].toInt() and 0xFF) shl 16) or ((head[1027].toInt() and 0xFF) shl 24)
+            m == 0xE0F5E1E2.toInt()
+        }
+    }.getOrDefault(false)
+
     fun extractImage(context: Context, image: File, prefix: String = "/system", guestDest: String = "/system"): String =
         runCatching {
             prepare(context)
             installRuntime(context)
             val root = boxRoot(context)
-            val tool = install(context, "imgfs-arm64")
             val dest = File(root, guestDest.removePrefix("/")).apply { mkdirs() }
-            val proc = ProcessBuilder(
-                tool.absolutePath, "extract", image.absolutePath, prefix, dest.absolutePath, "--all"
-            ).redirectErrorStream(true).start()
+            val erofs = isErofs(image)
+            val tool = install(context, if (erofs) "erofs-arm64" else "imgfs-arm64")
+            val argv = if (erofs)
+                arrayOf(tool.absolutePath, "extract", image.absolutePath, dest.absolutePath, "--keep-mode")
+            else
+                arrayOf(tool.absolutePath, "extract", image.absolutePath, prefix, dest.absolutePath, "--all")
+            val proc = ProcessBuilder(*argv).redirectErrorStream(true).start()
             val text = proc.inputStream.bufferedReader().readText().trim()
             val code = proc.waitFor()
             if (code == 0) text.ifEmpty { "已解出 $prefix" } else "解包失败 $code · ${text.takeLast(80)}"

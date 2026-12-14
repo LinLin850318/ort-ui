@@ -32,9 +32,14 @@ def fetch(url, start, end, retries=4):
             if len(data) != end - start + 1:
                 raise IOError(f"短读 {len(data)} != {end - start + 1}")
             return data
-        except Exception as e:      # 429 / 短读都重试
+        except Exception as e:      # 429 要退避一分钟以上，短读稍等
             last = e
-            time.sleep(3 + 4 * i)
+            code = getattr(e, "code", 0)
+            if code in (429, 402, 503):
+                print(f"  被限流，等 65s 再试（{i+1}/{retries}）", flush=True)
+                time.sleep(65)
+            else:
+                time.sleep(3 + 4 * i)
     raise last
 
 
@@ -253,7 +258,7 @@ def main():
             done += n
             el = max(time.time() - t0, 0.1)
             print(f"  拉取 {done/1048576:.0f}/{span_len/1048576:.0f} MB，{done/1048576/el:.1f} MB/s", flush=True)
-            time.sleep(1.2)
+            time.sleep(2.5)
         cf.close()
     src = open(tmp, "rb")
 
