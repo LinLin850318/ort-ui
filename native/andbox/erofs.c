@@ -151,10 +151,11 @@ static int lz4_page_decode(const u8 *src, size_t srcsz, u8 *dst, size_t out_pos,
     return 0;
 }
 
-static int lz4_decode(const u8 *src, size_t srcsz, u8 *dst, size_t dstcap, size_t *out)
+static int lz4_decode(const u8 *src, size_t srcsz, u8 *dst, size_t dstcap, size_t *out);
+static int lz4_decode_win(const u8 *src, size_t srcsz, u8 *dst, size_t base, size_t dstcap, size_t *out)
 {
     const u8 *ip = src, *iend = src + srcsz;
-    u8 *op = dst, *oend = dst + dstcap;
+    u8 *op = dst + base, *oend = dst + base + dstcap;
     while (ip < iend) {
         unsigned token = *ip++;
         size_t lit = token >> 4;
@@ -175,7 +176,12 @@ static int lz4_decode(const u8 *src, size_t srcsz, u8 *dst, size_t dstcap, size_
         if (ip + 2 > iend) break;
         unsigned off = (unsigned)ip[0] | ((unsigned)ip[1] << 8);
         ip += 2;
-        if (!off || (size_t)off > (size_t)(op - dst)) return -1;
+        if (!off || (size_t)off > (size_t)(op - dst)) {
+            if (getenv("EROFS_DEBUG"))
+                fprintf(stderr, "  [lz4] 越界回指 off=%u 已出=%zu in@%zu\n",
+                        off, (size_t)(op - dst), (size_t)(ip - src));
+            return -1;
+        }
         size_t mlen = token & 15;
         if (mlen == 15) {
             unsigned s;
@@ -187,8 +193,13 @@ static int lz4_decode(const u8 *src, size_t srcsz, u8 *dst, size_t dstcap, size_
         for (size_t i = 0; i < mlen; i++) *op++ = *mp++;
         if (op >= oend) break;
     }
-    *out = (size_t)(op - dst);
+    *out = (size_t)(op - dst - base);
     return 0;
+}
+
+static int lz4_decode(const u8 *src, size_t srcsz, u8 *dst, size_t dstcap, size_t *out)
+{
+    return lz4_decode_win(src, srcsz, dst, 0, dstcap, out);
 }
 
 /* ---------------- 压缩索引 ---------------- */
@@ -432,20 +443,22 @@ static int com_extract(struct einode *in, int out_fd)
     struct zinfo z;
     int rc = zinfo_load(in, &z);
     if (rc) return rc;
-    u8 *buf = NULL;
-    u64 done = 0;
+    if (in->size > (u64)256 << 20) return -1;
+
+    u8 *out = calloc((size_t)in->size + 1, 1);
+    if (!out) return -1;
+    int window_used = 0;
+
     for (u64 lcn = 0; lcn < z.totalidx; lcn++) {
         struct lcn e;
-        if (z_decode(&z, lcn, &e)) { free(buf); return -1; }
+        if (z_decode(&z, lcn, &e)) { free(out); return -1; }
         if (e.type == T_NONHEAD) continue;
         u64 la = (lcn << z.lcbits) + e.clusterofs;
         if (la >= in->size) continue;
 
-        /* extent 末尾 */
         u64 end = (lcn + 1) << z.lcbits;
         if (end > in->size) end = in->size;
-        u64 j = lcn + 1;
-        while (j < z.totalidx) {
+        for (u64 j = lcn + 1; j < z.totalidx; j++) {
             struct lcn d;
             if (z_decode(&z, j, &d)) break;
             if (d.type != T_NONHEAD) {
@@ -453,27 +466,19 @@ static int com_extract(struct einode *in, int out_fd)
                 if (end > in->size) end = in->size;
                 break;
             }
-            j++;
         }
         u64 llen = end > la ? end - la : 0;
         if (!llen) continue;
 
         if (e.type == T_PLAIN) {
-            u64 n = llen;
-            if (pread_exact(g_fd, buf, (size_t)n, (u64)e.pblk * g_bs)) { free(buf); return -1; }
-            if (pwrite(out_fd, buf, (size_t)n, (off_t)la) != (ssize_t)n) { free(buf); return -1; }
-            done += n;
+            if (pread_exact(g_fd, out + la, (size_t)llen, (u64)e.pblk * g_bs)) { free(out); return -1; }
             continue;
         }
 
-        /* HEAD1 / HEAD2：压缩数据 */
-        u64 data_off;
-        u64 data_len;
+        u64 data_off, data_len;
         int tail_inline = (z.advise & ADV_INLINE_PCLUSTER) && z.idata_size && end >= in->size;
         if (tail_inline) {
-            /* 行内压缩数据紧跟在索引区后面 */
             u64 area_end = z.ebase + z.totalidx * 8;
-            /* compact 索引实际结束位置按 pack 计算 */
             if (in->layout == L_COMPRESSED_COMPACT) {
                 u64 c2b = compacted_2b_count(&z);
                 unsigned c4i = compacted_initial(&z);
@@ -486,30 +491,175 @@ static int com_extract(struct einode *in, int out_fd)
             data_off = (u64)e.pblk * g_bs;
             data_len = (u64)extent_cblks(&z, lcn, &e) * g_bs;
         }
-        if (data_len > (u64)4 << 20) data_len = (u64)4 << 20;
-        free(buf);
-        buf = malloc((size_t)llen + 16);
-        if (!buf) return -1;
+        if (data_len > (u64)8 << 20) data_len = (u64)8 << 20;
         u8 *src = malloc((size_t)data_len);
-        if (!src) { free(buf); return -1; }
-        if (pread_exact(g_fd, src, (size_t)data_len, data_off)) { free(src); free(buf); return -1; }
+        if (!src) { free(out); return -1; }
+        if (pread_exact(g_fd, src, (size_t)data_len, data_off)) { free(src); free(out); return -1; }
+
+        /* 内核 z_erofs_fixup_insize：pcluster 首部可能有零填充，跳过 */
+        size_t skip = 0;
+        while (skip < (size_t)data_len && src[skip] == 0) skip++;
+        if (skip == (size_t)data_len) { free(src); free(out); return 2; }
+        const u8 *cin = src + skip;
+        size_t cinlen = (size_t)data_len - skip;
+
         size_t got = 0;
-        int bad = lz4_decode(src, (size_t)data_len, buf, (size_t)llen, &got);
-        if (!bad && got < llen) {
-            /* 少量短读（尾部被截）当作失败，交给调用方统计 */
-            bad = 1;
+        int bad = lz4_decode(cin, cinlen, out + la, (size_t)llen, &got);
+        if (bad || got != llen) {
+            /* 独立流解不通：按「接着前面已解出的内容」再试（partial-ref） */
+            size_t got2 = 0;
+            int bad2 = lz4_decode_win(cin, cinlen, out, (size_t)la, (size_t)llen, &got2);
+            if (getenv("EROFS_DEBUG"))
+                fprintf(stderr, "  [pc] nid=%u lcn=%llu llen=%llu pblk=%u->%llu 独立=%s(%zu) 接续=%s(%zu)\n",
+                        in->nid, (unsigned long long)lcn, (unsigned long long)llen,
+                        e.pblk, (unsigned long long)data_off / g_bs,
+                        bad ? "fail" : "ok", got, bad2 ? "fail" : "ok", got2);
+            if (bad2 || got2 != llen) {
+                /* 还不够：把后一个 pcluster 的压缩数据接上再解（流跨 pcluster 继续） */
+                struct lcn en;
+                int ok3 = 0;
+                if (lcn + 1 < z.totalidx && !z_decode(&z, lcn + 1, &en) && en.type != T_NONHEAD) {
+                    u64 nb2 = (u64)extent_cblks(&z, lcn + 1, &en);
+                    if (!nb2) nb2 = 1;
+                    u64 len2 = nb2 * g_bs;
+                    if (len2 <= (u64)8 << 20) {
+                        u8 *s2 = malloc((size_t)(data_len + len2));
+                        if (s2 && !pread_exact(g_fd, s2, (size_t)data_len, data_off) &&
+                            !pread_exact(g_fd, s2 + data_len, (size_t)len2, (u64)en.pblk * g_bs)) {
+                            size_t got3 = 0;
+                            int bad3 = lz4_decode_win(s2, (size_t)(data_len + len2), out, (size_t)la, (size_t)llen, &got3);
+                            if (!bad3 && got3 == llen) ok3 = 1;
+                        }
+                        free(s2);
+                    }
+                }
+                /* 还没够：块数可能被低估，逐块加着试 */
+                if (!ok3) {
+                    for (int k = 1; k <= 32 && !ok3; k++) {
+                        u64 dl = data_len + (u64)k * g_bs;
+                        if (dl > (u64)8 << 20) break;
+                        u8 *s3 = malloc((size_t)dl);
+                        if (!s3) break;
+                        if (!pread_exact(g_fd, s3, (size_t)dl, data_off)) {
+                            size_t got4 = 0;
+                            int bad4 = lz4_decode_win(s3, (size_t)dl, out, (size_t)la, (size_t)llen, &got4);
+                            if (!bad4 && got4 == llen) ok3 = 1;
+                        }
+                        free(s3);
+                    }
+                }
+                if (!ok3) { free(src); free(out); return 2; }
+            }
+            window_used = 1;
         }
-        if (bad) {
-            fprintf(stderr, "  ! lz4 解压失败 nid=%u lcn=%llu（已解 %zu/%llu）\n",
-                    in->nid, (unsigned long long)lcn, got, (unsigned long long)llen);
-            free(src); free(buf); return -1;
-        }
-        if (pwrite(out_fd, buf, (size_t)got, (off_t)la) != (ssize_t)got) { free(src); free(buf); return -1; }
-        done += got;
         free(src);
     }
-    free(buf);
-    return done >= in->size ? 0 : -1;
+
+    if (getenv("EROFS_DEBUG") && window_used)
+        fprintf(stderr, "  [pc] nid=%u 用到接续窗口\n", in->nid);
+    ssize_t w = pwrite(out_fd, out, (size_t)in->size, 0);
+    free(out);
+    return w == (ssize_t)in->size ? 0 : -1;
+}
+
+/* 整文件单流：把该 inode 所有 pcluster 的压缩数据按顺序拼成一段输入，
+ * 一次解压到 size 字节。用于跨 pcluster 共享窗口（partial-ref）的文件。 */
+static int com_stream(struct einode *in, int out_fd)
+{
+    struct zinfo z;
+    if (zinfo_load(in, &z)) return -1;
+    if (z.advise & ADV_INLINE_PCLUSTER) return -1;   /* 行内尾巴另走原路径 */
+    if (getenv("EROFS_DEBUG")) fprintf(stderr, "  [stream] 进入 nid=%u advise=0x%x\n", in->nid, z.advise);
+
+    u64 total_in = 0;
+    int ext = 0, npl = 0;
+    u64 plain_lo = ~(u64)0;
+    struct { u64 la, len; u32 pblk; } pl[16];
+    struct { u64 off, len; } *ex = calloc((size_t)z.totalidx + 1, sizeof(*ex));
+    if (!ex) return -1;
+    for (u64 lcn = 0; lcn < z.totalidx; lcn++) {
+        struct lcn e;
+        if (z_decode(&z, lcn, &e)) { free(ex); return -1; }
+        if (e.type != T_HEAD1 && e.type != T_HEAD2 && e.type != T_PLAIN) continue;
+        if (e.type == T_PLAIN) {
+            /* 尾部未压缩簇：单独记录，解完压缩流后原样落盘 */
+            u64 la = (lcn << z.lcbits) + e.clusterofs;
+            u64 end = (lcn + 1) << z.lcbits;
+            if (end > in->size) end = in->size;
+            for (u64 k = lcn + 1; k < z.totalidx; k++) {
+                struct lcn d;
+                if (z_decode(&z, k, &d)) break;
+                if (d.type != T_NONHEAD) { end = (k << z.lcbits) + d.clusterofs; break; }
+            }
+            if (end > in->size) end = in->size;
+            if (npl < 16 && end > la) {
+                pl[npl].la = la; pl[npl].len = end - la; pl[npl].pblk = e.pblk; npl++;
+                if (la < plain_lo) plain_lo = la;
+            }
+            continue;
+        }
+        u64 nb = (u64)extent_cblks(&z, lcn, &e);
+        if (!nb) nb = 1;
+        ex[ext].off = (u64)e.pblk * g_bs;
+        ex[ext].len = nb * g_bs;
+        total_in += ex[ext].len;
+        ext++;
+    }
+    if (getenv("EROFS_DEBUG"))
+        fprintf(stderr, "  [stream-prep] nid=%u ext=%d in=%llu size=%llu\n",
+                in->nid, ext, (unsigned long long)total_in, (unsigned long long)in->size);
+    if (!ext || total_in > (u64)48 << 20 || in->size > (u64)256 << 20) { free(ex); return -1; }
+    u8 *src = malloc((size_t)total_in);
+    u8 *dst = malloc((size_t)in->size);
+    if (!src || !dst) { free(src); free(dst); free(ex); return -1; }
+    u64 at = 0;
+    for (int i = 0; i < ext; i++) {
+        u8 *tmp = malloc((size_t)ex[i].len);
+        if (!tmp || pread_exact(g_fd, tmp, (size_t)ex[i].len, ex[i].off)) { free(tmp); free(src); free(dst); free(ex); return -1; }
+        /* 每个 pcluster 首部的零填充要跳过（内核 z_erofs_fixup_insize） */
+        size_t sk = 0;
+        while (sk < (size_t)ex[i].len && tmp[sk] == 0) sk++;
+        memcpy(src + at, tmp + sk, (size_t)ex[i].len - sk);
+        at += (u64)ex[i].len - sk;
+        free(tmp);
+    }
+    free(ex);
+    if (getenv("EROFS_DEBUG")) fprintf(stderr, "  [stream] 读入完成 at=%llu npl=%d plain_lo=%llu\n",
+        (unsigned long long)at, npl, (unsigned long long)plain_lo);
+    u64 want = (npl && plain_lo != ~(u64)0) ? plain_lo : in->size;
+    if (want > in->size) want = in->size;
+    size_t got = 0;
+    int bad = lz4_decode(src, (size_t)at, dst, (size_t)want, &got);
+    if (getenv("EROFS_DEBUG"))
+        fprintf(stderr, "  [stream] nid=%u ext=%d in=%llu want=%llu got=%zu bad=%d\n",
+                in->nid, ext, (unsigned long long)total_in,
+                (unsigned long long)in->size, got, bad);
+    if (bad || got != want) {
+        free(src); free(dst);
+        return -1;
+    }
+    ssize_t w = pwrite(out_fd, dst, (size_t)got, 0);
+    free(src);
+    if (w != (ssize_t)got) { free(dst); return -1; }
+    /* 尾部 PLAIN 直接原样写 */
+    for (int i = 0; i < npl; i++) {
+        u8 *raw = malloc((size_t)pl[i].len);
+        if (!raw || pread_exact(g_fd, raw, (size_t)pl[i].len, (u64)pl[i].pblk * g_bs)) { free(raw); free(dst); return -1; }
+        ssize_t w2 = pwrite(out_fd, raw, (size_t)pl[i].len, (off_t)pl[i].la);
+        free(raw);
+        if (w2 != (ssize_t)pl[i].len) { free(dst); return -1; }
+    }
+    free(dst);
+    return 0;
+}
+
+/* 先按 pcluster 独立解，碰到 partial-ref（返回 2）再整文件单流兜底 */
+static int com_extract_auto(struct einode *in, int out_fd)
+{
+    int rc = com_extract(in, out_fd);
+    if (rc == 2) rc = com_stream(in, out_fd);
+    if (rc) return -1;
+    return 0;
 }
 
 /* ---------------- 目录 ---------------- */
@@ -524,7 +674,7 @@ static int dir_collect(struct einode *d, struct dent **ents, int *count)
         /* 压缩目录：解到临时文件再读进来 */
         int tmp = open("/tmp/.erofs_dir", O_RDWR | O_CREAT | O_TRUNC, 0600);
         if (tmp < 0) return -1;
-        if (com_extract(d, tmp)) { close(tmp); unlink("/tmp/.erofs_dir"); return -1; }
+        if (com_extract_auto(d, tmp)) { close(tmp); unlink("/tmp/.erofs_dir"); return -1; }
         data = malloc((size_t)d->size + 1);
         if (!data) { close(tmp); unlink("/tmp/.erofs_dir"); return -1; }
         if (pread_exact(tmp, data, (size_t)d->size, 0)) { free(data); close(tmp); unlink("/tmp/.erofs_dir"); return -1; }
@@ -664,7 +814,7 @@ static int extract_dir(const char *path, const char *out_dir)
                 }
                 free(buf);
             } else {
-                rc = com_extract(&in, fd);
+                rc = com_extract_auto(&in, fd);
             }
             close(fd);
             if (rc) { unlink(dst); g_fail++; continue; }
@@ -772,7 +922,7 @@ int main(int argc, char **argv)
         /* 压缩文件：先落临时文件再输出 */
         int tmp = open("/tmp/.erofs_cat", O_RDWR | O_CREAT | O_TRUNC, 0600);
         if (tmp < 0) return 1;
-        if (com_extract(&in, tmp)) { close(tmp); unlink("/tmp/.erofs_cat"); return 1; }
+        if (com_extract_auto(&in, tmp)) { close(tmp); unlink("/tmp/.erofs_cat"); return 1; }
         lseek(tmp, 0, SEEK_SET);
         char buf[65536];
         ssize_t r;

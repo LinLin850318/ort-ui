@@ -16,10 +16,36 @@ payload.bin 由 update_engine 格式定义：20 字节头 + protobuf manifest + 
 import sys, struct, zlib, lzma, bz2, urllib.request, os, time
 
 MAGIC = b"CrAU"
+# 分享票据约 5 分钟过期，410 时用分享 token 重取一条
+SHARE = None
+CUR_URL = None
 
 
-def fetch(url, start, end, retries=4):
+def refresh_ticket():
+    """向 FusionUpdater 分享页重取一条 /d/ 直链。"""
+    global CUR_URL
+    if not SHARE:
+        return False
+    import urllib.error
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    op = urllib.request.build_opener(NoRedirect)
+    meta = f"https://fusionupdater.cn/firmware-share/coloros/{SHARE}?download=true"
+    try:
+        op.open(meta, timeout=40)
+    except urllib.error.HTTPError as e:
+        loc = e.headers.get("Location")
+        if e.code in (301, 302, 303, 307, 308) and loc:
+            CUR_URL = loc
+            print("  票据已刷新", flush=True)
+            return True
+    return False
+
+
+def fetch(url, start, end, retries=6):
     """闭区间 Range 请求，返回 bytes。"""
+    global CUR_URL
     last = None
     for i in range(retries):
         try:
@@ -35,6 +61,11 @@ def fetch(url, start, end, retries=4):
         except Exception as e:      # 429 要退避一分钟以上，短读稍等
             last = e
             code = getattr(e, "code", 0)
+            if code in (401, 403, 410):
+                if CUR_URL and refresh_ticket():
+                    url = CUR_URL
+                    last = None
+                    continue
             if code in (429, 402, 503):
                 print(f"  被限流，等 65s 再试（{i+1}/{retries}）", flush=True)
                 time.sleep(65)
@@ -160,7 +191,11 @@ def main():
     if len(sys.argv) < 3:
         print(__doc__)
         return 2
+    global CUR_URL, SHARE
     url, part = sys.argv[1], sys.argv[2]
+    CUR_URL = url
+    if len(sys.argv) > 4:
+        SHARE = sys.argv[4]      # 分享 token，用于自动换票
     out_path = sys.argv[3] if len(sys.argv) > 3 else None
     only_list = "--manifest-only" in sys.argv
 
@@ -246,10 +281,15 @@ def main():
     span_hi = max(o.data_off + o.data_len for o in ops)
     span_len = span_hi - span_lo
     tmp = out_path + ".data"
-    if not os.path.exists(tmp) or os.path.getsize(tmp) != span_len:
-        cf = open(tmp, "wb")
+    done0 = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+    if done0 > span_len:
+        done0 = 0
+    if done0 < span_len:
+        if done0:
+            print(f"  断点续拉：已有 {done0/1048576:.0f} MB", flush=True)
+        cf = open(tmp, "ab" if done0 else "wb")
         CH = 32 << 20
-        done = 0
+        done = done0
         t0 = time.time()
         while done < span_len:
             n = min(CH, span_len - done)

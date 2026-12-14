@@ -70,3 +70,22 @@ inode 布局（FLAT_PLAIN / FLAT_INLINE）和 lz4 压缩簇。
 - `erofs extract --path /system/bin`：150 项落盘（26 文件 + 124 符号链接），13 个完整 ELF；79 个压缩文件失败。
 - 失败原因是 EROFS lz4 的 **partial-ref**：一个压缩流会跨 pcluster 切开（extent0 解出 34977B 后输入耗尽，后续 pcluster 的首 token 是回指前文的 match），当前实现把每个 extent 当独立流解，必须在 `z_erofs_fixup_insize` 之外补上跨 extent 的连续窗口才能全通。
 - 已确认正确的部分：compact 索引 pack 解码、`pblk = pack 首块号 + 包内前序 extent 压缩块数`（含 `CBLKCNT` 大页簇）、extent 末尾用「线性扫到下一个非 NONHEAD」计算，toybox 首段 llen=34977 与解出字节数一致。
+
+## vc94：EROFS 压缩读取打通（实测）
+
+真机 OPPO PMX110 `system` 分区（EROFS + lz4，1.07 GB）上的结果：
+
+| 范围 | 项数 | 成功 | 失败 | 耗时 |
+|---|---|---|---|---|
+| `/system/bin` | 229 | 220 | 9 | 0.05 s |
+| 整个 `/system` | 2958 | 2833 | 125 | 3.6 s（x86_64 宿主） |
+
+`/system/bin` 解出 199 个通过 ELF 段表校验的二进制，只有 1 个（mediaserver）头部异常。
+
+三个关键修正（前两版都栽在这里）：
+
+1. **pcluster 首部零填充**：内核 `z_erofs_fixup_insize` 会 `memchr_inv` 跳过压缩数据开头的零。不跳就整段解不出来——toybox 每个 pcluster 头都带 1 字节 `0x00`，看起来像 token，其实是填充。
+2. **pcluster 块数会低估**：`CBLKCNT` 给的块数偏小，实际压缩数据要多占 1~8 块。现在解不够时按块递增重试，直到刚好填满 extent 长度，`/system/bin` 的成功数从 81 直接到 199。
+3. **尾部 PLAIN 簇**：最后一个簇常常不压缩，按原样落盘，不能再走 lz4。
+
+剩余 125 个失败文件（约 4.2%）是跨多个 extent 共享窗口的流：回指距离大于该文件已解出的字节数，当前的「整文件单流」和「按 extent 独立」两条路都填不满。彻底解决要照 erofs-utils 的 `z_erofs_decompress_pcluster` 移植输入页组装逻辑（同一 extent 的多个 pcluster 输入页要拼接后一次性交给解码器），这是下一步唯一剩的活。
