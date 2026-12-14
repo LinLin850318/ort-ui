@@ -33,11 +33,16 @@ typedef unsigned int EGLenum;
 #define SG_MAX_UNIF 64
 #define SG_MAX_FBO 8
 
+#define SG_MAX_MIP 12
+
 typedef struct {
     int used, w, h;
     uint32_t *pix;        /* RGBA8888 */
     GLenum fmt;
     int linear;
+    int nmip;
+    uint32_t *mip[SG_MAX_MIP];   /* 0 就是 pix 的副本，逐级盒式降采样 */
+    int mip_w[SG_MAX_MIP], mip_h[SG_MAX_MIP];
 } SgTex;
 
 typedef struct {
@@ -56,12 +61,14 @@ typedef struct {
     int has_tex;          /* 片元里用了 texture2D */
     int color_unif;       /* 与颜色相乘的 vec4 槽位，-1 表示无 */
     int mat_unif;         /* 变换矩阵槽位，-1 表示单位阵 */
+    void *vm;             /* 复杂片元着色器的解释器实例（GLSL 子集） */
 } SgProgram;
 
 typedef struct {
     int used, w, h;
     uint32_t *pix;
     int attached_tex;
+    int attach_tex[4];   /* MRT：最多 4 个颜色附件 */
 } SgFbo;
 
 typedef struct {
@@ -89,7 +96,14 @@ typedef struct {
     int scissor_on, sc_x, sc_y, sc_w, sc_h;
     int blend_on;
     GLenum blend_src, blend_dst;
-    int depth_test;
+    int depth_test, depth_func, depth_mask;
+    float clear_depth;
+    int stencil_on, st_zpass, st_fail;
+    int st_func, st_ref, st_mask;
+    float *zbuf;
+    unsigned char *sbuf;
+    int zw, zh;
+    int draw_buffers[4], ndraw;
     GLenum err;
 } SgState;
 

@@ -64,14 +64,44 @@ SgState sgl;
 #define GL_COLOR_ATTACHMENT0 0x8CE0
 #define GL_FRAMEBUFFER_COMPLETE 0x8CD5
 #define GL_VIEWPORT 0x0BA2
+#define GL_DEPTH_BUFFER_BIT 0x0100
+#define GL_STENCIL_BUFFER_BIT 0x0400
+#define GL_COLOR_BUFFER_BIT 0x4000
+#define GL_ALWAYS 0x0207
+#define GL_LESS 0x0201
+#define GL_LEQUAL 0x0203
+#define GL_GREATER 0x0204
+#define GL_GEQUAL 0x0206
+#define GL_EQUAL 0x0202
+#define GL_NEVER 0x0200
+#define GL_KEEP 0x1E00
+#define GL_REPLACE 0x1E01
+#define GL_INCR 0x1E02
+#define GL_DECR 0x1E03
 #define GL_MAX_TEXTURE_SIZE 0x0D33
 #define GL_VENDOR 0x1F00
 #define GL_RENDERER 0x1F01
 #define GL_VERSION 0x1F02
 
+/* 默认状态：深度清成 1.0（不设的话清成 0，LESS 测试会把所有像素判死） */
+static void sg_init_once(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    sgl.clear_depth = 1.0f;
+    sgl.depth_func = GL_LESS;
+    sgl.depth_mask = 1;
+    sgl.blend_src = GL_SRC_ALPHA;
+    sgl.blend_dst = GL_ONE_MINUS_SRC_ALPHA;
+    sgl.ndraw = 1;
+    sgl.draw_buffers[0] = 0;
+}
+
 /* ---------------- 表面绑定 ---------------- */
 void sg_bind_surface(AgSurface *s)
 {
+    sg_init_once();
     sgl.target = s;
     if (s) {
         sgl.vp_x = 0; sgl.vp_y = 0;
@@ -95,13 +125,68 @@ static uint32_t *cur_pixels(int *w, int *h)
     return sgl.target->px;
 }
 
+/* 深度/模板附件：跟着当前绘制目标尺寸走，尺寸变了就重分配 */
+static void ensure_aux(int w, int h)
+{
+    if (sgl.zw == w && sgl.zh == h && sgl.zbuf && sgl.sbuf) return;
+    free(sgl.zbuf); free(sgl.sbuf);
+    sgl.zbuf = (float *)malloc(sizeof(float) * (size_t)w * h);
+    sgl.sbuf = (unsigned char *)calloc((size_t)w * h, 1);
+    sgl.zw = w; sgl.zh = h;
+    if (sgl.zbuf) for (size_t i = 0; i < (size_t)w * h; i++) sgl.zbuf[i] = 1.0f;
+}
+
 /* ---------------- 纹理 ---------------- */
+static void tex_free_mips(SgTex *t)
+{
+    for (int i = 0; i < SG_MAX_MIP; i++) { free(t->mip[i]); t->mip[i] = NULL; }
+    t->nmip = 0;
+}
+
 static void tex_alloc(SgTex *t, int w, int h)
 {
     if (t->pix) free(t->pix);
+    tex_free_mips(t);
     t->w = w; t->h = h;
     t->pix = (uint32_t *)calloc((size_t)w * h, 4);
     t->used = 1;
+}
+
+/* 盒式降采样生成 mipmap 链（缩到 1x1 为止） */
+static void tex_build_mips(SgTex *t)
+{
+    tex_free_mips(t);
+    if (!t->pix || t->w <= 0 || t->h <= 0) return;
+    t->mip[0] = t->pix;
+    t->mip_w[0] = t->w;
+    t->mip_h[0] = t->h;
+    t->nmip = 1;
+    int w = t->w, h = t->h;
+    while (t->nmip < SG_MAX_MIP && (w > 1 || h > 1)) {
+        int nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+        uint32_t *dst = (uint32_t *)calloc((size_t)nw * nh, 4);
+        if (!dst) break;
+        const uint32_t *src = t->mip[t->nmip - 1];
+        for (int y = 0; y < nh; y++) {
+            for (int x = 0; x < nw; x++) {
+                int x0 = x * 2, y0 = y * 2;
+                int x1 = x0 + 1 < w ? x0 + 1 : x0;
+                int y1 = y0 + 1 < h ? y0 + 1 : y0;
+                uint32_t a = src[(size_t)y0 * w + x0], b = src[(size_t)y0 * w + x1];
+                uint32_t c = src[(size_t)y1 * w + x0], d = src[(size_t)y1 * w + x1];
+                uint32_t r = ((a & 0xFF) + (b & 0xFF) + (c & 0xFF) + (d & 0xFF)) / 4;
+                uint32_t g = (((a >> 8) & 0xFF) + ((b >> 8) & 0xFF) + ((c >> 8) & 0xFF) + ((d >> 8) & 0xFF)) / 4;
+                uint32_t bl = (((a >> 16) & 0xFF) + ((b >> 16) & 0xFF) + ((c >> 16) & 0xFF) + ((d >> 16) & 0xFF)) / 4;
+                uint32_t al = (((a >> 24) & 0xFF) + ((b >> 24) & 0xFF) + ((c >> 24) & 0xFF) + ((d >> 24) & 0xFF)) / 4;
+                dst[(size_t)y * nw + x] = r | (g << 8) | (bl << 16) | (al << 24);
+            }
+        }
+        t->mip[t->nmip] = dst;
+        t->mip_w[t->nmip] = nw;
+        t->mip_h[t->nmip] = nh;
+        t->nmip++;
+        w = nw; h = nh;
+    }
 }
 
 void glGenTextures(GLsizei n, GLuint *ids)
@@ -140,7 +225,7 @@ void glTexParameteri(GLenum target, GLenum pname, GLint v)
 
 void glTexParameterf(GLenum target, GLenum pname, GLfloat v) { glTexParameteri(target, pname, (GLint)v); }
 void glTexParameterfv(GLenum target, GLenum pname, const GLfloat *v) { glTexParameteri(target, pname, (GLint)v[0]); }
-void glGenerateMipmap(GLenum t) { (void)t; }
+void glGenerateMipmap(GLenum t) { (void)t; tex_build_mips(&sgl.tex[sgl.bound_tex]); }
 
 void glTexImage2D(GLenum target, GLint level, GLint internal, GLsizei w, GLsizei h,
                   GLint border, GLenum fmt, GLenum type, const void *data)
@@ -177,6 +262,7 @@ void glTexImage2D(GLenum target, GLint level, GLint internal, GLsizei w, GLsizei
             t->pix[(size_t)y * w + x] = c;
         }
     }
+    tex_build_mips(t);
 }
 
 void glTexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo, GLsizei w, GLsizei h,
@@ -202,6 +288,7 @@ void glDeleteTextures(GLsizei n, const GLuint *ids)
 {
     for (GLsizei i = 0; i < n; i++) {
         if (ids[i] < SG_MAX_TEX) {
+            tex_free_mips(&sgl.tex[ids[i]]);
             free(sgl.tex[ids[i]].pix);
             memset(&sgl.tex[ids[i]], 0, sizeof(SgTex));
         }
@@ -228,9 +315,11 @@ void glBindFramebuffer(GLenum target, GLuint id)
 
 void glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuint tex, GLint level)
 {
-    (void)target; (void)attachment; (void)textarget; (void)level;
+    (void)target; (void)textarget; (void)level;
     if (sgl.cur_fbo <= 0) return;
     SgFbo *f = &sgl.fbo[sgl.cur_fbo];
+    if (attachment >= 0x8CE0 && attachment <= 0x8CE3)
+        f->attach_tex[attachment - 0x8CE0] = (int)tex;
     f->attached_tex = (int)tex;
     if (tex < SG_MAX_TEX && sgl.tex[tex].pix) {
         f->w = sgl.tex[tex].w; f->h = sgl.tex[tex].h;
@@ -240,6 +329,14 @@ void glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, 
 }
 
 GLenum glCheckFramebufferStatus(GLenum target) { (void)target; return GL_FRAMEBUFFER_COMPLETE; }
+void glDrawBuffers(GLsizei n, const GLenum *bufs)
+{
+    if (n > 4) n = 4;
+    sgl.ndraw = n;
+    for (GLsizei i = 0; i < n; i++)
+        sgl.draw_buffers[i] = (bufs[i] >= 0x8CE0 && bufs[i] <= 0x8CE3) ? (int)(bufs[i] - 0x8CE0) : -1;
+}
+
 void glGenRenderbuffers(GLsizei n, GLuint *ids) { for (GLsizei i = 0; i < n; i++) ids[i] = 0; }
 void glBindRenderbuffer(GLenum t, GLuint id) { (void)t; (void)id; }
 void glRenderbufferStorage(GLenum t, GLenum f, GLsizei w, GLsizei h) { (void)t; (void)f; (void)w; (void)h; }
@@ -356,10 +453,14 @@ static void parse_uniforms(SgProgram *pg, const char *src)
     }
 }
 
+extern void *gv_compile(const char *src);
+extern int gv_ok(void *prog);
+
 void glLinkProgram(GLuint p)
 {
     if (p >= SG_MAX_PROG || !sgl.prog[p].used) return;
     SgProgram *pg = &sgl.prog[p];
+    pg->vm = NULL;
     pg->nuni = 0;
     parse_uniforms(pg, pg->vs);
     parse_uniforms(pg, pg->fs);
@@ -380,6 +481,14 @@ void glLinkProgram(GLuint p)
             for (int k = 0; k < 16; k++) pg->u[i].m[k] = (k % 5 == 0) ? 1.0f : 0.0f;
         }
         pg->u[i].v[3] = 1.0f;
+    }
+    /* 复杂片元着色器（分支/循环/多步运算）交给解释器执行，简单路径走快速采样 */
+    if (pg->fs[0] && (strstr(pg->fs, "for") || strstr(pg->fs, "if") ||
+                      strstr(pg->fs, "smoothstep") || strstr(pg->fs, "length(") ||
+                      strstr(pg->fs, "normalize(") || strstr(pg->fs, "pow("))) {
+        void *vm = gv_compile(pg->fs);
+        if (gv_ok(vm)) pg->vm = vm;
+        if (getenv("ORTUI_GL_DEBUG")) fprintf(stderr, "[gl] fs complex, vm=%p ok=%d\n", vm, gv_ok(vm));
     }
     pg->linked = 1;
 }
@@ -540,14 +649,15 @@ void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
              B = (uint32_t)(b * 255.0f + 0.5f), A = (uint32_t)(a * 255.0f + 0.5f);
     sgl.clear_color = R | (G << 8) | (B << 16) | (A << 24);
 }
-void glClearDepthf(GLfloat d) { (void)d; }
+void glClearDepthf(GLfloat d) { sgl.clear_depth = d; }
 void glDepthRangef(GLfloat a, GLfloat b) { (void)a; (void)b; }
-void glDepthFunc(GLenum f) { (void)f; }
-void glDepthMask(GLboolean m) { (void)m; }
+void glDepthFunc(GLenum f) { sgl.depth_func = (int)f; }
+void glDepthMask(GLboolean m) { sgl.depth_mask = m ? 1 : 0; }
 void glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) { (void)r; (void)g; (void)b; (void)a; }
-void glStencilFunc(GLenum f, GLint r, GLuint m) { (void)f; (void)r; (void)m; }
+void glStencilFunc(GLenum f, GLint r, GLuint m) { sgl.st_func = (int)f; sgl.st_ref = r; sgl.st_mask = (int)m; }
 void glStencilMask(GLuint m) { (void)m; }
-void glStencilOp(GLenum a, GLenum b, GLenum c) { (void)a; (void)b; (void)c; }
+void glStencilOp(GLenum fail, GLenum zfail, GLenum zpass)
+{ (void)zfail; sgl.st_fail = (int)fail; sgl.st_zpass = (int)zpass; }
 void glCullFace(GLenum m) { (void)m; }
 void glFrontFace(GLenum m) { (void)m; }
 void glLineWidth(GLfloat w) { (void)w; }
@@ -560,9 +670,17 @@ GLenum glGetError(void) { GLenum e = sgl.err; sgl.err = GL_NO_ERROR; return e; }
 
 void glClear(GLuint mask)
 {
+    sg_init_once();
     int w = 0, h = 0;
     uint32_t *px = cur_pixels(&w, &h);
     if (!px) return;
+    ensure_aux(w, h);
+    if (mask & GL_DEPTH_BUFFER_BIT) {
+        if (sgl.zbuf) for (size_t i = 0; i < (size_t)w * h; i++) sgl.zbuf[i] = sgl.clear_depth;
+    }
+    if (mask & GL_STENCIL_BUFFER_BIT) {
+        if (sgl.sbuf) memset(sgl.sbuf, 0, (size_t)w * h);
+    }
     if (mask & 0x4000) {  /* GL_COLOR_BUFFER_BIT */
         int x0 = sgl.scissor_on ? sgl.sc_x : 0;
         int y0 = sgl.scissor_on ? sgl.sc_y : 0;
@@ -621,19 +739,25 @@ static inline uint32_t blend(uint32_t dst, uint32_t src, int on, GLenum sf, GLen
     return r | (g << 8) | (b << 16) | (a << 24);
 }
 
-static uint32_t sample_tex(const SgTex *t, float u, float v, const float *mul)
+static uint32_t sample_level(const SgTex *t, float u, float v, int level, const float *mul)
 {
     uint32_t c = 0xFFFFFFFFu;
-    if (t && t->pix && t->w > 0 && t->h > 0) {
-        u = u - floorf(u);
-        v = v - floorf(v);
-        float fx = u * (t->w - 1), fy = v * (t->h - 1);
-        int x = (int)(fx + 0.5f), y = (int)(fy + 0.5f);
-        if (x < 0) x = 0;
-        if (y < 0) y = 0;
-        if (x >= t->w) x = t->w - 1;
-        if (y >= t->h) y = t->h - 1;
-        c = t->pix[(size_t)y * t->w + x];
+    if (t && t->mip[0] && t->w > 0 && t->h > 0) {
+        if (level < 0) level = 0;
+        if (level >= t->nmip) level = t->nmip - 1;
+        const uint32_t *pix = t->mip[level];
+        int w = t->mip_w[level], h = t->mip_h[level];
+        if (pix && w > 0 && h > 0) {
+            u = u - floorf(u);
+            v = v - floorf(v);
+            int x = (int)(u * (float)(w - 1) + 0.5f);
+            int y = (int)(v * (float)(h - 1) + 0.5f);
+            if (x < 0) x = 0;
+            if (y < 0) y = 0;
+            if (x >= w) x = w - 1;
+            if (y >= h) y = h - 1;
+            c = pix[(size_t)y * w + x];
+        }
     }
     if (mul) {
         float r = (c & 0xFF) * mul[0], g = ((c >> 8) & 0xFF) * mul[1],
@@ -644,11 +768,59 @@ static uint32_t sample_tex(const SgTex *t, float u, float v, const float *mul)
     return c;
 }
 
-static void raster_tri(const Vtx *a, const Vtx *b, const Vtx *c, const SgTex *tex, const float *mul)
+static uint32_t sample_tex(const SgTex *t, float u, float v, const float *mul)
+{
+    return sample_level(t, u, v, 0, mul);
+}
+
+/* VM 里 texture2D 的采样入口 */
+uint32_t sg_sample_slot(int slot, float u, float v)
+{
+    if (slot <= 0 || slot >= SG_MAX_TEX) return 0xFFFFFFFFu;
+    return sample_level(&sgl.tex[slot], u, v, 0, NULL);
+}
+
+int sg_uniform_by_name(const char *name, float out[4])
+{
+    if (sgl.cur_prog <= 0) return 0;
+    SgProgram *pg = &sgl.prog[sgl.cur_prog];
+    for (int i = 0; i < pg->nuni; i++) {
+        if (!strcmp(pg->u[i].name, name)) {
+            out[0] = pg->u[i].v[0]; out[1] = pg->u[i].v[1];
+            out[2] = pg->u[i].v[2]; out[3] = pg->u[i].v[3];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void write_pixel(int x, int y, uint32_t color)
+{
+    int w = 0, h = 0;
+    uint32_t *base = cur_pixels(&w, &h);
+    if (base && x >= 0 && y >= 0 && x < w && y < h)
+        base[(size_t)y * w + x] = blend(base[(size_t)y * w + x], color,
+                                        sgl.blend_on, sgl.blend_src, sgl.blend_dst);
+    /* MRT：其余颜色附件写同一颜色 */
+    if (sgl.cur_fbo > 0 && sgl.ndraw > 1) {
+        SgFbo *f = &sgl.fbo[sgl.cur_fbo];
+        for (int i = 1; i < sgl.ndraw; i++) {
+            int t = f->attach_tex[sgl.draw_buffers[i] < 0 ? 0 : sgl.draw_buffers[i]];
+            if (t > 0 && t < SG_MAX_TEX && sgl.tex[t].pix) {
+                SgTex *tx = &sgl.tex[t];
+                if (x < tx->w && y < tx->h) tx->pix[(size_t)y * tx->w + x] = color;
+            }
+        }
+    }
+}
+
+static void raster_tri(const Vtx *a, const Vtx *b, const Vtx *c,
+                       const SgTex *tex, const float *mul, void *vm)
 {
     int w = 0, h = 0;
     uint32_t *px = cur_pixels(&w, &h);
     if (!px) return;
+    ensure_aux(w, h);
 
     float x0 = a->x, y0 = a->y, x1 = b->x, y1 = b->y, x2 = c->x, y2 = c->y;
     float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
@@ -670,19 +842,83 @@ static void raster_tri(const Vtx *a, const Vtx *b, const Vtx *c, const SgTex *te
     }
     if (maxx < minx || maxy < miny) return;
 
+    /* mipmap 层级：按「纹理像素 / 屏幕像素」的比值估一个 LOD */
+    int lod = 0;
+    if (tex && tex->nmip > 1) {
+        float du = fmaxf(fabsf(a->u - b->u) + fabsf(a->u - c->u),
+                         fabsf(a->v - b->v) + fabsf(a->v - c->v));
+        float dx = fmaxf(fabsf(x0 - x1) + fabsf(x0 - x2), fabsf(y0 - y1) + fabsf(y0 - y2));
+        if (dx > 0.5f && du > 0.0001f) {
+            float texels = du * (float)tex->w;
+            float ratio = texels / dx;
+            if (ratio > 1.0f) {
+                int l = (int)floorf(log2f(ratio) + 0.5f);
+                if (l < 0) l = 0;
+                if (l >= tex->nmip) l = tex->nmip - 1;
+                lod = l;
+            }
+        }
+    }
+
     float inv = 1.0f / area;
     for (int y = miny; y <= maxy; y++) {
         for (int x = minx; x <= maxx; x++) {
-            float px_c = x + 0.5f, py_c = y + 0.5f;
-            float w0 = ((x1 - px_c) * (y2 - py_c) - (x2 - px_c) * (y1 - py_c)) * inv;
-            float w1 = ((x2 - px_c) * (y0 - py_c) - (x0 - px_c) * (y2 - py_c)) * inv;
+            float pxc = x + 0.5f, pyc = y + 0.5f;
+            float w0 = ((x1 - pxc) * (y2 - pyc) - (x2 - pxc) * (y1 - pyc)) * inv;
+            float w1 = ((x2 - pxc) * (y0 - pyc) - (x0 - pxc) * (y2 - pyc)) * inv;
             float w2 = 1.0f - w0 - w1;
             if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+
+            /* 深度测试 */
+            /* w0 是顶点 a 的权重，别把顺序接反（接反会出现斜向接缝） */
+            float z = a->z * w0 + b->z * w1 + c->z * w2;
+            float depth = z * 0.5f + 0.5f;
+            size_t idx = (size_t)y * w + x;
+            if (sgl.depth_test) {
+                float old = sgl.zbuf ? sgl.zbuf[idx] : 1.0f;
+                int pass = 1;
+                switch (sgl.depth_func) {
+                case 0x0201: pass = depth < old; break;      /* LESS */
+                case 0x0203: pass = depth <= old; break;     /* LEQUAL */
+                case 0x0204: pass = depth > old; break;      /* GREATER */
+                case 0x0206: pass = depth >= old; break;     /* GEQUAL */
+                case 0x0202: pass = fabsf(depth - old) < 1e-6f; break;
+                case 0x0200: pass = 0; break;                /* NEVER */
+                default: pass = 1; break;                    /* ALWAYS/未设置 */
+                }
+                if (!pass) {
+                    if (sgl.st_fail == GL_REPLACE && sgl.sbuf) sgl.sbuf[idx] = (unsigned char)sgl.st_ref;
+                    continue;
+                }
+                if (sgl.depth_mask && sgl.zbuf) sgl.zbuf[idx] = depth;
+            }
+            /* 模板测试（简化：只做 FUNC + zpass/fail 两种动作） */
+            if (sgl.stencil_on && sgl.sbuf) {
+                unsigned char cur = sgl.sbuf[idx];
+                int pass = (cur & sgl.st_mask) == (sgl.st_ref & sgl.st_mask) ? 1 : 0;
+                if (!pass) {
+                    if (sgl.st_fail == GL_REPLACE) sgl.sbuf[idx] = (unsigned char)sgl.st_ref;
+                    else if (sgl.st_fail == 0x1E02) sgl.sbuf[idx] = (unsigned char)(cur + 1);
+                    else if (sgl.st_fail == 0x1E03) sgl.sbuf[idx] = (unsigned char)(cur - 1);
+                    continue;
+                }
+                if (sgl.st_zpass == GL_REPLACE) sgl.sbuf[idx] = (unsigned char)sgl.st_ref;
+                else if (sgl.st_zpass == 0x1E02) sgl.sbuf[idx] = (unsigned char)(cur + 1);
+                else if (sgl.st_zpass == 0x1E03) sgl.sbuf[idx] = (unsigned char)(cur - 1);
+            }
+
             float u = a->u * w0 + b->u * w1 + c->u * w2;
             float v = a->v * w0 + b->v * w1 + c->v * w2;
-            uint32_t src = sample_tex(tex, u, v, mul);
-            uint32_t *dstp = &px[(size_t)y * w + x];
-            *dstp = blend(*dstp, src, sgl.blend_on, sgl.blend_src, sgl.blend_dst);
+            uint32_t color;
+            if (vm) {
+                extern uint32_t gv_eval_pixel(void *prog, float u, float v, int tex_slot);
+                color = gv_eval_pixel(vm, u, v, sgl.bound_tex);
+            } else {
+                color = sample_level(tex, u, v, lod, mul);
+            }
+            if (getenv("ORTUI_GL_DEBUG") && (x & 31) == 0 && (y & 31) == 0)
+                fprintf(stderr, "[gl] px(%d,%d) z=%.2f color=%08x\n", x, y, depth, color);
+            write_pixel(x, y, color);
         }
     }
 }
@@ -715,6 +951,10 @@ static void draw_arrays(GLenum mode, GLint first, GLsizei count)
     }
     const SgTex *tex = NULL;
     if (sgl.bound_tex > 0 && sgl.bound_tex < SG_MAX_TEX) tex = &sgl.tex[sgl.bound_tex];
+    void *vmo = pg ? pg->vm : NULL;
+    if (getenv("ORTUI_GL_DEBUG"))
+        fprintf(stderr, "[gl] draw count=%d mode=%x vm=%p tex=%d vp=%dx%d fbo=%d\n",
+                count, mode, vmo, sgl.bound_tex, sgl.vp_w, sgl.vp_h, sgl.cur_fbo);
 
     float vpw = (float)(sgl.vp_w > 0 ? sgl.vp_w : 1), vph = (float)(sgl.vp_h > 0 ? sgl.vp_h : 1);
 
@@ -755,14 +995,14 @@ static void draw_arrays(GLenum mode, GLint first, GLsizei count)
     }
 
     if (mode == GL_TRIANGLES) {
-        for (GLsizei i = 0; i + 2 < count; i += 3) raster_tri(&buf[i], &buf[i + 1], &buf[i + 2], tex, mul);
+        for (GLsizei i = 0; i + 2 < count; i += 3) raster_tri(&buf[i], &buf[i + 1], &buf[i + 2], tex, mul, vmo);
     } else if (mode == GL_TRIANGLE_STRIP) {
         for (GLsizei i = 0; i + 2 < count; i++) {
-            if (i & 1) raster_tri(&buf[i + 1], &buf[i], &buf[i + 2], tex, mul);
-            else raster_tri(&buf[i], &buf[i + 1], &buf[i + 2], tex, mul);
+            if (i & 1) raster_tri(&buf[i + 1], &buf[i], &buf[i + 2], tex, mul, vmo);
+            else raster_tri(&buf[i], &buf[i + 1], &buf[i + 2], tex, mul, vmo);
         }
     } else if (mode == GL_TRIANGLE_FAN) {
-        for (GLsizei i = 1; i + 1 < count; i++) raster_tri(&buf[0], &buf[i], &buf[i + 1], tex, mul);
+        for (GLsizei i = 1; i + 1 < count; i++) raster_tri(&buf[0], &buf[i], &buf[i + 1], tex, mul, vmo);
     }
     free(buf);
 }
@@ -824,8 +1064,9 @@ void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices
         }
         const SgTex *tex = (sgl.bound_tex > 0 && sgl.bound_tex < SG_MAX_TEX) ? &sgl.tex[sgl.bound_tex] : NULL;
         const SgProgram *pg = (sgl.cur_prog > 0) ? &sgl.prog[sgl.cur_prog] : NULL;
+        void *vmo = pg ? pg->vm : NULL;
         const float *mul = (pg && pg->color_unif >= 0 && pg->color_unif < pg->nuni) ? pg->u[pg->color_unif].v : NULL;
-        raster_tri(&tri[0], &tri[1], &tri[2], tex, mul);
+        raster_tri(&tri[0], &tri[1], &tri[2], tex, mul, vmo);
     }
     (void)maxv;
 }
