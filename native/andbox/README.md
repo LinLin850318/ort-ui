@@ -89,3 +89,13 @@ inode 布局（FLAT_PLAIN / FLAT_INLINE）和 lz4 压缩簇。
 3. **尾部 PLAIN 簇**：最后一个簇常常不压缩，按原样落盘，不能再走 lz4。
 
 剩余 125 个失败文件（约 4.2%）是跨多个 extent 共享窗口的流：回指距离大于该文件已解出的字节数，当前的「整文件单流」和「按 extent 独立」两条路都填不满。彻底解决要照 erofs-utils 的 `z_erofs_decompress_pcluster` 移植输入页组装逻辑（同一 extent 的多个 pcluster 输入页要拼接后一次性交给解码器），这是下一步唯一剩的活。
+
+## vc95：EROFS 全绿（0 失败）
+
+整棵 `/system`（OPPO PMX110，2958 项 / 1.3 GB）解包 **0 失败**，1534 个 ELF 全部通过段表校验。
+
+最后两处修正：
+
+1. **pblk 必须用内核的倒推法**。`z_erofs_load_compact_lcluster` 不是「本包首块 + 前序 extent 块数」，而是从当前索引项往回走：遇到 NONHEAD 且带 `CBLKCNT` 就把它的块数加上并跳过它的 HEAD，遇到普通 NONHEAD 直接 `i -= delta[0]`（big pcluster 是 `i -= delta[0] - 2`），遇到 HEAD 才 `nblk++`。前向累加会在一个 extent 链里多算，导致后面每个 pcluster 的起点全偏，这就是原先 4.2% 失败的根因。
+2. **行内数据可以跨块**。`iloc % 4096 + inode_size` 可能越过块边界（本机就有 `iloc%4096=4064` 的 inode），此时行内数据从下一块开头起算，容量按 `bs - (off % bs)` 算，不能再按 iloc 所在块末尾截断。
+3. 顺带修了 Android 上没有 `/tmp` 的问题：临时文件改用 `TMPDIR` / `/data/local/tmp` / 当前目录。

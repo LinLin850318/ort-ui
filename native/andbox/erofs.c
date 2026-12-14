@@ -101,12 +101,27 @@ static int inode_load(u32 nid, struct einode *in)
     return 0;
 }
 
+/* Android 上没有 /tmp，临时文件放 TMPDIR 或当前目录 */
+static const char *tmp_path(const char *name)
+{
+    static char buf[256];
+    const char *d = getenv("TMPDIR");
+    if (!d || !*d) d = getenv("TMPDIR_LOCAL");
+    if (!d || !*d) {
+        if (access("/data/local/tmp", W_OK) == 0) d = "/data/local/tmp";
+        else d = ".";
+    }
+    snprintf(buf, sizeof(buf), "%s/%s", d, name);
+    return buf;
+}
+
 static u64 inline_off(const struct einode *in) { return in->off + in->isz + in->xtail; }
 static u64 inline_cap(const struct einode *in)
 {
+    /* 元数据块在盘上连续：行内数据从 inline_off 起，能占到该块末尾；
+     * inode 自身跨块时（iloc%bs + isz > bs），数据落在下一块开头 */
     u64 start = inline_off(in);
-    u64 blk_end = (in->off / g_bs + 1) * g_bs;
-    return blk_end > start ? blk_end - start : 0;
+    return g_bs - (start % g_bs);
 }
 
 /* ---------------- lz4 ---------------- */
@@ -358,34 +373,36 @@ static int decode_compact(const struct zinfo *z, u64 lcn, struct lcn *out)
         return 0;
     }
 
-    /* HEAD / PLAIN：pblk = 本包首地址 + 本包内前面所有 extent 占用的压缩块数 */
+    /* HEAD / PLAIN：按内核 z_erofs_load_compact_lcluster 的倒推法算 pblk */
     out->clusterofs = (u16)lo;
     u32 nblk = 0;
     {
-        unsigned j = 0;
-        while (j < i) {
-            /* 取第 j 格 */
-            unsigned bitpos = encodebits * j;
+        int ii = (int)i;
+        int big = (z->advise & 0x2) ? 1 : 0;   /* BIG_PCLUSTER_1 */
+        while (ii > 0) {
+            ii--;
+            unsigned bp = encodebits * (unsigned)ii;
             u64 tmp = 0;
-            for (int q = 0; q < 5; q++) tmp |= (u64)pack[bitpos / 8 + q] << (8 * q);
-            unsigned val = (u32)((tmp >> (bitpos & 7)) & ((1u << encodebits) - 1));
+            for (int q = 0; q < 5; q++) tmp |= (u64)pack[bp / 8 + q] << (8 * q);
+            unsigned val = (u32)((tmp >> (bp & 7)) & ((1u << encodebits) - 1));
             unsigned lj = val & ((1u << lobits) - 1);
             int tj = (int)((val >> lobits) & 3);
-            if (tj != T_NONHEAD) {
-                u32 cblk = 1;
-                if (j + 1 < i) {
-                    unsigned bp2 = encodebits * (j + 1);
-                    u64 t2 = 0;
-                    for (int q = 0; q < 5; q++) t2 |= (u64)pack[bp2 / 8 + q] << (8 * q);
-                    unsigned v2 = (u32)((t2 >> (bp2 & 7)) & ((1u << encodebits) - 1));
-                    unsigned l2 = v2 & ((1u << lobits) - 1);
-                    int t2t = (int)((v2 >> lobits) & 3);
-                    if (t2t == T_NONHEAD && (l2 & LI_D0_CBLKCNT))
-                        cblk = l2 & ~LI_D0_CBLKCNT;
+            if (tj == T_NONHEAD) {
+                if (lj & LI_D0_CBLKCNT) {
+                    if (!big) return -1;
+                    ii--;
+                    nblk += lj & ~LI_D0_CBLKCNT;
+                    continue;
                 }
-                nblk += cblk;
+                if (big) {
+                    if (lj <= 1) return -1;
+                    ii -= (int)lj - 2;
+                } else {
+                    ii -= (int)lj;
+                }
+                continue;
             }
-            j++;
+            nblk++;
         }
     }
     out->pblk = blkbase + nblk;
@@ -672,13 +689,13 @@ static int dir_collect(struct einode *d, struct dent **ents, int *count)
     u8 *data = NULL; u64 size = 0;
     if (read_flat(d, &data, &size)) {
         /* 压缩目录：解到临时文件再读进来 */
-        int tmp = open("/tmp/.erofs_dir", O_RDWR | O_CREAT | O_TRUNC, 0600);
+        int tmp = open(tmp_path(".erofs_dir"), O_RDWR | O_CREAT | O_TRUNC, 0600);
         if (tmp < 0) return -1;
-        if (com_extract_auto(d, tmp)) { close(tmp); unlink("/tmp/.erofs_dir"); return -1; }
+        if (com_extract_auto(d, tmp)) { close(tmp); unlink(tmp_path(".erofs_dir")); return -1; }
         data = malloc((size_t)d->size + 1);
-        if (!data) { close(tmp); unlink("/tmp/.erofs_dir"); return -1; }
-        if (pread_exact(tmp, data, (size_t)d->size, 0)) { free(data); close(tmp); unlink("/tmp/.erofs_dir"); return -1; }
-        close(tmp); unlink("/tmp/.erofs_dir");
+        if (!data) { close(tmp); unlink(tmp_path(".erofs_dir")); return -1; }
+        if (pread_exact(tmp, data, (size_t)d->size, 0)) { free(data); close(tmp); unlink(tmp_path(".erofs_dir")); return -1; }
+        close(tmp); unlink(tmp_path(".erofs_dir"));
         size = d->size;
     }
     int cap = 64, n = 0;
@@ -785,7 +802,11 @@ static int extract_dir(const char *path, const char *out_dir)
             extract_dir(sub, dst);
         } else if (t == 0120000) {
             u8 *b = NULL; u64 len = 0;
-            if (read_flat(&in, &b, &len)) { g_fail++; continue; }
+            if (read_flat(&in, &b, &len)) {
+                if (getenv("EROFS_DEBUG"))
+                    fprintf(stderr, "  [fail-link] %s nid=%u layout=%d\n", sub, in.nid, in.layout);
+                g_fail++; continue;
+            }
             unlink(dst);
             if (!symlink((char *)b, dst)) g_ok++;
             free(b);
@@ -817,7 +838,12 @@ static int extract_dir(const char *path, const char *out_dir)
                 rc = com_extract_auto(&in, fd);
             }
             close(fd);
-            if (rc) { unlink(dst); g_fail++; continue; }
+            if (rc) {
+                if (getenv("EROFS_DEBUG"))
+                    fprintf(stderr, "  [fail] %s nid=%u size=%llu layout=%d blkaddr=%u\n",
+                            sub, in.nid, (unsigned long long)in.size, in.layout, in.blkaddr);
+                unlink(dst); g_fail++; continue;
+            }
             if (g_keep_mode) chmod(dst, in.mode & 07777);
             g_ok++;
         }
@@ -920,14 +946,14 @@ int main(int argc, char **argv)
             return 0;
         }
         /* 压缩文件：先落临时文件再输出 */
-        int tmp = open("/tmp/.erofs_cat", O_RDWR | O_CREAT | O_TRUNC, 0600);
+        int tmp = open(tmp_path(".erofs_cat"), O_RDWR | O_CREAT | O_TRUNC, 0600);
         if (tmp < 0) return 1;
-        if (com_extract_auto(&in, tmp)) { close(tmp); unlink("/tmp/.erofs_cat"); return 1; }
+        if (com_extract_auto(&in, tmp)) { close(tmp); unlink(tmp_path(".erofs_cat")); return 1; }
         lseek(tmp, 0, SEEK_SET);
         char buf[65536];
         ssize_t r;
         while ((r = read(tmp, buf, sizeof(buf))) > 0) fwrite(buf, 1, (size_t)r, stdout);
-        close(tmp); unlink("/tmp/.erofs_cat");
+        close(tmp); unlink(tmp_path(".erofs_cat"));
         return 0;
     }
 
