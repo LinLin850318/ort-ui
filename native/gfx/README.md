@@ -38,3 +38,7 @@ ORTUI_FB=quad.fb ORTUI_FB_SIZE=320x200 ./test_quad
 - 深度/模板、mipmap、MRT、复杂 GLSL（分支、循环、自定义函数）没有实现；
 - 真实 GSI 的 SurfaceFlinger 合成尚未端到端跑通（缺的是 gralloc/binder 那一环，不是光栅）；
 - 这不是 gfxstream 的替代品名分——gfxstream 的 GLES/Vulkan 命令流传输没做，做的是「不用它也能出画面」。
+## 2026-12 补充
+
+- `gfxstream_host.c` + `gfxstream_proto.h`：gfxstream 的 ASG 命令流子集在本进程内重放（`SET_WINDOW_SIZE / CREATE_CONTEXT / CREATE_SURFACE / UPLOAD_TEXTURE / SET_SHADERS / DRAW_QUAD / SWAP`），后端直接是自研软件 GL。`test_gfxstream.c` 编出一段含纹理、分支、循环的片元着色器命令流，回放后导出 PPM。
+- 修 `glsl_vm.c` 的词法：`+= -= *= /=` 之前**没有合并成一个 token**，`a += 0.1` 被拆成 `a + = 0.1`，LHS 永不写回，导致所有累加类着色器结果恒为 0（`for` 循环形同空转）。修好后 `for-unroll` = 0.8、`for-floati` = 0.6、嵌套 `for + if` = 0.5，与手算一致；`test_glsl.c` 是这组回归用例。

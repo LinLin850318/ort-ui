@@ -144,6 +144,30 @@ private fun DemoPage(
         }
     }
 
+    fun stackTest() {
+        if (busy) return
+        busy = true
+        logs.clear()
+        status = "跑图形栈自检：gralloc 分配 / binder 事务 / gfxstream 命令流回放"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { DemoSystem.gfxStackSelfTest(ctx) { line -> logs += line } }
+            }
+            busy = false
+            logText = logs.takeLast(10).joinToString("\n")
+            result.onSuccess { out ->
+                if (out != null) bmp = out
+                val pass = logs.any { it.contains("gfxstream=PASS") }
+                status = if (pass) "图形栈自检通过：gralloc · binder · gfxstream 全 PASS"
+                         else "图形栈自检未全过，看下方日志"
+                failed = !pass
+            }.onFailure {
+                status = "图形栈自检失败：${it.message}"
+                failed = true
+            }
+        }
+    }
+
     fun gfxTest() {
         if (busy) return
         busy = true
@@ -243,6 +267,7 @@ private fun DemoPage(
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Pill("图形自检（软件 GL）") { gfxTest() }
+            Pill("图形栈自检（gralloc/binder）") { stackTest() }
         }
 
         if (logText.isNotBlank()) {

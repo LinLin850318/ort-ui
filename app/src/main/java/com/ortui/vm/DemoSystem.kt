@@ -243,13 +243,26 @@ object DemoSystem {
                 }
                 dst.setReadable(true, false)
             }
-            val bin = File(root, "system/bin").apply { mkdirs() }
-            val gltest = File(bin, "gltest")
-            context.assets.open("andbox/gltest-arm64").use { ins ->
-                FileOutputStream(gltest).use { out -> ins.copyTo(out, 1 shl 16) }
+            /* HAL 层：gralloc 分配器 + binder 中转。都是 .so，客机里 dlopen 就能用 */
+            for (name in listOf("gralloc.ortui.so", "libbinder_broker.so")) {
+                val dst = File(File(root, "system/lib64").apply { mkdirs() }, name)
+                context.assets.open("andbox/$name").use { ins ->
+                    FileOutputStream(dst).use { out -> ins.copyTo(out, 1 shl 16) }
+                }
+                dst.setReadable(true, false)
             }
-            gltest.setExecutable(true, false)
-            log("软件 GL 栈就位：libEGL/libGLESv2 + gltest")
+            val bin = File(root, "system/bin").apply { mkdirs() }
+            for (name in listOf("gltest-arm64" to "gltest",
+                               "gralloc_selftest-arm64" to "gralloc_selftest",
+                               "binder_selftest-arm64" to "binder_selftest",
+                               "gfxstream_selftest-arm64" to "gfxstream_selftest")) {
+                val dst = File(bin, name.second)
+                context.assets.open("andbox/${name.first}").use { ins ->
+                    FileOutputStream(dst).use { out -> ins.copyTo(out, 1 shl 16) }
+                }
+                dst.setExecutable(true, false)
+            }
+            log("软件 GL + HAL 栈就位：libEGL/libGLESv2 + gralloc/binder + gltest/gfxstream_selftest")
         }
     }
 
@@ -272,6 +285,51 @@ object DemoSystem {
         log("gltest rc=$rc ${text.trim().take(120)}")
         if (!fb.isFile) error("软件 GL 没有生成 framebuffer（rc=$rc）${text.take(120)}")
         return decodeAndfb(fb) ?: error("framebuffer 解不出图")
+    }
+
+    /**
+     * 图形栈三联自检：gralloc（分配/映射/读回）、binder（事务→服务分发→回复）、
+     * gfxstream（命令流回放 → 软 GL 出帧）。三个都过才算这一环真的通了。
+     */
+    fun gfxStackSelfTest(context: Context, log: (String) -> Unit = {}): Bitmap? {
+        val root = ensureRoot(context, log)
+        installGfx(context, root, log)
+        val bin = File(root, "system/bin")
+        val lib = File(root, "system/lib64")
+
+        fun runOne(name: String, args: List<String> = emptyList()): Pair<Int, String> {
+            val exe = File(bin, name)
+            if (!exe.isFile) return -1 to "$name 缺失"
+            val cmd = mutableListOf(exe.absolutePath)
+            cmd += args
+            val p = ProcessBuilder(cmd)
+                .directory(root)
+                .redirectErrorStream(true)
+                .apply { environment()["LD_LIBRARY_PATH"] = lib.absolutePath }
+                .start()
+            val text = p.inputStream.bufferedReader().readText()
+            return p.waitFor() to text
+        }
+
+        val (rcG, outG) = runOne("gralloc_selftest", listOf(File(lib, "gralloc.ortui.so").absolutePath,
+                                                            File(baseDir(context), "gralloc_out.ppm").absolutePath))
+        log("gralloc rc=$rcG ${outG.trim().lines().lastOrNull() ?: ""}")
+
+        val (rcB, outB) = runOne("binder_selftest")
+        log("binder rc=$rcB ${outB.trim().lines().lastOrNull() ?: ""}")
+
+        val ppm = File(baseDir(context), "gfxstream_out.ppm")
+        val (rcS, outS) = runOne("gfxstream_selftest", listOf(ppm.absolutePath))
+        log("gfxstream rc=$rcS ${outS.trim().lines().lastOrNull() ?: ""}")
+
+        log("图形栈自检：gralloc=${if (rcG == 0) "PASS" else "FAIL"} " +
+            "binder=${if (rcB == 0) "PASS" else "FAIL"} " +
+            "gfxstream=${if (rcS == 0) "PASS" else "FAIL"}")
+        if (rcG != 0 || rcB != 0 || rcS != 0) {
+            val detail = (outG + outB + outS).trim().lines().takeLast(6).joinToString("\n")
+            if (detail.isNotBlank()) log(detail)
+        }
+        return decodePpm(ppm)
     }
 
     /** ANDFB01 + RGB565 → Bitmap */
