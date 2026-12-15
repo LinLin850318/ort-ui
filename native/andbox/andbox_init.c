@@ -34,6 +34,7 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 
@@ -62,6 +63,7 @@ struct service {
     int started, done, failures;
     pid_t pid;
     time_t next_try;
+    time_t start_time;
     int sock_fd;
 };
 
@@ -490,8 +492,31 @@ static void start_service(struct service *s, const char *reason)
 
     s->pid = p;
     s->started = 1;
+    s->start_time = time(NULL);
     if (s->sock_fd >= 0) { close(s->sock_fd); s->sock_fd = -1; }  /* 子进程已继承 */
     say("init: 拉起 %s pid=%d（%s）", s->name, (int)p, reason);
+}
+
+static int g_kill_fast;      /* 起来不到 2 秒就被 SIGKILL 的次数 */
+static int g_kill_warned;
+
+/* 启动时把进程配额量出来：部分 ROM 把 RLIMIT_NPROC 压得很低，
+ * 容器里 zygote fork 到一半就 EAGAIN，表现成"服务莫名启动不了"。 */
+static void probe_process_quota(void)
+{
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NPROC, &rl) != 0) return;
+    unsigned long long soft = (unsigned long long)rl.rlim_cur;
+    unsigned long long hard = (unsigned long long)rl.rlim_max;
+    say("init: 进程配额 soft=%llu hard=%llu", soft, hard);
+    if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < rl.rlim_max) {
+        struct rlimit up = rl;
+        up.rlim_cur = rl.rlim_max;
+        if (setrlimit(RLIMIT_NPROC, &up) == 0)
+            say("init: 进程配额已抬到 hard=%llu", hard);
+        else
+            say("init: 抬配额失败 errno=%d", errno);
+    }
 }
 
 static void reap_and_supervise(void)
@@ -505,6 +530,17 @@ static void reap_and_supervise(void)
             if (s->pid != p) continue;
             s->pid = 0;
             int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+            /* 被 SIGKILL 且活得极短：多半是 ROM 的进程数/后台限制在杀，
+             * 而不是服务自己崩。攒够几次就给一条明确提示。 */
+            if (WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL) {
+                time_t up = now - s->start_time;
+                if (up <= 2 && ++g_kill_fast >= 5 && !g_kill_warned) {
+                    g_kill_warned = 1;
+                    say("init: 警告 连续 %d 次进程刚起就被 SIGKILL，"
+                        "疑似系统在限制子进程/后台进程；请在开发者选项里把"
+                        "「后台进程限制 / 子进程限制」设为无限制", g_kill_fast);
+                }
+            }
             if (s->oneshot) {
                 s->done = 1;
                 say("init: %s 结束（oneshot, code=%d）", s->name, code);
@@ -690,6 +726,7 @@ run_actions:;
         }
     }
 
+    probe_process_quota();
     write_boot_id();
 
     int alive = 0, expect = 0;

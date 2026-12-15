@@ -523,6 +523,49 @@ object DemoSystem {
         }
     }
 
+    /**
+     * 并发进程自检：一次 fork N 个子进程并统计存活。
+     *
+     * 容器里 zygote 要一口气拉几十上百个 app 进程，而部分 ROM 在开发者选项里
+     * 有「后台进程限制 / 子进程限制」，超限的进程会被直接杀掉。这里把实测值
+     * 拿回来，界面据此提示用户去关那个开关。
+     */
+    fun forkSelfTest(context: Context, n: Int = 128, log: (String) -> Unit = {}): String {
+        val tool = exeFor(context, "forktest-arm64")
+        val p = ProcessBuilder(tool.absolutePath, n.toString(), "3")
+            .redirectErrorStream(true).start()
+        val text = p.inputStream.bufferedReader().readText()
+        p.waitFor()
+        log(text.trim().lines().joinToString(" · "))
+        return text.trim()
+    }
+
+    /** 跳到开发者选项；打不开就退到本应用的详情页 */
+    fun openDeveloperOptions(context: Context): Boolean {
+        val tries = listOf(
+            android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS,
+            android.provider.Settings.ACTION_SETTINGS
+        )
+        for (a in tries) {
+            val ok = runCatching {
+                context.startActivity(
+                    android.content.Intent(a).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return runCatching {
+            context.startActivity(
+                android.content.Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:" + context.packageName)
+                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            true
+        }.getOrDefault(false)
+    }
+
     /** 在真机上跑一次软件 GL 自检，出图说明光栅路径是通的 */
     fun gfxSelfTest(context: Context, size: String = "1080x2400", log: (String) -> Unit = {}): Bitmap {
         val root = ensureRoot(context, log)

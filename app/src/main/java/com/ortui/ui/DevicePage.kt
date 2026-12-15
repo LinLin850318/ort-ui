@@ -66,6 +66,8 @@ fun DevicePage(
     // 真起一遍 guest init（6 秒观察窗）。放在后台线程，别卡住首帧。
     val boxInitState = remember { androidx.compose.runtime.mutableStateOf("检测中…") }
     val halState = remember { androidx.compose.runtime.mutableStateOf("检测中…") }
+    val procState = remember { androidx.compose.runtime.mutableStateOf("未测") }
+    var procBusy by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         boxInitState.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { com.ortui.vm.AndBox.initBox(localContext, 6) }.getOrDefault("init 未就绪")
@@ -181,10 +183,65 @@ fun DevicePage(
                     halState.value,
                     if (halState.value.contains("项")) Jade else TextMuted
                 )
+                HLine()
+                // 一次能挂多少个子进程：容器里 zygote 要拉几十上百个
+                MetaRow(
+                    "并发进程",
+                    procState.value,
+                    if (procState.value.contains("128") || procState.value.contains("完成")) Jade else TextMuted
+                )
             }
             qemuReport?.let { report ->
                 HLine()
                 MetaRow("页大小", report.pageSizeSummary)
+            }
+        }
+
+        SectionLabel("并发与限制", "容器需要同时挂几十到几百个进程")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column {
+                BasicText(
+                    "容器路线下，客机的 zygote 一次要 fork 出几十上百个 app 进程。"
+                            + "部分 ROM 在开发者选项里提供了「后台进程限制 / 子进程限制」，"
+                            + "超限的进程会被系统直接 SIGKILL——表现就是服务刚起来就消失。",
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                )
+                Spacer(Modifier.height(10.dp))
+                BasicText(
+                    "开启方式：设置 → 系统 → 开发者选项 → 后台进程限制 → 选「无限制」。"
+                            + "OPPO/ColorOS 另有「应用管理 → 特殊权限 → 自启动/关联启动」，"
+                            + "把本应用设为允许。",
+                    style = TextStyle(color = TextMain, fontSize = 12.sp, lineHeight = 17.sp)
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    ActionButton(
+                        text = if (procBusy) "测并发…" else "测并发（128）",
+                        modifier = Modifier.weight(1f),
+                        enabled = !procBusy,
+                        onClick = {
+                            procBusy = true
+                            procState.value = "测并发…"
+                            Thread {
+                                val r = runCatching {
+                                    com.ortui.vm.DemoSystem.forkSelfTest(localContext, 128)
+                                }.getOrElse { "并发自检失败 · ${it.message}" }
+                                val m = Regex("forked=(\\d+) alive=(\\d+) fail=(\\d+)").find(r)
+                                procState.value = if (m != null) {
+                                    "完成 ${m.groupValues[1]} 个 / 存活 ${m.groupValues[2]}"
+                                } else r.take(60)
+                                procBusy = false
+                            }.start()
+                        }
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    ActionButton(
+                        text = "开发者选项",
+                        modifier = Modifier.weight(1f),
+                        primary = false,
+                        onClick = { runCatching { com.ortui.vm.DemoSystem.openDeveloperOptions(localContext) } }
+                    )
+                }
             }
         }
 
