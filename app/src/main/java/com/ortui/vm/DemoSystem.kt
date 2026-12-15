@@ -81,7 +81,13 @@ object DemoSystem {
         prepareBox(context, root, page)
         val out = File(baseDir(context), "frame_$page.ppm")
         out.delete()
-        val bin = File(root, "system/bin/mocomp")
+        /* mocomp 是静态链接的，靠 --root 自己改写路径，不依赖 LD_PRELOAD。
+         * 但它同样不能在 files/ 下被 exec（部分 ROM 禁 app_data 执行），
+         * 所以优先用 nativeLibraryDir 里的副本，镜像里那份只作回退。 */
+        val bin = run {
+            val lib = exeFor(context, "mocomp-arm64")
+            if (lib.isFile && lib.length() > 0L) lib else File(root, "system/bin/mocomp")
+        }
         val argv = mutableListOf(
             bin.absolutePath, "--root", root.absolutePath,
             "--out", out.absolutePath, "--size", size, "--page", page
@@ -101,6 +107,57 @@ object DemoSystem {
         }
         log("出帧 ${out.length() / 1024} KB")
         return decodePpm(out) ?: error("PPM 解码失败")
+    }
+
+    /**
+     * 分阶段诊断：把「解系统盘 → 解 ext4 → 装图形栈 → 出帧」四步分开跑，
+     * 每步单独计时、单独捕获异常。界面直接把结果贴出来，不用用户猜卡在哪。
+     */
+    fun bootDiag(context: Context, log: (String) -> Unit = {}): String {
+        val sb = StringBuilder()
+        val t00 = System.currentTimeMillis()
+        fun stage(name: String, block: () -> String) {
+            val t0 = System.currentTimeMillis()
+            try {
+                val r = block()
+                sb.appendLine("✓ $name  ${System.currentTimeMillis() - t0} ms  $r")
+            } catch (t: Throwable) {
+                val cause = generateSequence(t) { it.cause }.last()
+                sb.appendLine("✗ $name  ${System.currentTimeMillis() - t0} ms")
+                sb.appendLine("   ${t.javaClass.simpleName}: ${t.message}")
+                if (cause !== t) sb.appendLine("   底层: ${cause.javaClass.simpleName}: ${cause.message}")
+                throw t
+            }
+        }
+        try {
+            var imgLen = 0L
+            stage("内置系统盘") {
+                val img = ensureImage(context, log)
+                imgLen = img.length()
+                "${imgLen / 1048576} MB"
+            }
+            var rootPath = ""
+            stage("解 ext4 到盒子") {
+                val root = ensureRoot(context, log)
+                rootPath = root.absolutePath
+                val bins = File(root, "system/bin").listFiles()?.size ?: 0
+                "system/bin $bins 项"
+            }
+            stage("装图形栈") {
+                installGfx(context, File(rootPath), log)
+                "ok"
+            }
+            stage("客机 mocomp 出帧") {
+                val b = render(context, "home", "1080x2400", emptyList(), null, log)
+                "${b.width}×${b.height}"
+            }
+            sb.appendLine("总耗时 ${System.currentTimeMillis() - t00} ms")
+        } catch (t: Throwable) {
+            sb.appendLine("总耗时 ${System.currentTimeMillis() - t00} ms（中断）")
+        }
+        val text = sb.toString()
+        saveRunLog(context, "boot_diag", text)
+        return text
     }
 
     /** 用户导入的镜像：按魔数分流 ext4 / EROFS，解到 <base>/ext-<name>/ */

@@ -219,6 +219,28 @@ private fun DemoPage(
         }
     }
 
+    fun diagnose() {
+        if (busy) return
+        busy = true
+        logs.clear()
+        status = "分阶段诊断中：系统盘 → ext4 → 图形栈 → 出帧"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { DemoSystem.bootDiag(ctx) { line -> logs += line } }
+            }
+            busy = false
+            result.onSuccess { report ->
+                logText = report
+                bmp = null
+                status = if (report.contains("✓ 客机 mocomp 出帧")) "诊断：四步全通，重新点「启动演示系统」"
+                         else "诊断：中断在第一个 ✗ 那一步（见下方）"
+            }.onFailure {
+                logText = logs.takeLast(20).joinToString("\n") + "\n" + (it.message ?: "")
+                status = "诊断失败：${it.message}"
+            }
+        }
+    }
+
     fun initBoot() {
         if (busy) return
         busy = true
@@ -407,6 +429,16 @@ private fun DemoPage(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Pill("容器拉起客机 init") { initBoot() }
             Pill("导入 Magisk APK") { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Pill("分阶段诊断", primary = true) { diagnose() }
+            Pill("复制诊断") {
+                val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                        as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("ortui-diag", logText + "\n" + status))
+                status = "诊断已复制到剪贴板"
+            }
         }
 
         if (logText.isNotBlank()) {
