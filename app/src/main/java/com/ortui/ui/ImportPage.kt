@@ -86,7 +86,8 @@ fun ImportPage(app: OrtApp, onOpenConsole: () -> Unit, onOpenLibrary: () -> Unit
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 6.dp)
-            .padding(bottom = 18.dp)
+            // 底部导航是悬浮的：最后一行按钮不能被它盖住一半。
+            .padding(bottom = 108.dp)
     ) {
         ImportWizard(app, onOpenLibrary = onOpenLibrary)
         Spacer(Modifier.height(12.dp))

@@ -30,7 +30,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
     private data class Extent(val startBlock: Long, val numBlocks: Long)
     companion object {
         /** 超过这么久没有新字节就当卡死，而不是慢；测试里可以调小。 */
-        @Volatile internal var STALL_MS: Long = 60_000
+        @Volatile internal var STALL_MS: Long = 25_000
 
         /** 单个分区的总时长上限：慢可以，卡死不行。 */
         /**
@@ -135,10 +135,15 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         // as "hung at 60%". So the message carries the megabytes and the current rate, and a
         // beat repeats it every two seconds even when no new block landes.
         val beat = Beat()
+        // The beat used to call the caller's onProgress directly: one exception there (a
+        // cancelled collector, a StateFlow update on a torn-down scope) killed the ticker
+        // thread, and the page then sat on the last message forever while bytes kept moving.
+        // Progress is not worth crashing a thread over, so every emit goes through this.
+        val emit: (String, Int) -> Unit = { text, pct -> runCatching { onProgress(text, pct) } }
         val ticker = Thread {
             while (beat.running) {
                 try { Thread.sleep(2_000) } catch (interrupted: InterruptedException) { return@Thread }
-                beat.emit(onProgress, totalBytes)
+                runCatching { beat.emit(emit, totalBytes) }
             }
         }.apply { isDaemon = true; name = "payload-beat"; start() }
 
@@ -156,17 +161,23 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                         extractGuarded(manifest, part, isActive) { wrote ->
                             beat.at(base + wrote)
                             val percent = (((base + wrote) * 100) / totalBytes).toInt().coerceIn(0, 99)
-                            onProgress("解包 ${part.name} · ${beat.amount(base + wrote)}", percent)
+                            emit("解包 ${part.name} · ${beat.amount(base + wrote)}", percent)
                         }
                     } catch (cancel: IOException) {
                         if (!isActive()) throw cancel
                         val why = cancel.message ?: "写入失败"
                         results += Extracted(part.name, null, part.size, false, "解包中断：$why")
-                        onProgress("跳过 ${part.name} · $why", (((base) * 100) / totalBytes).toInt().coerceIn(0, 99))
+                        emit("跳过 ${part.name} · $why", (((base) * 100) / totalBytes).toInt().coerceIn(0, 99))
                         doneBytes += part.size.coerceAtLeast(0)
                         return@forEach
                     }
                     results += produced
+                    // A guarded partition that was aborted returns without ever touching
+                    // onWrote, so the last visible line stayed on the partition it had
+                    // abandoned. Every partition now ends with a line of its own.
+                    if (!produced.supported) {
+                        emit("跳过 ${produced.name} · ${produced.note}", (((base) * 100) / totalBytes).toInt().coerceIn(0, 99))
+                    }
                     doneBytes += part.size.coerceAtLeast(0)
                 }
             }
@@ -484,7 +495,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 lastAt = now
                 part = name
                 percent = ((finished * 100) / totalBytes).toInt().coerceIn(0, 99)
-                text = if (stall >= 8) "解包 ${name} · ${amount(finished)} · 停滞 ${stall}s（等待写入或解压）"
+                text = if (stall >= 5) "解包 ${name} · ${amount(finished)} · 停滞 ${stall}s，25s 后自动跳过"
                 else "解包 ${name} · ${amount(finished)}"
             }
             if (part.isNotEmpty()) onProgress(text, percent)

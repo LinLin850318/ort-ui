@@ -34,7 +34,9 @@ object ImportCenter {
         val image: SystemImage? = null,
         val error: String? = null,
         val startedAt: Long = 0L,
-        val finishedAt: Long = 0L
+        val finishedAt: Long = 0L,
+        /** 最近一次进度真的往前走的时间，用来说「已 Ns 无进位」而不是假装在跑。 */
+        val lastBeatAt: Long = 0L
     ) {
         val busy: Boolean get() = stage == Stage.PREPARING || stage == Stage.RUNNING
         val running: Boolean get() = stage == Stage.RUNNING
@@ -88,12 +90,44 @@ object ImportCenter {
                 stage = Stage.RUNNING,
                 pct = 14,
                 message = "开始解包",
-                startedAt = System.currentTimeMillis()
+                startedAt = System.currentTimeMillis(),
+                lastBeatAt = System.currentTimeMillis()
             )
+            // Last line of defence. Every unpacker has its own stall guard, but a page that
+            // sat on "61% / 等待中" for minutes proved one of them can fail silently. If the
+            // percentage and the message both stop changing for two minutes, the task is
+            // stopped and said so — the user retries instead of waiting on a dead number.
+            var lastPct = -1
+            var lastMsg = ""
+            var quietSince = System.currentTimeMillis()
+            val watchdog = launch {
+                while (true) {
+                    kotlinx.coroutines.delay(3_000)
+                    val now = _state.value
+                    if (now.stage != Stage.RUNNING) return@launch
+                    if (now.pct != lastPct || now.message != lastMsg) {
+                        lastPct = now.pct
+                        lastMsg = now.message
+                        quietSince = System.currentTimeMillis()
+                        _state.value = now.copy(lastBeatAt = quietSince)
+                    } else if (System.currentTimeMillis() - quietSince > 120_000) {
+                        _state.value = now.copy(
+                            stage = Stage.FAILED,
+                            message = "解包停滞 120 秒，已停止",
+                            error = "${now.pct}% · ${now.message} —— 卡在这个分区不再前进。" +
+                                "重试会跳过卡住的分区继续；也可以只勾 system/vendor/boot 再导一次。",
+                            finishedAt = System.currentTimeMillis()
+                        )
+                        job?.cancel()
+                        return@launch
+                    }
+                }
+            }
             try {
                 val image = RomImporter(context.applicationContext, repo).run(prepared, only) { pct, msg ->
                     _state.value = _state.value.copy(pct = pct, message = msg)
                 }
+                watchdog.cancel()
                 _state.value = _state.value.copy(
                     stage = Stage.DONE,
                     pct = 100,
@@ -102,9 +136,13 @@ object ImportCenter {
                     finishedAt = System.currentTimeMillis()
                 )
             } catch (e: CancellationException) {
+                watchdog.cancel()
+                if (_state.value.stage == Stage.FAILED) throw e
                 _state.value = _state.value.copy(stage = Stage.IDLE, pct = 0, message = "已取消")
                 throw e
             } catch (e: Exception) {
+                watchdog.cancel()
+                if (_state.value.stage == Stage.FAILED) throw e
                 _state.value = _state.value.copy(
                     stage = Stage.FAILED,
                     message = "导入失败",

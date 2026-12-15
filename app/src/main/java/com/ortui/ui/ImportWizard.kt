@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -21,8 +22,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +53,15 @@ fun ImportWizard(app: OrtApp, onOpenLibrary: () -> Unit) {
     val st by ImportCenter.state.collectAsState()
     val config by app.config.state.collectAsState()
 
+    // 秒表和「已 Ns 无进位」都要自己走：进度不动时界面也必须在动，否则看起来像死了。
+    var clock by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(st.stage) {
+        while (st.stage == ImportCenter.Stage.RUNNING || st.stage == ImportCenter.Stage.PREPARING) {
+            clock = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
+
     val pickRom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching {
@@ -69,11 +83,15 @@ fun ImportWizard(app: OrtApp, onOpenLibrary: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 BasicText(
                     "导入系统",
+                    modifier = Modifier.weight(1f, fill = false),
+                    maxLines = 1,
                     style = TextStyle(color = TextMain, fontSize = 17.sp, lineHeight = 23.4.sp, fontWeight = FontWeight.SemiBold)
                 )
                 Spacer(Modifier.weight(1f))
                 BasicText(
                     st.prepared?.pkg?.type?.label ?: "ZIP · IMG · TAR · ISO",
+                    modifier = Modifier.padding(start = 8.dp),
+                    maxLines = 1,
                     style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 12.4.sp, fontFamily = FontFamily.Monospace)
                 )
             }
@@ -256,6 +274,7 @@ fun ImportWizard(app: OrtApp, onOpenLibrary: () -> Unit) {
                 }
 
                 ImportCenter.Stage.RUNNING -> {
+                    val quiet = if (st.lastBeatAt > 0) (clock - st.lastBeatAt) / 1000 else 0L
                     Row {
                         BasicText(
                             "${st.pct}%",
@@ -263,8 +282,11 @@ fun ImportWizard(app: OrtApp, onOpenLibrary: () -> Unit) {
                         )
                         Spacer(Modifier.weight(1f))
                         BasicText(
-                            "${(System.currentTimeMillis() - st.startedAt) / 1000}s",
-                            style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace)
+                            "${(clock - st.startedAt) / 1000}s" + if (quiet >= 10) " · 无进位 ${quiet}s" else "",
+                            style = TextStyle(
+                                color = if (quiet >= 30) Color(0xFFD98324) else TextMuted,
+                                fontSize = 10.sp, lineHeight = 13.8.sp, fontFamily = FontFamily.Monospace
+                            )
                         )
                     }
                     Spacer(Modifier.height(8.dp))
@@ -276,7 +298,9 @@ fun ImportWizard(app: OrtApp, onOpenLibrary: () -> Unit) {
                     )
                     Spacer(Modifier.height(6.dp))
                     BasicText(
-                        "解包在后台继续：切到设备、系统、系统库都不影响，回来还是这个进度。",
+                        if (quiet >= 25) "这个分区 25 秒没有新字节，会自动跳过它接着解后面的分区。" +
+                            "停滞 120 秒仍无进展就会整体停下，到时候重试即可。"
+                        else "解包在后台继续：切到设备、系统、系统库都不影响，回来还是这个进度。",
                         style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 13.4.sp)
                     )
                     Spacer(Modifier.height(10.dp))
@@ -349,13 +373,15 @@ private fun TagLine(text: String, color: Color) {
 fun ImportBanner(onOpenImport: () -> Unit) {
     val st by ImportCenter.state.collectAsState()
     if (!st.busy) return
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+    // fillMaxSize, not fillMaxWidth: the caller drops this into a Box that stacks it with the
+    // page, and a width-only box sat at the top, over the "导入系统" card title.
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         Row(
             Modifier
                 .padding(bottom = 10.dp)
                 .fillMaxWidth(0.92f)
                 .clip(RoundedCornerShape(16.dp))
-                .background(InkRaised.copy(alpha = 0.96f))
+                .background(InkRaised)
                 .border(1.dp, Jade.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
                 .clickable { onOpenImport() }
                 .padding(horizontal = 12.dp, vertical = 9.dp),

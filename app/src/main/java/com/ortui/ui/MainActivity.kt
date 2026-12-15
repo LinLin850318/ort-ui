@@ -269,7 +269,6 @@ class MainActivity : ComponentActivity() {
                                         AppTab.SUPPORT -> SupportPage(config)
                                     }
                                 }
-                                ImportBanner(onOpenImport = { tabIndex = AppTab.IMPORT.ordinal })
                                 }
                             }
                         }

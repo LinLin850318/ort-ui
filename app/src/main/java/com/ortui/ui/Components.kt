@@ -71,26 +71,48 @@ fun AppTab.icon(): ImageVector = when (this) {
 
 @Composable
 fun SectionLabel(text: String, trailing: String? = null) {
-    Row(
-        Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 10.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
+    // A long trailing hint used to be laid out beside the title inside one Row: the spacer
+    // collapsed to zero and the two texts drew over each other ("BOOT.IMG 与 SYSTEM.IMG
+    // 配对" with the boot/GSI sentence on top of it). Short hints stay on the right; long
+    // ones drop to their own line so they can wrap instead of overlapping.
+    val stacked = trailing != null && trailing.length > 14
+    Column(
+        Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 10.dp, bottom = 8.dp)
     ) {
-        BasicText(
-            text.uppercase(),
-            style = TextStyle(
-                color = TextMuted,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                letterSpacing = 1.6.sp
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            BasicText(
+                text.uppercase(),
+                modifier = Modifier.weight(1f, fill = false),
+                maxLines = 1,
+                style = TextStyle(
+                    color = TextMuted,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 1.6.sp
+                )
             )
-        )
-        if (trailing != null) {
-            Spacer(Modifier.weight(1f))
+            if (trailing != null && !stacked) {
+                Spacer(Modifier.weight(1f))
+                BasicText(
+                    trailing,
+                    maxLines = 1,
+                    style = TextStyle(
+                        color = TextMuted.copy(alpha = 0.72f),
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                )
+            }
+        }
+        if (trailing != null && stacked) {
+            Spacer(Modifier.height(3.dp))
             BasicText(
                 trailing,
+                maxLines = 2,
                 style = TextStyle(
                     color = TextMuted.copy(alpha = 0.72f),
                     fontSize = 10.sp,
+                    lineHeight = 14.4.sp,
                     fontFamily = FontFamily.Monospace
                 )
             )
