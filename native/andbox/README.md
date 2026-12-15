@@ -105,3 +105,28 @@ inode 布局（FLAT_PLAIN / FLAT_INLINE）和 lz4 压缩簇。
 - **nexec 的相位 bug（真问题）**：原先靠「进入/退出交替」判断当前停在哪一侧。exec 的 `PTRACE_EVENT_EXEC` 会多插一个停，相位一错整轮就把路径改在 syscall 退出时（改了没用），真机表现就是 `open("/system/etc/probe.txt")` 仍然 ENOENT。现在改用硬判据：**syscall 入口停时内核必定把返回寄存器写成 `-ENOSYS`**（x86_64 `rax`、aarch64 `x0`），`PTRACE_GET_SYSCALL_INFO` 可用时仍优先用它。宿主实测：`nexec --root ./boxroot ./readprobe` 打印 `guest read: hello-from-guest-root`，客机程序读的就是 boxroot 里的文件。
 - **superimg.c**：解析 liblp 元数据（geometry 偏移、双 slot、partition/extent 表），把动态分区包里的逻辑分区按 extent 拼成独立 img。宿主用合成 super.img 验证：3 个分区 / 4 个 extent 的大小正确，`system` 两段 extent 拼出的 2 MiB 里第一段 `SYSTEM` 在 0、第二段 `SYSMID` 在 1 MiB 处，拼接无误。
 - Kotlin 侧：`isSuperImage` + `extractSuper` 接进导入链，super.img 先导出 system 再交给 erofs/imgfs 解包，导出结果缓存。
+
+## vc104 —— 真实系统容器启动链
+
+容器路线上"解包成功但一启动就 ENOENT"的真正原因有三层，这轮把三层都打开了：
+
+1. **PT_INTERP 内核直接读，ptrace 拦不到**
+   `elfpat` 把 ELF 的 interp 从 `/system/bin/linker64` 改成 `system/bin/linker64`，
+   再把客机进程 cwd 设到盒根，内核按相对路径解析时正好落进盒子里。
+   （`elfpat --check` 可查看；静态程序返回 3，不需要改。）
+
+2. **linker 命名空间**
+   生成 `system/etc/ld.config.txt` 与 `/linkerconfig/ld.config.txt`，让客机 bionic linker
+   只在自己分区里找库，不会混到宿主 libc。
+
+3. **init 会 fork 一堆服务，单进程 ptrace 跟不住**
+   `nexec` 加 `PTRACE_O_TRACEFORK/TRACEVFORK/TRACECLONE`，主循环改 `waitpid(-1)`，
+   每个 fork 出来的子进程继承同一套 options 与路径重写。
+   新增 `--cwd <dir>`、`--no-follow`。
+
+宿主验证（x86_64 同构）：
+```
+./elfpat box2/system/bin/hello box2/system/bin/hello.patched   # interp -> lib64/ld-linux-x86-64.so.2
+./nexec --root /abs/box2 --cwd /abs/box2 /abs/box2/system/bin/hello.patched
+→ dyn ok
+```

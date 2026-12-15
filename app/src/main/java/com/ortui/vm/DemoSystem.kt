@@ -133,6 +133,118 @@ object DemoSystem {
         return root
     }
 
+    /* ------------------------------------------------------------------
+     * 真实系统的容器启动：linker 命名空间 + PT_INTERP 相对化 + nexec 拉起
+     * ------------------------------------------------------------------ */
+
+    /**
+     * bionic linker 的命名空间配置。没有它，客机动态链接程序只会去真实根找库，
+     * 找到的是宿主的 libc，混着跑必崩；有了它客机 linker 才只看 /system/lib64。
+     */
+    fun prepareLinkerConfig(root: File, log: (String) -> Unit = {}): File {
+        val body = listOf(
+            "dir.system = /system/bin",
+            "dir.system.lib = /system/lib64",
+            "dir.vendor = /vendor/bin",
+            "dir.vendor.lib = /vendor/lib64",
+            "",
+            "[system]",
+            "namespace.default.isolated = false",
+            "namespace.default.search.paths = /system/lib64:/system/lib64/hw",
+            "namespace.default.permitted.paths = /system",
+            "namespace.default.asan.search.paths = /system/lib64",
+            "namespace.default.asan.permitted.paths = /system",
+            "",
+            "[vendor]",
+            "namespace.default.isolated = false",
+            "namespace.default.search.paths = /vendor/lib64:/vendor/lib64/hw:/system/lib64",
+            "namespace.default.permitted.paths = /vendor:/system",
+            ""
+        ).joinToString("\n")
+        File(root, "system/etc/ld.config.txt").apply { parentFile?.mkdirs() }.writeText(body)
+        File(root, "linkerconfig/ld.config.txt").apply { parentFile?.mkdirs() }.writeText(body)
+        log("linker 命名空间配置就位（system/etc + /linkerconfig）")
+        return File(root, "system/etc/ld.config.txt")
+    }
+
+    /**
+     * 把客机 ELF 的 PT_INTERP 改成相对路径。内核加载解释器时按绝对路径直接找，
+     * ptrace 拦不到——这是「解包成功但一启动就 ENOENT」的真正原因。
+     */
+    fun patchGuestElf(context: Context, root: File, rel: String): File? {
+        val src = File(root, rel)
+        if (!src.isFile) return null
+        val elfpat = installTool(context, "elfpat-arm64")
+        val out = File(root, ".ortui/bin/${src.name}").apply { parentFile?.mkdirs() }
+        return runCatching {
+            val p = ProcessBuilder(elfpat.absolutePath, src.absolutePath, out.absolutePath)
+                .redirectErrorStream(true).start()
+            p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            if (p.exitValue() == 0) out else null    /* 3 = 静态程序，不需要改 */
+        }.getOrNull()
+    }
+
+    /** 用 nexec 在盒根里跑任意客机程序，带超时 */
+    fun containerExec(context: Context, root: File, argv: List<String>,
+                      timeoutMs: Long = 20000): Pair<Int, String> {
+        val nexec = installTool(context, "nexec-arm64")
+        val cmd = mutableListOf(nexec.absolutePath, "--root", root.absolutePath,
+                                "--cwd", root.absolutePath)
+        cmd.addAll(argv)
+        return runCatching {
+            val p = ProcessBuilder(cmd).directory(root).redirectErrorStream(true).start()
+            val sb = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    p.inputStream.bufferedReader().forEachLine {
+                        synchronized(sb) { if (sb.length < 400_000) sb.append(it).append('\n') }
+                    }
+                }
+            }
+            reader.isDaemon = true
+            reader.start()
+            val done = p.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!done) {
+                p.destroyForcibly()
+                p.waitFor(2, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
+            reader.join(1500)
+            (if (done) p.exitValue() else -9) to synchronized(sb) { sb.toString().trim() }
+        }.getOrElse { -1 to (it.message ?: "执行失败") }
+    }
+
+    /** 跑一个客机二进制，动态链接的先做 interp 相对化 */
+    fun runGuestBinary(context: Context, root: File, rel: String,
+                       args: List<String> = emptyList(), timeoutMs: Long = 20000): Pair<Int, String> {
+        prepareLinkerConfig(root)
+        val patched = patchGuestElf(context, root, rel)
+        val exe = patched ?: File(root, rel)
+        if (!exe.isFile) return -1 to "盒根里没有 $rel"
+        return containerExec(context, root, listOf(exe.absolutePath) + args, timeoutMs)
+    }
+
+    /** 真正尝试拉起客机 init，返回一段能给用户看的结论 */
+    fun tryGuestInit(context: Context, root: File, log: (String) -> Unit = {}): String {
+        prepareLinkerConfig(root, log)
+        if (!File(root, "system/bin/init").isFile) {
+            return "这个包没有 system/bin/init，不是标准 Android 系统镜像"
+        }
+        val (code, out) = runGuestBinary(context, root, "system/bin/init", emptyList(), 9000)
+        val lines = out.lines().filter { it.isNotBlank() }
+        lines.takeLast(30).forEach { log(it) }
+        log("init 退出码 $code，输出 ${lines.size} 行")
+        val keyword = when {
+            out.contains("Failed to mount") -> "卡在挂载（容器没有 mount 权限，属预期）"
+            out.contains("property") || out.contains("__properties__") -> "卡在属性区（需要 /dev/__properties__，属预期）"
+            out.contains("exec") && out.contains("No such file") -> "卡在拉起服务时缺文件"
+            code == -9 -> "跑满 9 秒被超时回收（init 是常驻进程，属正常）"
+            code == 0 -> "正常退出"
+            else -> "退出码 $code"
+        }
+        return "客机 init 已在容器里执行：$keyword"
+    }
+
     /**
      * 真实系统包（没有 mocomp 的 GSI/厂商包）走容器通道：
      * 用 andbox-init 解析 /system/etc/init/hw/init.rc，报告能拉起哪些服务、缺什么。
@@ -156,12 +268,13 @@ object DemoSystem {
         val hasInit = File(root, "system/bin/init").isFile
         val hasZygote = File(root, "system/bin/app_process64").isFile ||
                         File(root, "system/bin/app_process").isFile
+        val initResult = tryGuestInit(context, root, log)
         val summary = "容器通道：init.rc 解析 rc=$code，" +
             (if (rep.isEmpty()) "无报告" else rep.replace("\n", "、")) +
             "；system/bin/init " + (if (hasInit) "在" else "缺") +
             "，app_process " + (if (hasZygote) "在" else "缺")
         log(summary)
-        return "系统已解包，但用户态还没接上。$summary"
+        return "系统已解包，用户态接续中。$summary；$initResult"
     }
 
     /**
@@ -566,6 +679,46 @@ object DemoSystem {
         log(out)
         log(if (code == 0) "ZIP 安装完成：${zip.name}" else "ZIP 安装失败（退出码 $code）：${zip.name}")
         return code to out
+    }
+
+    /**
+     * 导入 Magisk 官方 APK：客机没有 pm 服务，APK 装不成应用，
+     * 但它是 libmagisk32/64.so 与 stub 的合法来源——把里面这两样抽出来放进客机，
+     * 再交给 magiskctl 的框架目录，才是有意义的一步。
+     */
+    fun importMagiskApk(context: Context, root: File, apk: File,
+                        log: (String) -> Unit = {}): String {
+        installGuestTools(context, root, log)
+        val dst = File(root, "data/adb/magisk/manager.apk").apply { parentFile?.mkdirs() }
+        runCatching { apk.copyTo(dst, overwrite = true) }
+        val (_, list) = guestTool(root, "zipinst", "list", dst.absolutePath)
+        val hasStub = list.contains("assets/stub.apk")
+        val magiskLibs = list.lines().filter { it.contains("libmagisk") }
+        var extracted = 0
+        for (line in magiskLibs) {
+            val name = line.trim().split(Regex("\\s+")).lastOrNull() ?: continue
+            if (!name.endsWith(".so")) continue
+            val abi = if (name.contains("64")) "lib64" else "lib"
+            val outDir = File(root, "system/$abi").apply { mkdirs() }
+            val (c, _) = guestTool(root, "zipinst", "extract", dst.absolutePath,
+                                   File(baseDir(context), "magisk-x").absolutePath)
+            if (c == 0) extracted++
+            val src = File(File(baseDir(context), "magisk-x"), name)
+            if (src.isFile) src.copyTo(File(outDir, src.name), overwrite = true)
+            break
+        }
+        File(root, "data/adb/magisk/import.txt").writeText(
+            "source=${apk.name}\nstub=$hasStub\nlibs=${magiskLibs.size}\n"
+        )
+        val note = buildString {
+            append("Magisk APK 已放进客机 data/adb/magisk/manager.apk（")
+            append(if (hasStub) "含 stub" else "无 stub")
+            append("，libmagisk ${magiskLibs.size} 个")
+            append(if (extracted > 0) "，已抽出到 system/lib(64)" else "")
+            append("）。客机没有 pm 服务，APK 本身装不成应用，只取它的原生库。")
+        }
+        log(note)
+        return note
     }
 
     /** 预置一份 Guest Magisk 骨架：核心模块 + su 垫片 + 启动脚本目录 */

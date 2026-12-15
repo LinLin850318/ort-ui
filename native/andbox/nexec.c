@@ -145,6 +145,9 @@ static int nexec_setregs(pid_t pid, NRegs *r) { return (int)ptrace(PTRACE_SETREG
 
 static char g_root[PATH_MAX];
 static int g_debug;
+static const char *g_cwd = NULL;
+static pid_t g_main_pid = 0;
+static int g_follow = 1;      /* 跟随 fork/clone：init 会 fork 出一堆服务 */
 static void *g_scratch;          /* 被跟踪进程里的暂存页 */
 static size_t g_scratch_len = 4096;
 
@@ -278,6 +281,8 @@ int main(int argc, char **argv)
     while (i < argc && argv[i][0] == '-') {
         if (!strcmp(argv[i], "--root") && i + 1 < argc) { root = argv[i + 1]; i += 2; continue; }
         if (!strcmp(argv[i], "--debug")) { g_debug = 1; i++; continue; }
+        if (!strcmp(argv[i], "--cwd") && i + 1 < argc) { g_cwd = argv[i + 1]; i += 2; continue; }
+        if (!strcmp(argv[i], "--no-follow")) { g_follow = 0; i++; continue; }
         break;
     }
     if (!root) { fprintf(stderr, "nexec: 缺少 --root\n"); return 2; }
@@ -295,6 +300,7 @@ int main(int argc, char **argv)
     pid_t pid = fork();
     if (pid < 0) { perror("fork"); return 1; }
     if (pid == 0) {
+        if (g_cwd && chdir(g_cwd) != 0) fprintf(stderr, "[nexec] chdir %s: %s\n", g_cwd, strerror(errno));
         if (ptrace(PTRACE_TRACEME, 0, 0, 0) < 0) _exit(127);
         execv(argv[i], &argv[i]);
         fprintf(stderr, "nexec: exec %s 失败: %s\n", argv[i], strerror(errno));
@@ -302,6 +308,7 @@ int main(int argc, char **argv)
     }
 
     int status = 0;
+    g_main_pid = pid;
     waitpid(pid, &status, 0);
     if (g_debug) fprintf(stderr, "[nexec] first stop status=%x\n", status);
     if (!WIFSTOPPED(status)) return 1;
@@ -309,7 +316,9 @@ int main(int argc, char **argv)
     if (g_debug) fprintf(stderr, "[nexec] reserving scratch\n");
     if (reserve_scratch(pid) != 0 && g_debug) fprintf(stderr, "[nexec] 暂存区预留失败，退化直通\n");
 
-    ptrace(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_TRACEEXEC | PTRACE_O_EXITKILL);
+    long opts = PTRACE_O_TRACEEXEC | PTRACE_O_EXITKILL;
+    if (g_follow) opts |= PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE;
+    ptrace(PTRACE_SETOPTIONS, pid, 0, (void *)(uintptr_t)opts);
 
     /* exec 的 SIGTRAP 落在 execve 内部，恢复后先到的是 execve 的退出停；
        相位从这里开始算，否则每次都在 syscall 退出时去改参数（无效）。 */
@@ -317,16 +326,38 @@ int main(int argc, char **argv)
     if (g_debug) fprintf(stderr, "[nexec] loop start\n");
     for (;;) {
         ptrace(PTRACE_SYSCALL, pid, 0, 0);
-        if (waitpid(pid, &status, __WALL) < 0) {
+        pid_t wpid = waitpid(-1, &status, __WALL);
+        if (wpid < 0) {
             if (g_debug) perror("[nexec] waitpid");
             break;
         }
+        pid = wpid;
         if (g_debug) fprintf(stderr, "[nexec] wait status=%x stopped=%d sig=%d exit=%d\n", status, WIFSTOPPED(status), WIFSTOPPED(status)?WSTOPSIG(status):0, WIFEXITED(status)?WEXITSTATUS(status):-1);
-        if (WIFEXITED(status)) { if (g_debug) fprintf(stderr, "[nexec] child exit %d\n", WEXITSTATUS(status)); return WEXITSTATUS(status); }
-        if (WIFSIGNALED(status)) { if (g_debug) fprintf(stderr, "[nexec] child killed by %d\n", WTERMSIG(status)); return 128 + WTERMSIG(status); }
+        if (WIFEXITED(status)) {
+            if (g_debug) fprintf(stderr, "[nexec] pid %d exit %d\n", (int)wpid, WEXITSTATUS(status));
+            if (wpid == g_main_pid) return WEXITSTATUS(status);
+            continue;              /* 子服务退出不影响主进程 */
+        }
+        if (WIFSIGNALED(status)) {
+            if (g_debug) fprintf(stderr, "[nexec] pid %d killed by %d\n", (int)wpid, WTERMSIG(status));
+            if (wpid == g_main_pid) return 128 + WTERMSIG(status);
+            continue;
+        }
         if (!WIFSTOPPED(status)) continue;
         int sig = WSTOPSIG(status);
         if (g_debug > 1) fprintf(stderr, "[nexec] stop sig=%d event=%d entering=%d\n", sig, (int)(status >> 16), entering);
+        int ev = (int)(status >> 16);
+        if (ev == PTRACE_EVENT_FORK || ev == PTRACE_EVENT_VFORK || ev == PTRACE_EVENT_CLONE) {
+            unsigned long newpid = 0;
+            ptrace(PTRACE_GETEVENTMSG, pid, 0, &newpid);
+            if (newpid) {
+                long o2 = PTRACE_O_TRACEEXEC | PTRACE_O_EXITKILL;
+                if (g_follow) o2 |= PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE;
+                ptrace(PTRACE_SETOPTIONS, (pid_t)newpid, 0, (void *)(uintptr_t)o2);
+                if (g_debug) fprintf(stderr, "[nexec] fork -> %lu\n", newpid);
+            }
+            continue;
+        }
         if (sig != SIGTRAP && sig != SIGSTOP) {
             /* 把真实信号转交给子进程 */
             ptrace(PTRACE_SYSCALL, pid, 0, sig);

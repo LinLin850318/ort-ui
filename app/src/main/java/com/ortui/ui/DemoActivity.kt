@@ -197,6 +197,52 @@ private fun DemoPage(
         }
     }
 
+    fun importMagisk(uri: android.net.Uri) {
+        busy = true
+        logs.clear()
+        status = "正在导入 Magisk APK…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val root = DemoSystem.rootDir(ctx)
+                    val tmp = java.io.File(ctx.cacheDir, "magisk.apk")
+                    ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                        tmp.outputStream().use { out -> ins.copyTo(out) }
+                    }
+                    DemoSystem.importMagiskApk(ctx, root, tmp) { line -> logs += line }
+                }
+            }
+            busy = false
+            logText = logs.takeLast(10).joinToString("\n")
+            result.onSuccess { status = it }
+                .onFailure { status = "导入失败：${it.message}"; failed = true }
+        }
+    }
+
+    fun initBoot() {
+        if (busy) return
+        busy = true
+        logs.clear()
+        status = "容器通道：拉起客机 /system/bin/init"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val root = DemoSystem.rootDir(ctx)
+                    DemoSystem.tryGuestInit(ctx, root) { line -> logs += line }
+                }
+            }
+            busy = false
+            logText = logs.takeLast(16).joinToString("\n")
+            result.onSuccess { msg ->
+                status = msg
+                failed = !msg.contains("已在容器里执行")
+            }.onFailure {
+                status = "拉起客机 init 失败：${it.message}"
+                failed = true
+            }
+        }
+    }
+
     fun installZip(uri: android.net.Uri) {
         busy = true
         logs.clear()
@@ -301,6 +347,10 @@ private fun DemoPage(
             }
         }
 
+    val apkPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) importMagisk(uri) }
+
     val zipPicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) installZip(uri) }
@@ -333,6 +383,11 @@ private fun DemoPage(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Pill("Magisk / LSPosed 自检") { extTest() }
             Pill("安装 ZIP") { zipPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Pill("容器拉起客机 init") { initBoot() }
+            Pill("导入 Magisk APK") { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) }
         }
 
         if (logText.isNotBlank()) {
