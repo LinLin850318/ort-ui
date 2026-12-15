@@ -134,7 +134,8 @@ private fun DemoPage(
             logText = logs.takeLast(8).joinToString("\n")
             result.onSuccess {
                 bmp = it
-                status = "已出帧 · ${it.width}×${it.height} · 页 $targetPage" +
+                val src = if (DemoSystem.lastFrameSource == "host") "宿主合成器" else "客机 mocomp"
+                status = "已出帧 · ${src} · ${it.width}×${it.height} · 页 $targetPage" +
                     if (taps.isEmpty()) "" else " · 已点 ${taps.size} 次"
             }.onFailure {
                 status = "容器启动失败：${it.message}" +

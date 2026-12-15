@@ -69,6 +69,9 @@ object DemoSystem {
      * 渲染一帧。page 取 home / allapps / notify / settings；
      * taps 是「x,y」列表，用来模拟点击后再出图。
      */
+    /** 最近一次出帧的来源：guest（客机 mocomp）或 host（宿主合成器） */
+    @Volatile var lastFrameSource: String = ""
+
     fun render(
         context: Context,
         page: String = "home",
@@ -103,10 +106,22 @@ object DemoSystem {
         val full = "page=$page size=$size taps=$taps rc=$code\n---- mocomp ----\n$text"
         saveRunLog(context, "mocomp_$page", full)
         if (!out.isFile || out.length() == 0L) {
-            error("mocomp 没出帧（rc=$code）${text.takeLast(200)}")
+            /* rc=159 是 128+31：进程被 SIGSYS 打死，通常是 app 域的 seccomp
+             * 过滤器禁止了它用的某条 syscall。这不归文件权限管，改不了，
+             * 所以这里直接降级到宿主合成器，保证页面能出来。 */
+            val why = if (code == 159) "被 seccomp 拒绝（SIGSYS）"
+                      else "没出帧（rc=$code）"
+            log("客机 mocomp $why，改用宿主合成器")
+            lastFrameSource = "host"
+            return HostRender.frame(page, taps)
         }
         log("出帧 ${out.length() / 1024} KB")
-        return decodePpm(out) ?: error("PPM 解码失败")
+        lastFrameSource = "guest"
+        return decodePpm(out) ?: run {
+            log("PPM 解码失败，改用宿主合成器")
+            lastFrameSource = "host"
+            HostRender.frame(page, taps)
+        }
     }
 
     /**
