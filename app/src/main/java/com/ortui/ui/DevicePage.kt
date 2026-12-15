@@ -154,10 +154,11 @@ fun DevicePage(
                     if (avfState.available) Jade else TextMuted
                 )
                 HLine()
+                // 容器是默认路线，QEMU 只是兜底：这里不再用 READY 抢视线。
                 MetaRow(
-                    "QEMU",
-                    if (qemuReport?.ok == true || (qemuReport == null && caps.engineReady)) "READY" else "MISSING",
-                    if (qemuReport?.ok == true || (qemuReport == null && caps.engineReady)) Jade else TextMuted
+                    "QEMU（兜底）",
+                    if (qemuReport?.ok == true || (qemuReport == null && caps.engineReady)) "可用" else "不可用",
+                    if (qemuReport?.ok == true || (qemuReport == null && caps.engineReady)) TextMuted else TextMuted
                 )
                 HLine()
                 // 容器路线的现场：盒子里的 /system/bin/hello 能跑，说明路径改写链路成立。
@@ -183,7 +184,7 @@ fun DevicePage(
             }
             qemuReport?.let { report ->
                 HLine()
-                MetaRow("页大小 / 16 KB 兼容", report.pageSizeSummary)
+                MetaRow("页大小", report.pageSizeSummary)
             }
         }
 

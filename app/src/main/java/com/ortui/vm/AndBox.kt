@@ -21,7 +21,22 @@ object AndBox {
     fun boxRoot(context: Context): File =
         File(context.filesDir, "andbox/box").apply { mkdirs() }
 
+    /** asset 名 → jniLibs 名：andbox-arm64 → libandbox.so */
+    private fun libName(name: String): String =
+        "lib" + name.removeSuffix("-arm64").replace("-", "") + ".so"
+
+    /**
+     * 优先用 nativeLibraryDir 里的副本：那个目录是 apk_data_file，SELinux 允许
+     * execute；files/ 是 app_data_file，OPPO/ColorOS 一类 ROM 上 exec 直接
+     * EACCES(error=13)，这正是"路径沙盒/容器 init/HAL 桩 全部 Permission denied"
+     * 的原因。
+     */
     private fun install(context: Context, name: String): File {
+        val libDir = context.applicationInfo.nativeLibraryDir
+        if (!libDir.isNullOrBlank()) {
+            val lib = File(libDir, libName(name))
+            if (lib.isFile && lib.length() > 0L) return lib
+        }
         val out = File(binDir(context), name)
         if (!out.isFile || out.length() == 0L) {
             context.assets.open("$ASSET_PREFIX/$name").use { input ->
@@ -29,6 +44,7 @@ object AndBox {
             }
         }
         out.setExecutable(true, false)
+        runCatching { android.system.Os.chmod(out.absolutePath, 0b111_101_101) }
         return out
     }
 
@@ -166,7 +182,7 @@ object AndBox {
         val report = File(context.filesDir, "andbox/init.log")
         val proc = ProcessBuilder(
             init.absolutePath, root.absolutePath,
-            "--andbox", File(binDir(context), "andbox-arm64").absolutePath,
+            "--andbox", install(context, "andbox-arm64").absolutePath,
             "--report", report.absolutePath
         ).redirectErrorStream(true).start()
         val log = StringBuilder()

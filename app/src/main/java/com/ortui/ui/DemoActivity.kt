@@ -340,10 +340,29 @@ private fun DemoPage(
                     contentScale = ContentScale.Fit
                 )
             } else {
-                BasicText(
-                    if (busy) "正在出帧…" else "还没有画面",
-                    style = TextStyle(color = TextMuted, fontSize = 13.sp)
-                )
+                // 出不来画面时把原因直接放在画面区，而不是只留一句"还没有画面"——
+                // 之前 exec 被 ROM 拒掉（error=13）时用户只看到空白，无从判断。
+                Column(
+                    Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    BasicText(
+                        if (busy) "正在出帧…" else "还没有画面",
+                        style = TextStyle(color = TextMuted, fontSize = 13.sp)
+                    )
+                    if (!busy && status.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        BasicText(
+                            status.take(400),
+                            style = TextStyle(
+                                color = TextMuted,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        )
+                    }
+                }
             }
         }
 

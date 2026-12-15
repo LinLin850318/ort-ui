@@ -54,7 +54,7 @@ object DemoSystem {
         val marker = File(root, "system/bin/mocomp")
         if (marker.isFile) return root
         val img = ensureImage(context, log)
-        val tool = installTool(context, "imgfs-arm64")
+        val tool = exeFor(context, "imgfs-arm64")
         log("解 ext4 到盒子 …")
         val p = ProcessBuilder(tool.absolutePath, "extract", img.absolutePath, "/", root.absolutePath, "--all")
             .redirectErrorStream(true).start()
@@ -113,7 +113,7 @@ object DemoSystem {
         val unwrapped = if (isSuperImage(image)) extractSuper(context, image, log) else image
         val real = resolvePartition(unwrapped)
         val erofs = isErofs(real)
-        val tool = installTool(context, if (erofs) "erofs-arm64" else "imgfs-arm64")
+        val tool = exeFor(context, if (erofs) "erofs-arm64" else "imgfs-arm64")
         log("容器解包 ${real.name} · ${if (real != image) "（跳过 boot/内核文件）" else ""}")
         val argv = if (erofs)
             arrayOf(tool.absolutePath, "extract", real.absolutePath, root.absolutePath, "--keep-mode")
@@ -174,7 +174,7 @@ object DemoSystem {
     fun patchGuestElf(context: Context, root: File, rel: String): File? {
         val src = File(root, rel)
         if (!src.isFile) return null
-        val elfpat = installTool(context, "elfpat-arm64")
+        val elfpat = exeFor(context, "elfpat-arm64")
         val out = File(root, ".ortui/bin/${src.name}").apply { parentFile?.mkdirs() }
         return runCatching {
             val p = ProcessBuilder(elfpat.absolutePath, src.absolutePath, out.absolutePath)
@@ -188,7 +188,7 @@ object DemoSystem {
     /** 用 nexec 在盒根里跑任意客机程序，带超时 */
     fun containerExec(context: Context, root: File, argv: List<String>,
                       timeoutMs: Long = 20000): Pair<Int, String> {
-        val nexec = installTool(context, "nexec-arm64")
+        val nexec = exeFor(context, "nexec-arm64")
         val cmd = mutableListOf(nexec.absolutePath, "--root", root.absolutePath,
                                 "--cwd", root.absolutePath)
         cmd.addAll(argv)
@@ -303,7 +303,7 @@ object DemoSystem {
      * 这条路不依赖 QEMU，失败时给的是容器自己的原因，而不是"QEMU 未启动"。
      */
     fun attemptContainerBoot(context: Context, root: File, log: (String) -> Unit = {}): String {
-        val andboxInit = installTool(context, "andbox-init-arm64")
+        val andboxInit = exeFor(context, "andbox-init-arm64")
         val report = File(baseDir(context), "init-report.txt")
         report.delete()
         val p = ProcessBuilder(andboxInit.absolutePath, root.absolutePath,
@@ -444,7 +444,7 @@ object DemoSystem {
             log("复用已导出的逻辑分区 · ${cached.length() / 1024 / 1024} MB")
             return cached
         }
-        val tool = installTool(context, "superimg-arm64")
+        val tool = exeFor(context, "superimg-arm64")
         val p = ProcessBuilder(*arrayOf(tool.absolutePath, "list", superFile.absolutePath))
             .redirectErrorStream(true).start()
         val text = p.inputStream.bufferedReader().readText()
@@ -667,6 +667,26 @@ object DemoSystem {
         return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
     }
 
+    /** asset 名（andbox-arm64）→ jniLibs 名（libandbox.so） */
+    private fun libName(name: String): String =
+        "lib" + name.removeSuffix("-arm64").replace("-", "") + ".so"
+
+    /**
+     * 取一个可执行的宿主工具。
+     *
+     * 优先 nativeLibraryDir：那里是 apk_data_file，SELinux 明确允许 execute；
+     * files/ 下是 app_data_file，部分厂商 ROM（OPPO/ColorOS 等）收紧了
+     * execute_no_trans，exec 会直接 EACCES(error=13)。所以能走 lib 目录就走。
+     */
+    fun exeFor(context: Context, name: String): File {
+        val dir = context.applicationInfo.nativeLibraryDir
+        if (!dir.isNullOrBlank()) {
+            val lib = File(dir, libName(name))
+            if (lib.isFile && lib.length() > 0L) return lib
+        }
+        return installTool(context, name)
+    }
+
     private fun installTool(context: Context, name: String): File {
         val dir = File(context.filesDir, "andbox/bin").apply { mkdirs() }
         val out = File(dir, name)
@@ -676,6 +696,8 @@ object DemoSystem {
             }
         }
         out.setExecutable(true, false)
+        // setExecutable 在某些 ROM 上被 SAF/FUSE 层吞掉，再补一次硬 chmod
+        runCatching { android.system.Os.chmod(out.absolutePath, 0b111_101_101) }
         return out
     }
 

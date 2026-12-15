@@ -258,7 +258,7 @@ fun MetaRow(
                 style = TextStyle(color = TextMain, fontSize = 14.sp, lineHeight = 19.sp),
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
+                modifier = Modifier.weight(1f)
             )
             Spacer(Modifier.width(12.dp))
             BasicText(
@@ -272,7 +272,7 @@ fun MetaRow(
                 ),
                 maxLines = 2,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1.2f, fill = false)
+                modifier = Modifier.weight(1.2f)
             )
         }
     }

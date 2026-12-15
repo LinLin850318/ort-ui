@@ -30,7 +30,7 @@ android {
         applicationId = "com.ortui.vm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 107
+        versionCode = 108
         versionName = "0.0.1"
         vectorDrawables.useSupportLibrary = true
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -110,6 +110,24 @@ android {
         // QEMU executables are prebuilt and already stripped; never let AGP
         // rewrite them (they are only renamed, never modified).
         jniLibs.keepDebugSymbols += "**/libqemu-*.so"
+        // 容器路线的宿主工具（静态 PIE 可执行文件）也放进 jniLibs，
+        // 借 apk_data_file 的 execute 权限绕开部分 ROM 对 app_data_file 的 noexec。
+        // 它们是 prebuilt，绝不能让 AGP 去 strip/改写。
+        jniLibs.keepDebugSymbols += "**/libandbox*.so"
+        jniLibs.keepDebugSymbols += "**/libnexec.so"
+        jniLibs.keepDebugSymbols += "**/libhalstub.so"
+        jniLibs.keepDebugSymbols += "**/libpropsvc.so"
+        jniLibs.keepDebugSymbols += "**/libmagiskctl.so"
+        jniLibs.keepDebugSymbols += "**/liblspdctl.so"
+        jniLibs.keepDebugSymbols += "**/libzipinst.so"
+        jniLibs.keepDebugSymbols += "**/libelfpat.so"
+        jniLibs.keepDebugSymbols += "**/libimgfs.so"
+        jniLibs.keepDebugSymbols += "**/liberofs.so"
+        jniLibs.keepDebugSymbols += "**/libmocomp.so"
+        jniLibs.keepDebugSymbols += "**/libfbtool.so"
+        jniLibs.keepDebugSymbols += "**/libsepolicy.so"
+        jniLibs.keepDebugSymbols += "**/libsuperimg.so"
+        jniLibs.keepDebugSymbols += "**/libbinderproxy.so"
     }
 
     testOptions {
