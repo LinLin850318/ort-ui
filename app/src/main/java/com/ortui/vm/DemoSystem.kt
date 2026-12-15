@@ -307,6 +307,7 @@ object DemoSystem {
         prepareLinkerConfig(root, log)
         val andboxInit = File(root, "system/bin/andbox-init")
         if (!andboxInit.isFile) return "缺少 andbox-init"
+        startBinderBus(context, root, log)
         val rcCandidates = listOf(
             "system/etc/init/hw/init.rc", "system/etc/init/init.rc", "init.rc"
         ).map { File(root, it) }.firstOrNull { it.isFile }
@@ -345,6 +346,49 @@ object DemoSystem {
         val sdk = guestTool(root, "propsvc", "get", root.absolutePath, "ro.build.version.sdk").second
         log("属性：sys.boot_completed=1 · ro.build.version.sdk=$sdk")
         return summary
+    }
+
+    /**
+     * 客机之间的 binder 总线。
+     *
+     * 容器里打不开 /dev/binder（SELinux + 节点权限），可 servicemanager、SurfaceFlinger、
+     * zygote 全靠它说话。总线由宿主侧进程提供，客机里的 libbindershim 通过
+     * ANDBOX_BINDER 指过来的 unix socket 连上去：服务注册、按名查找、事务往返、
+     * 服务端 looper 收 BR_TRANSACTION、BC_REPLY 按事务号回到发起方。
+     *
+     * 之前只有客户端一半（发出去没人回），所以 SF 和 zygote 起得来但卡在 looper。
+     */
+    @Volatile private var binderBus: Process? = null
+
+    fun startBinderBus(context: Context, root: File, log: (String) -> Unit = {}) {
+        val sock = File(root, "dev/socket/binder_relay")
+        sock.parentFile?.mkdirs()
+        if (binderBus?.isAlive == true) return
+        val exe = File(root, "system/bin/binder_bus")
+        if (!exe.isFile) { log("binder 总线：缺少 binder_bus，客机只能用桩"); return }
+        runCatching {
+            val p = ProcessBuilder(exe.absolutePath, "serve", sock.absolutePath)
+                .directory(root)
+                .redirectErrorStream(true)
+                .start()
+            val reader = Thread {
+                runCatching { p.inputStream.bufferedReader().forEachLine { line -> log("bus: $line") } }
+            }
+            reader.isDaemon = true
+            reader.start()
+            binderBus = p
+            var up = false
+            for (i in 0 until 30) {
+                if (sock.exists()) { up = true; break }
+                Thread.sleep(50)
+            }
+            log("binder 总线：${if (up) "已就绪 " else "未就绪 "}${sock.path}")
+        }.onFailure { log("binder 总线启动失败：${it.message}") }
+    }
+
+    fun stopBinderBus() {
+        runCatching { binderBus?.destroy() }
+        binderBus = null
     }
 
     /** 真正尝试拉起客机 init，返回一段能给用户看的结论 */
@@ -836,6 +880,7 @@ object DemoSystem {
             "nexec-arm64" to "nexec",
             "elfpat-arm64" to "elfpat",
             "andbox-init-arm64" to "andbox-init",
+            "binder_bus-arm64" to "binder_bus",
             "propsvc-arm64" to "propsvc"
         )) {
             val dst = File(bin, name)
