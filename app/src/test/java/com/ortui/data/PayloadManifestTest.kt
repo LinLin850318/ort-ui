@@ -238,4 +238,30 @@ class PayloadManifestTest {
         assertTrue(!PayloadExtractor.isOptional("vendor"))
         assertTrue(!PayloadExtractor.isOptional("boot"))
     }
+
+    /**
+     * 向导分区清单全靠这个：从 zip 流里只读 payload 头部，就把 my_product 这种厂商
+     * 变体也列出来。以前只能列一行「全部系统分区」，用户以为包识别不出分区。
+     */
+    @Test fun peekPartitionsListsVendorVariantsWithoutReadingData() {
+        val body = ByteArrayOutputStream()
+        body.write(intField(3, 4096))
+        body.write(lenField(13, partition("system", 3L * 1024 * 1024 * 1024, emptyList())))
+        body.write(lenField(13, partition("my_product", 2L * 1024 * 1024, emptyList())))
+        body.write(lenField(13, partition("boot", 96L * 1024 * 1024, emptyList())))
+        val file = payload(2, body.toByteArray(), ByteArray(0), signature = 64)
+        val parts = file.inputStream().use { PayloadExtractor.peekPartitions(it) }
+        assertEquals(listOf("system", "my_product", "boot"), parts.map { it.name })
+        assertEquals(2L * 1024 * 1024, parts.first { it.name == "my_product" }.size)
+        assertEquals(3L * 1024 * 1024 * 1024, parts.first { it.name == "system" }.size)
+    }
+
+    @Test fun peekPartitionsSurvivesTrailingZeroPadding() {
+        val body = ByteArrayOutputStream()
+        body.write(intField(3, 4096))
+        body.write(lenField(13, partition("vendor", 8192, emptyList())))
+        val file = payload(2, body.toByteArray() + ByteArray(64), ByteArray(0))
+        val parts = file.inputStream().use { PayloadExtractor.peekPartitions(it) }
+        assertEquals(listOf("vendor"), parts.map { it.name })
+    }
 }

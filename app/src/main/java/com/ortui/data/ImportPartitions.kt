@@ -38,6 +38,50 @@ object ImportPartitions {
             .ifBlank { base }
     }
 
+    /**
+     * payload 包用这个：分区名和大小都来自 manifest，所以向导能逐个列出、逐个勾，
+     * 而不是只给一行「全部系统分区」。勾掉的分区在解包时真的不解。
+     */
+    fun fromPayload(parts: List<PayloadExtractor.PartitionInfo>): List<Choice> =
+        parts.mapNotNull { part ->
+            val k = key(part.name)
+            if (k.isBlank()) return@mapNotNull null
+            val optional = PayloadExtractor.isOptional(part.name)
+            Choice(
+                key = k,
+                label = displayName(k),
+                sizeLabel = if (part.size > 0) com.ortui.model.human(part.size) else "—",
+                critical = k in BOOT_CRITICAL || k == "super",
+                optional = optional,
+                selected = !optional
+            )
+        }.sortedWith(compareBy({ rank(it.key) }, { it.key }))
+
+    private fun rank(key: String): Int = ORDER.indexOf(key).let { if (it < 0) ORDER.size else it }
+
+    /** 分区名对人话：my_product 这类厂商变体保留原名，但常见的给个括号说明。 */
+    private fun displayName(key: String): String = when (key) {
+        "system" -> "system（系统）"
+        "system_ext" -> "system_ext（系统扩展）"
+        "vendor" -> "vendor（厂商）"
+        "product" -> "product（产品）"
+        "odm" -> "odm（定制）"
+        "boot" -> "boot（内核 + ramdisk）"
+        "init_boot" -> "init_boot"
+        "vendor_boot" -> "vendor_boot"
+        "dtbo" -> "dtbo（设备树覆盖）"
+        "vbmeta" -> "vbmeta（校验）"
+        "super" -> "super（动态分区容器）"
+        "userdata" -> "userdata（用户数据）"
+        "my_product" -> "my_product（OPPO product）"
+        "my_heytap" -> "my_heytap（OPPO 应用）"
+        "my_stock" -> "my_stock（OPPO 预装）"
+        "my_carrier" -> "my_carrier（运营商）"
+        "mi_ext" -> "mi_ext（小米扩展）"
+        "modem" -> "modem（基带，可跳过）"
+        else -> key
+    }
+
     fun fromEntries(entries: List<Pair<String, Long>>): List<Choice> {
         val merged = LinkedHashMap<String, Long>()
         entries.forEach { (name, size) ->

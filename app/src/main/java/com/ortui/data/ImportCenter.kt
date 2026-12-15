@@ -61,9 +61,11 @@ object ImportCenter {
                     pct = 0,
                     message = "体检完成 · 选择要解出的分区",
                     prepared = prepared,
-                    choices = ImportPartitions.fromEntries(
-                        prepared.pkg.entries.map { it.name to it.size }
-                    )
+                    choices = if (prepared.pkg.payloadParts.isNotEmpty()) {
+                        ImportPartitions.fromPayload(prepared.pkg.payloadParts)
+                    } else {
+                        ImportPartitions.fromEntries(prepared.pkg.entries.map { it.name to it.size })
+                    }
                 )
             } catch (e: CancellationException) {
                 _state.value = State(stage = Stage.IDLE)

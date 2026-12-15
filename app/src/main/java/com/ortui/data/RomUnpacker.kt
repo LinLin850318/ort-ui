@@ -134,10 +134,9 @@ class RomUnpacker(private val context: Context) {
                 extractor.onDiag = { f -> notes += "解包停滞诊断已保存：${f.absolutePath}" }
                 try {
                     val extracted = extractor.extract(
-                        // payload 内的分区在向导阶段根本列不出来（它是一整个文件），
-                        // 按勾选解会漏掉 system/vendor 之外的分区；这里一律全解，
-                        // 私有固件也不再默认丢掉，避免「分区不全所以起不来」。
-                        only = null,
+                        // 分区清单现在从 payload 的 manifest 里读得出来，向导勾了什么就解什么。
+                        // 没有清单（老包 / manifest 读不出）时 only 为 null，整包全解。
+                        only = only,
                         includeOptional = true,
                         onProgress = { message, pct -> onProgress(12 + pct * 55 / 100, message) },
                         isActive = { ctx.isActive }
@@ -186,7 +185,12 @@ class RomUnpacker(private val context: Context) {
                 val lowerName = name.lowercase(Locale.US)
                 if (!PackageInspector.isImageEntry(name)) return@forEach
                 // 用户勾掉的分区不解，省一次 GB 级写入与一次卡死可能。
-                if (only != null && ImportPartitions.key(name) !in only &&
+                // 但启动链上的小镜像（boot / init_boot / vbmeta / dtbo…）始终解出来：
+                // 它们的清单常常来自 payload，而文件本身又在 zip 里，只按勾选过滤会连带
+                // 把 boot.img 丢掉，导入「成功」却起不来。
+                val bootChain = ImportPartitions.key(name) in
+                    setOf("boot", "init_boot", "vendor_boot", "vbmeta", "dtbo", "vbmeta_system")
+                if (!bootChain && only != null && ImportPartitions.key(name) !in only &&
                     name.substringAfterLast('/').substringBeforeLast('.').lowercase(Locale.US) !in only
                 ) return@forEach
                 if (lowerName.endsWith("payload.bin") || lowerName.endsWith(".transfer.list") ||

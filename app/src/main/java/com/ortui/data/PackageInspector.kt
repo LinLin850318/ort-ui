@@ -34,7 +34,12 @@ class PackageInspector(private val context: Context) {
         val fingerprints: List<String>,
         val asserts: List<String>,
         val flashInfo: String,
-        val notes: List<String>
+        val notes: List<String>,
+        /**
+         * 卡刷包 payload.bin 里真实的分区（名字 + 逻辑大小）。空表示包内没有 payload，
+         * 或者 manifest 读不出来——那时向导只能退回「整包全解」。
+         */
+        val payloadParts: List<PayloadExtractor.PartitionInfo> = emptyList()
     ) {
         val fileNames: List<String>
             get() = (entries.map { it.name } + displayName).distinct()
@@ -297,7 +302,20 @@ class PackageInspector(private val context: Context) {
             }
 
             val images = entries.filter { isImageEntry(it.name) }
-            val estimated = images.sumOf { it.size }.takeIf { it > 0 } ?: entries.sumOf { it.size }
+            // payload.bin 在 zip 里是一份压缩流，它的体积不代表解出来的体积；manifest 里
+            // 每个分区的 size 才是真实占用，向导的「预计解出」应该按那个算。
+            val payloadEntry = entries.firstOrNull { it.name.lowercase(Locale.US).endsWith("payload.bin") }
+            val payloadParts = payloadEntry?.let { entry ->
+                runCatching {
+                    zip.getInputStream(zip.getEntry(entry.name)).use { PayloadExtractor.peekPartitions(it) }
+                }.getOrElse { e ->
+                    notes += "payload 分区清单读不出来：${e.message ?: e.javaClass.simpleName}（将按整包解）"
+                    emptyList()
+                }
+            } ?: emptyList()
+            val payloadBytes = payloadParts.sumOf { it.size }
+            val estimated = if (payloadBytes > 0) payloadBytes
+            else images.sumOf { it.size }.takeIf { it > 0 } ?: entries.sumOf { it.size }
             val bootable = images.map { it.name }.filter { name ->
                 val base = name.substringAfterLast('/').lowercase(Locale.US)
                 base in BOOTABLE_NAMES || base.startsWith("system") || base.startsWith("boot")
@@ -312,9 +330,16 @@ class PackageInspector(private val context: Context) {
                 notes += "包含 super.img（动态分区超级镜像）：导入时会解析 LP metadata 并拆分为逻辑分区。"
             }
             val vendor = guessVendor(properties, names, displayName)
+            // 卡刷包的分区清单在 payload.bin 的 manifest 里。只读开头几 MB，不复制整包，
+            // 这样「1 选包 → 2 分区」这一步对 OPPO / 小米 / Pixel 的 payload 包也真的能勾选，
+            // 而不是只显示一行「全部系统分区」。
+            if (payloadParts.isNotEmpty()) {
+                notes += "payload 内含 ${payloadParts.size} 个分区：" +
+                    payloadParts.joinToString("、") { it.name }.take(180)
+            }
             return InspectedPackage(
                 displayName, size, type, vendor, entries, images, bootable.distinct(), estimated,
-                properties, fingerprints.toList(), asserts.toList(), flashInfo, notes
+                properties, fingerprints.toList(), asserts.toList(), flashInfo, notes, payloadParts
             )
         }
     }

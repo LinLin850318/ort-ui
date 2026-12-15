@@ -60,6 +60,69 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
             if (n.endsWith("_a") || n.endsWith("_b")) return n.dropLast(2) in OPTIONAL
             return false
         }
+
+        /**
+         * 只读 payload 头部就把分区清单拿出来，不解一个字节的数据。
+         *
+         * 向导原来对卡刷包只能列出一行「全部系统分区（payload 内含…）」，因为 manifest
+         * 藏在 payload.bin 里面，而 payload.bin 有几个 GB，体检阶段不能整份复制出来。
+         * 其实 manifest 就在文件最前面：magic(4) + version(8) + manifest_size(8)
+         * [+ signature_size(4)] + manifest，几 MB，从 zip 流里读开头就够。
+         */
+        fun peekPartitions(stream: InputStream): List<PartitionInfo> {
+            val data = java.io.DataInputStream(java.io.BufferedInputStream(stream, 1 shl 16))
+            val magic = ByteArray(4)
+            data.readFully(magic)
+            if (String(magic, Charsets.ISO_8859_1) != "CrAU") throw IOException("不是 payload.bin")
+            val version = data.readLong()
+            val manifestSize = data.readLong()
+            if (manifestSize <= 0 || manifestSize > 64L * 1024 * 1024)
+                throw IOException("payload manifest 大小异常（$manifestSize）")
+            if (version >= 2) data.readInt() // metadata signature size，manifest 之外，跳过
+            val manifestBytes = ByteArray(manifestSize.toInt())
+            data.readFully(manifestBytes)
+
+            val out = mutableListOf<PartitionInfo>()
+            val proto = Proto(manifestBytes)
+            while (proto.hasMore()) {
+                val at = proto.offset()
+                val (field, wire) = try {
+                    proto.tag()
+                } catch (e: IOException) {
+                    // 厂商会补零到对齐，零不是合法 protobuf，只出现在末尾。
+                    if (isPaddingAt(manifestBytes, at)) break
+                    break
+                }
+                if (field == 13 && wire == 2) {
+                    val bytes = proto.bytes()
+                    val part = Proto(bytes)
+                    var name = ""
+                    var size = 0L
+                    while (part.hasMore()) {
+                        val (f, w) = part.tag()
+                        when {
+                            f == 1 && w == 2 -> name = String(part.bytes(), Charsets.UTF_8).trimEnd('\u0000')
+                            f == 5 && w == 2 -> {
+                                val info = Proto(part.bytes())
+                                while (info.hasMore()) {
+                                    val (sf, sw) = info.tag()
+                                    if (sf == 1 && sw == 0) size = info.varint() else info.skip(sw)
+                                }
+                            }
+                            else -> part.skip(w)
+                        }
+                    }
+                    if (name.isNotBlank()) out += PartitionInfo(name, size)
+                } else proto.skip(wire)
+            }
+            return out
+        }
+
+        internal fun isPaddingAt(bytes: ByteArray, at: Int): Boolean {
+            if (at >= bytes.size) return true
+            for (i in at until bytes.size) if (bytes[i].toInt() != 0) return false
+            return true
+        }
     }
 
     /** 解包停滞时用来打断当前分区：置位后写入循环在下一个缓冲就退出。 */
@@ -99,7 +162,10 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         val manifest = parse()
         outDir.mkdirs()
         val results = mutableListOf<Extracted>()
-        val selected = manifest.partitions.filter { only == null || it.name in only }
+        val selected = manifest.partitions.filter { part ->
+            // 向导勾的是去掉 _a/_b 槽位后缀的分区键，payload 里未必带同样的名字。
+            only == null || part.name in only || ImportPartitions.key(part.name) in only
+        }
         // 先把对启动无用的私有固件摘出去：modem 卡住不会再把整个导入拖死。
         val targets = if (includeOptional) selected else selected.filterNot { isOptional(it.name) }
         if (!includeOptional) {
