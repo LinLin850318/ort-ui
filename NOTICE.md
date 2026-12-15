@@ -32,11 +32,13 @@
 
 ### iDroid（App 内 iOS 运行时）
 
-- 上游：`github.com/tiann/iDroid`，作者 weishu（tiann）。本仓库合入其 v0.6 发布（构建时间 2026-12-12 21:16）
-  的预编译 native 与 assets，源码快照对齐上游 `bb5e85d`（2026-12-12）。
+- 上游：`github.com/tiann/iDroid`，作者 weishu（tiann）。本仓库合入其 v0.9 发布（2026-12-15 20:47），
+  源码快照对齐上游 `433de58`（2026-12-15，面板层已由 Kotlin 迁到 Java）。
+  早期合入的是 v0.6 预编译（源码 `bb5e85d`，2026-12-12）。
 - 许可：上游源码头部为 `SPDX-License-Identifier: GPL-3.0-or-later`；本分发包含其源码与二进制，整体按 GPL-3.0-or-later 处理，源码随仓库提供。
-- 合入内容：`dev.idroid.panel` 47 个类、13 个 arm64 native（含 Turnip `libvulkan_freedreno.so`）、
-  `assets/{audio,camera,clip,daemons,gpu,gpu-watch,gpu-mac}`、上游 `res` 全量资源。
+- 合入内容：`dev.idroid.panel` 89 个 Java 类（v0.9）、13 个 arm64 native（含 Turnip `libvulkan_freedreno.so`、
+  ikernel 13.0 MB）、`assets/{audio,audio-mac,camera,daemons,daemons-mac,gpu,gpu-mac,gpu-watch,share}`、
+  上游 `res` 全量资源（含 `values-zh`/`values-b+zh+Hant`/`values-in`/`values-ja`/`values-ko`）。
 - 改动：`R` 指向 `com.ortui.R`；`IosBridge`/`AppleInstall` 为本应用自写的适配层；
   `MainActivity` 去掉 LAUNCHER，由本应用 iOS 页显式启动。
 - 本应用不附带 Apple 固件与 Apple 代码，固件由用户在设备上从 Apple 服务器下载。
