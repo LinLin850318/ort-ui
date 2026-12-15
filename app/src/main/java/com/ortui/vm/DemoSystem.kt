@@ -240,6 +240,7 @@ object DemoSystem {
         ).map { File(root, it) }.firstOrNull { it.isFile }
         val report = File(baseDir(context), "init-report.txt")
         val cmd = mutableListOf(andboxInit.absolutePath, root.absolutePath,
+                                "--jobs", "64",
                                 "--report", report.absolutePath)
         if (rcCandidates != null) cmd += listOf("--rc", rcCandidates.absolutePath)
         log("bootstrap: ${rcCandidates?.path ?: "（没找到 init.rc，用默认动作）"}")
@@ -777,7 +778,8 @@ object DemoSystem {
                 "libpropshim-arm64.so" to "libpropshim.so",
                 "libsepolshim-arm64.so" to "libsepolshim.so",
                 "libbindershim-arm64.so" to "libbindershim.so",
-                "libashmem-arm64.so" to "libashmem.so"
+                "libashmem-arm64.so" to "libashmem.so",
+                "libpathshim-arm64.so" to "libpathshim.so"
             )) {
                 val dst = File(lib, name)
                 context.assets.open("andbox/$asset").use { ins ->

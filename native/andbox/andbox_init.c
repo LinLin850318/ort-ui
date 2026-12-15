@@ -60,7 +60,7 @@ struct service {
     char *env[MAX_ARGS];
     int nenv;
     int oneshot, disabled, critical;
-    int started, done, failures;
+    int started, done, failures, need_trace;
     pid_t pid;
     time_t next_try;
     time_t start_time;
@@ -82,6 +82,9 @@ static int g_nact;
 static char *g_root;
 static char *g_andbox;
 static int g_dry;
+static int g_trace;      /* 强制 ptrace 模式（nexec）；默认走 LD_PRELOAD 路径改写 */
+static int g_jobs;       /* 同时启动的服务数上限，0=不限 */
+static int g_running;    /* 当前存活的服务进程数 */
 static FILE *g_report;
 static volatile sig_atomic_t g_stop;
 
@@ -466,7 +469,32 @@ static void start_service(struct service *s, const char *reason)
         }
         box_path("/dev/socket/binder_relay", sock, sizeof sock);
         setenv("ANDBOX_BINDER", sock, 1);
+        /* 路径改写：默认用 libpathshim 在用户态把 /system 等换到盒子根，
+         * 不再给每个 guest 进程配一个 ptrace tracer。几百个进程时这是
+         * 能不能扛住的分水岭。静态链接的程序不认 LD_PRELOAD，才回退 nexec。 */
+        int use_trace = g_trace || s->need_trace;
+        if (!use_trace) {
+            char p[4096];
+            box_path("/system/lib64/libpathshim.so", p, sizeof p);
+            if (access(p, R_OK) == 0) {
+                if (preload[0]) strncat(preload, ":", sizeof(preload) - strlen(preload) - 1);
+                strncat(preload, p, sizeof(preload) - strlen(preload) - 1);
+                setenv("ORTUI_ROOT", (char *)g_root, 1);
+            } else {
+                use_trace = 1;   /* 没有 pathshim 就只能靠 ptrace */
+            }
+        }
         if (preload[0]) setenv("LD_PRELOAD", preload, 1);
+        if (!use_trace) {
+            /* 不套 nexec：chdir 到盒根，直接把 guest 路径拼成宿主路径执行 */
+            chdir(g_root);
+            char host[4096];
+            if (guest_path[0] == '/') snprintf(host, sizeof host, "%s%s", g_root, guest_path);
+            else snprintf(host, sizeof host, "%s", guest_path);
+            execv(host, argv);
+            fprintf(stderr, "init: exec %s 失败 errno=%d\n", host, errno);
+            _exit(127);
+        }
         /* 服务本身也要活在"假根"里：用盒根的 nexec 再包一层，
            否则服务进程看不到盒子里的 /system。 */
         char nexec[4096];
@@ -493,6 +521,7 @@ static void start_service(struct service *s, const char *reason)
     s->pid = p;
     s->started = 1;
     s->start_time = time(NULL);
+    g_running++;
     if (s->sock_fd >= 0) { close(s->sock_fd); s->sock_fd = -1; }  /* 子进程已继承 */
     say("init: 拉起 %s pid=%d（%s）", s->name, (int)p, reason);
 }
@@ -529,6 +558,7 @@ static void reap_and_supervise(void)
             struct service *s = &g_svc[i];
             if (s->pid != p) continue;
             s->pid = 0;
+            if (g_running > 0) g_running--;
             int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
             /* 被 SIGKILL 且活得极短：多半是 ROM 的进程数/后台限制在杀，
              * 而不是服务自己崩。攒够几次就给一条明确提示。 */
@@ -548,6 +578,13 @@ static void reap_and_supervise(void)
                 s->done = 1;
             } else {
                 s->failures++;
+                /* 用 pathshim 起不来、又没被 SIGKILL：多半是静态链接不认
+                 * LD_PRELOAD，第三次起改用 ptrace 兜底。 */
+                if (!s->need_trace && !g_trace && s->failures == 3) {
+                    s->need_trace = 1;
+                    say("init: %s 连续 %d 次没起来，改用 ptrace 模式（疑似静态链接）",
+                        s->name, s->failures);
+                }
                 int backoff = s->failures > 5 ? 30 : (1 << (s->failures > 4 ? 4 : s->failures));
                 s->next_try = now + backoff;
                 say("init: %s 退出 code=%d，%ds 后重启", s->name, code, backoff);
@@ -558,6 +595,7 @@ static void reap_and_supervise(void)
         struct service *s = &g_svc[i];
         if (s->pid > 0 || s->done || !s->started) continue;
         if (s->next_try && now < s->next_try) continue;
+        if (g_jobs > 0 && g_running >= g_jobs) break;   /* 窗口满了，下一轮再来 */
         start_service(s, "restart");
     }
 }
@@ -674,6 +712,10 @@ int main(int argc, char **argv)
             g_andbox = argv[++i];
         } else if (!strcmp(argv[i], "--rc") && i + 1 < argc) {
             rc_path = argv[++i];
+        } else if (!strcmp(argv[i], "--trace")) {
+            g_trace = 1;
+        } else if (!strcmp(argv[i], "--jobs") && i + 1 < argc) {
+            g_jobs = atoi(argv[++i]);
         }
     }
 
