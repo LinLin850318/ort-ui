@@ -73,6 +73,7 @@ struct action {
 
 static struct service g_svc[MAX_SERVICES];
 static int g_nsvc;
+static int g_miss, g_fail;
 static struct action g_act[MAX_ACTIONS];
 static int g_nact;
 
@@ -395,6 +396,7 @@ static void start_service(struct service *s, const char *reason)
     box_path(s->path, probe, sizeof probe);
     if (access(probe, X_OK) != 0) {
         say("init: %s 缺失（盒子内没有 %s），跳过", s->name, s->path);
+        g_miss++;
         s->done = 1;
         return;
     }
@@ -443,10 +445,28 @@ static void start_service(struct service *s, const char *reason)
             setenv("LD_PRELOAD", shim, 1);
             setenv("ANDBOX_BINDER", sock, 1);
         }
+        /* 服务本身也要活在"假根"里：用盒根的 nexec 再包一层，
+           否则服务进程看不到盒子里的 /system。 */
+        char nexec[4096];
+        box_path("/system/bin/nexec", nexec, sizeof nexec);
+        if (access(nexec, X_OK) == 0) {
+            char *wrap[64];
+            int w = 0;
+            wrap[w++] = nexec;
+            wrap[w++] = "--root";
+            wrap[w++] = (char *)g_root;
+            wrap[w++] = "--cwd";
+            wrap[w++] = (char *)g_root;
+            wrap[w++] = "--fake";
+            wrap[w++] = guest_path;
+            for (int i = 1; i < n && w < 62; i++) wrap[w++] = argv[i];
+            wrap[w] = NULL;
+            execv(nexec, wrap);
+        }
         execv(argv[0], argv);
         _exit(127);
     }
-    if (p < 0) { say("init: fork %s 失败 %s", s->name, strerror(errno)); return; }
+    if (p < 0) { say("init: fork %s 失败 %s", s->name, strerror(errno)); g_fail++; return; }
 
     s->pid = p;
     s->started = 1;
@@ -658,6 +678,19 @@ run_actions:;
         if (g_svc[i].started && !g_svc[i].oneshot) expect++;
     }
     say("init: 首轮拉起 %d 个服务（常驻 %d）", alive, expect);
+    say("init: 服务汇总 启动=%d 缺失=%d 失败=%d 总=%d", alive, g_miss, g_fail, g_nsvc);
+    {
+        char miss_list[512] = "";
+        int listed = 0;
+        for (int i = 0; i < g_nsvc && listed < 8; i++) {
+            if (!g_svc[i].started) {
+                strncat(miss_list, g_svc[i].name, sizeof(miss_list) - strlen(miss_list) - 1);
+                strncat(miss_list, " ", sizeof(miss_list) - strlen(miss_list) - 1);
+                listed++;
+            }
+        }
+        if (miss_list[0]) say("init: 未启动的服务：%s", miss_list);
+    }
 
     /* 监督循环：按 Android 默认，服务退出就重启，直到外部喊停 */
     alarm(0);

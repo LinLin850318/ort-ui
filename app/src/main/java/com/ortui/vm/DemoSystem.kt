@@ -224,12 +224,61 @@ object DemoSystem {
         return containerExec(context, root, listOf(exe.absolutePath) + args, timeoutMs)
     }
 
+    /**
+     * 容器 bootstrap：让 andbox-init 读客机 init.rc，逐个拉起服务，
+     * 每个服务都被 nexec 包在"假根"里，mount/setuid 之类被伪造成成功。
+     * 返回 (启动数, 缺失数, 失败数, 未启动清单)。
+     */
+    fun bootstrapContainer(context: Context, root: File, timeoutMs: Long = 25000,
+                            log: (String) -> Unit = {}): String {
+        installGuestTools(context, root, log)
+        prepareLinkerConfig(root, log)
+        val andboxInit = File(root, "system/bin/andbox-init")
+        if (!andboxInit.isFile) return "缺少 andbox-init"
+        val rcCandidates = listOf(
+            "system/etc/init/hw/init.rc", "system/etc/init/init.rc", "init.rc"
+        ).map { File(root, it) }.firstOrNull { it.isFile }
+        val report = File(baseDir(context), "init-report.txt")
+        val cmd = mutableListOf(andboxInit.absolutePath, root.absolutePath,
+                                "--report", report.absolutePath)
+        if (rcCandidates != null) cmd += listOf("--rc", rcCandidates.absolutePath)
+        log("bootstrap: ${rcCandidates?.path ?: "（没找到 init.rc，用默认动作）"}")
+        val (code, out) = runCatching {
+            val p = ProcessBuilder(cmd).directory(root).redirectErrorStream(true).start()
+            val sb = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    p.inputStream.bufferedReader().forEachLine {
+                        synchronized(sb) { if (sb.length < 400_000) sb.append(it).append('\n') }
+                    }
+                }
+            }
+            reader.isDaemon = true
+            reader.start()
+            val done = p.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!done) { p.destroyForcibly(); p.waitFor(2, java.util.concurrent.TimeUnit.MILLISECONDS) }
+            reader.join(1500)
+            (if (done) p.exitValue() else -9) to synchronized(sb) { sb.toString().trim() }
+        }.getOrElse { -1 to (it.message ?: "bootstrap 失败") }
+        out.lines().takeLast(20).forEach { log(it) }
+        val m = Regex("启动=(\\d+)\\s*缺失=(\\d+)\\s*失败=(\\d+)").find(out)
+        val miss = Regex("未启动的服务：(.+)").find(out)?.groupValues?.get(1)?.trim()
+        val summary = if (m != null)
+            "容器 bootstrap：启动 ${m.groupValues[1]} · 缺失 ${m.groupValues[2]} · 失败 ${m.groupValues[3]}" +
+                (if (!miss.isNullOrBlank()) "；未启动：${miss.take(120)}" else "")
+        else "容器 bootstrap 退出码 $code（没拿到服务汇总，可能 init.rc 不完整）"
+        log(summary)
+        return summary
+    }
+
     /** 真正尝试拉起客机 init，返回一段能给用户看的结论 */
     fun tryGuestInit(context: Context, root: File, log: (String) -> Unit = {}): String {
         prepareLinkerConfig(root, log)
         if (!File(root, "system/bin/init").isFile) {
             return "这个包没有 system/bin/init，不是标准 Android 系统镜像"
         }
+        val boot = bootstrapContainer(context, root, 25000, log)
+        if (boot.contains("启动 ")) return boot
         val (code, out) = runGuestBinary(context, root, "system/bin/init", emptyList(), 9000)
         val lines = out.lines().filter { it.isNotBlank() }
         lines.takeLast(30).forEach { log(it) }
@@ -642,7 +691,10 @@ object DemoSystem {
         for ((asset, name) in listOf(
             "zipinst-arm64" to "zipinst",
             "magiskctl-arm64" to "magiskctl",
-            "lspdctl-arm64" to "lspdctl"
+            "lspdctl-arm64" to "lspdctl",
+            "nexec-arm64" to "nexec",
+            "elfpat-arm64" to "elfpat",
+            "andbox-init-arm64" to "andbox-init"
         )) {
             val dst = File(bin, name)
             context.assets.open("andbox/$asset").use { ins ->

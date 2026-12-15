@@ -71,6 +71,8 @@ struct nexec_syscall_info {
 #  define SET_ARG(r, n, v) (r).regs[(n)] = (uint64_t)(v)
 #  define GET_ARG(r, n) ((long)(r).regs[(n)])
 #  define GET_RET(r)    ((long)(r).regs[0])
+#  define SET_RET(r, v) ((r).regs[0] = (uint64_t)(v))
+#  define SKIP_SYSCALL(r) ((void)(r))
 #  define SP_REG        regs.regs[31]
 #  define GET_SP        ((unsigned long)regs.regs[31])
 #  define SYS_MMAP      222
@@ -84,6 +86,10 @@ struct nexec_syscall_info {
         else if ((n) == 4) (r).r8 = (uint64_t)(v); else (r).r9 = (uint64_t)(v); } while (0)
 #  define GET_ARG(r, n) ((long)((n) == 0 ? (r).rdi : (n) == 1 ? (r).rsi : (n) == 2 ? (r).rdx : (n) == 3 ? (r).r10 : (n) == 4 ? (r).r8 : (r).r9))
 #  define GET_RET(r)    ((long)(r).rax)
+#  define SET_RET(r, v) ((r).rax = (uint64_t)(v))
+/* x86_64 在 syscall-enter-stop 时 rip 已经指向 syscall 的下一条指令，
+   再 +2 会跳进半条指令里（踩过：进程直接 SIGILL） */
+#  define SKIP_SYSCALL(r) ((void)(r))
 #  define SP_REG        regs.rsp
 #  define GET_SP        ((unsigned long)regs.rsp)
 #  define SYS_MMAP      9
@@ -148,13 +154,73 @@ static int g_debug;
 static const char *g_cwd = NULL;
 static pid_t g_main_pid = 0;
 static int g_follow = 1;      /* 跟随 fork/clone：init 会 fork 出一堆服务 */
+static int g_fake = 0;        /* 伪造需要特权的系统调用 */
+
+/*
+ * 客机 init 一上来就是 mount tmpfs、mknod 设备、setuid…，普通应用全被拒。
+ * 这些调用失败会让 init 直接放弃后续动作，所以这里在入口处"假装成功"：
+ * 直接把返回值写成 0 并跳过 syscall 指令，系统调用根本不进内核。
+ * 副作用是客机以为自己挂上了，实际没有——对"能不能继续往下走"足够了。
+ */
+#define FAKE_MAX 64
+static struct { pid_t pid; int next_entry; int next_exit; } g_force[FAKE_MAX];
+static void force_entry(pid_t pid)
+{
+    for (int i = 0; i < FAKE_MAX; i++) {
+        if (g_force[i].pid == pid || g_force[i].pid == 0) { g_force[i].pid = pid; g_force[i].next_entry = 1; return; }
+    }
+}
+static int take_force(pid_t pid)
+{
+    for (int i = 0; i < FAKE_MAX; i++)
+        if (g_force[i].pid == pid && g_force[i].next_entry) { g_force[i].next_entry = 0; return 1; }
+    return 0;
+}
+static void force_exit(pid_t pid)
+{
+    for (int i = 0; i < FAKE_MAX; i++) {
+        if (g_force[i].pid == pid || g_force[i].pid == 0) { g_force[i].pid = pid; g_force[i].next_exit = 1; return; }
+    }
+}
+static int take_force_exit(pid_t pid)
+{
+    for (int i = 0; i < FAKE_MAX; i++)
+        if (g_force[i].pid == pid && g_force[i].next_exit) { g_force[i].next_exit = 0; return 1; }
+    return 0;
+}
+
+static int fake_zero_syscall(long nr)
+{
+    switch (nr) {
+    case SYS_mount: case SYS_umount2:
+#ifdef SYS_mknod
+    case SYS_mknod:
+#endif
+    case SYS_mknodat:
+#ifdef SYS_setuid
+    case SYS_setuid:
+#endif
+    case SYS_setgid: case SYS_setresuid: case SYS_setresgid: case SYS_setgroups:
+    case SYS_chroot: case SYS_pivot_root: case SYS_reboot: case SYS_swapon: case SYS_swapoff:
+#ifdef SYS_sethostname
+    case SYS_sethostname:
+#endif
+#ifdef SYS_setdomainname
+    case SYS_setdomainname:
+#endif
+    case SYS_settimeofday: case SYS_clock_settime: case SYS_capset:
+        return 1;
+    default:
+        return 0;
+    }
+}
 static void *g_scratch;          /* 被跟踪进程里的暂存页 */
 static size_t g_scratch_len = 4096;
 
 /* 需要重写的路径前缀：只重写客机镜像相关的，/dev /proc /sys 不动 */
 static const char *kPrefixes[] = {
     "/system", "/system_ext", "/vendor", "/product", "/odm", "/apex",
-    "/linkerconfig", "/init.environ.rc", "/data/local/tmp", NULL
+    "/linkerconfig", "/init.environ.rc", "/data/local/tmp", "/dev", NULL
 };
 
 /* process_vm_readv 在个别内核/沙箱里不可用，退回 PTRACE_PEEKDATA 逐字读 */
@@ -283,11 +349,13 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--debug")) { g_debug = 1; i++; continue; }
         if (!strcmp(argv[i], "--cwd") && i + 1 < argc) { g_cwd = argv[i + 1]; i += 2; continue; }
         if (!strcmp(argv[i], "--no-follow")) { g_follow = 0; i++; continue; }
+        if (!strcmp(argv[i], "--fake")) { g_fake = 1; i++; continue; }
         break;
     }
     if (!root) { fprintf(stderr, "nexec: 缺少 --root\n"); return 2; }
     if (i >= argc) { fprintf(stderr, "nexec: 缺少要执行的程序\n"); return 2; }
     snprintf(g_root, sizeof(g_root), "%s", root);
+    if (getenv("NEXEC_FAKE")) g_fake = 1;
     if (getenv("NEXEC_DEBUG")) { int lv = atoi(getenv("NEXEC_DEBUG")); if (lv > g_debug) g_debug = lv; }
 
     /* 目标程序本身也可能在盒根里 */
@@ -384,6 +452,9 @@ int main(int argc, char **argv)
            这时不能靠「进入/退出交替」——exec 的 PTRACE_EVENT_EXEC 会多插一个停，
            相位一错就整轮把参数改在退出侧，等于没改（真机上表现为 open 仍 ENOENT）。
            硬判据：内核在 syscall 入口停时必定把返回寄存器写成 -ENOSYS。 */
+        int fe = take_force_exit(pid);
+        if (take_force(pid)) is_entry = 1;
+        if (fe) is_entry = 0;
         if (si_ret > 0 && si.op >= 1 && si.op <= 3) {
             is_entry = (si.op == PTRACE_SYSCALL_INFO_ENTRY);
             if (is_entry) nr = (long)si.u.entry.nr;
@@ -392,6 +463,26 @@ int main(int argc, char **argv)
             if (!is_entry && GET_RET(regs) == -ENOSYS) nr = (long)REG_NR;
         }
         if (g_debug >= 2 && is_entry) fprintf(stderr, "[nexec] entry nr=%ld\n", nr);
+        /* 伪造特权 syscall：不能直接改返回值（内核执行时会覆盖 rax），
+           改成调用一个无害的 getpid，再在它的退出停里把返回值抹成 0 */
+        if (is_entry && g_fake && fake_zero_syscall(nr)) {
+            const long harmless = SYS_getpid;
+            SET_NR(regs, harmless);
+            if (nexec_setregs(pid, &regs) == 0) {
+                force_exit(pid);
+                if (g_debug) fprintf(stderr, "[nexec] fake-entry nr=%ld -> getpid\n", nr);
+                entering = !entering;
+                continue;
+            }
+        }
+        if (!is_entry && fe) {
+            /* 伪造 syscall 的退出停：把 getpid 的返回值抹成 0（成功） */
+            SET_RET(regs, 0);
+            nexec_setregs(pid, &regs);
+            if (g_debug) fprintf(stderr, "[nexec] fake-exit ret=0\n");
+            entering = !entering;
+            continue;
+        }
         if (is_entry) {
             int idx = path_arg_index(nr);
             if (idx >= 0) {
