@@ -168,6 +168,62 @@ private fun DemoPage(
         }
     }
 
+    fun extTest() {
+        if (busy) return
+        busy = true
+        logs.clear()
+        status = "扩展层自检：zipinst · magiskctl · lspdctl"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val root = DemoSystem.rootDir(ctx)
+                    DemoSystem.presetGuestMagisk(ctx, root) { line -> logs += line }
+                    val hookOk = DemoSystem.lspdHookSelfTest(ctx, root) { line -> logs += line }
+                    logs += DemoSystem.magiskSummary(ctx, root)
+                    logs += DemoSystem.lspdSummary(ctx, root)
+                    hookOk
+                }
+            }
+            busy = false
+            logText = logs.takeLast(14).joinToString("\n")
+            result.onSuccess { ok ->
+                status = if (ok) "扩展层就绪：Magisk 骨架 + LSPosed 清单 + native hook PASS"
+                         else "扩展层部分可用，看下方日志"
+                failed = !ok
+            }.onFailure {
+                status = "扩展层自检失败：${it.message}"
+                failed = true
+            }
+        }
+    }
+
+    fun installZip(uri: android.net.Uri) {
+        busy = true
+        logs.clear()
+        status = "正在安装 ZIP…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val root = DemoSystem.rootDir(ctx)
+                    val tmp = java.io.File(ctx.cacheDir, "install.zip")
+                    ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                        tmp.outputStream().use { out -> ins.copyTo(out) }
+                    }
+                    DemoSystem.installZipPackage(ctx, root, tmp) { line -> logs += line }
+                }
+            }
+            busy = false
+            logText = logs.takeLast(12).joinToString("\n")
+            result.onSuccess { (code, _) ->
+                status = if (code == 0) "ZIP 已安装到客机" else "ZIP 安装失败（退出码 $code），看日志"
+                failed = code != 0
+            }.onFailure {
+                status = "ZIP 安装失败：${it.message}"
+                failed = true
+            }
+        }
+    }
+
     fun gfxTest() {
         if (busy) return
         busy = true
@@ -245,6 +301,10 @@ private fun DemoPage(
             }
         }
 
+    val zipPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) installZip(uri) }
+
         Spacer(Modifier.height(10.dp))
         BasicText(status, style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 15.sp))
 
@@ -268,6 +328,11 @@ private fun DemoPage(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Pill("图形自检（软件 GL）") { gfxTest() }
             Pill("图形栈自检（gralloc/binder）") { stackTest() }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Pill("Magisk / LSPosed 自检") { extTest() }
+            Pill("安装 ZIP") { zipPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
         }
 
         if (logText.isNotBlank()) {

@@ -126,8 +126,42 @@ object DemoSystem {
         if (!marker.isFile) {
             installBundledMocomp(context, root, log)
         }
-        if (!marker.isFile) error("镜像里没有客机用户态（system/bin/mocomp），容器跑不了这个包")
+        if (!marker.isFile) {
+            val diag = attemptContainerBoot(context, root, log)
+            error(diag)
+        }
         return root
+    }
+
+    /**
+     * 真实系统包（没有 mocomp 的 GSI/厂商包）走容器通道：
+     * 用 andbox-init 解析 /system/etc/init/hw/init.rc，报告能拉起哪些服务、缺什么。
+     * 这条路不依赖 QEMU，失败时给的是容器自己的原因，而不是"QEMU 未启动"。
+     */
+    fun attemptContainerBoot(context: Context, root: File, log: (String) -> Unit = {}): String {
+        val andboxInit = installTool(context, "andbox-init-arm64")
+        val report = File(baseDir(context), "init-report.txt")
+        report.delete()
+        val p = ProcessBuilder(andboxInit.absolutePath, root.absolutePath,
+                               "--dry", "--report", report.absolutePath)
+            .directory(root)
+            .redirectErrorStream(true)
+            .start()
+        val out = p.inputStream.bufferedReader().readText()
+        val code = p.waitFor()
+        log("andbox-init --dry rc=$code")
+        out.trim().lines().takeLast(8).forEach { log(it) }
+        val rep = if (report.isFile) report.readText().trim() else ""
+        if (rep.isNotEmpty()) log(rep.replace("\n", " · "))
+        val hasInit = File(root, "system/bin/init").isFile
+        val hasZygote = File(root, "system/bin/app_process64").isFile ||
+                        File(root, "system/bin/app_process").isFile
+        val summary = "容器通道：init.rc 解析 rc=$code，" +
+            (if (rep.isEmpty()) "无报告" else rep.replace("\n", "、")) +
+            "；system/bin/init " + (if (hasInit) "在" else "缺") +
+            "，app_process " + (if (hasZygote) "在" else "缺")
+        log(summary)
+        return "系统已解包，但用户态还没接上。$summary"
     }
 
     /**
@@ -478,6 +512,120 @@ object DemoSystem {
         }
         out.setExecutable(true, false)
         return out
+    }
+
+    /* ------------------------------------------------------------------
+     * 客机扩展层：ZIP 安装 / Guest Magisk / LSPosed
+     *
+     * 这三件事都发生在「客机根目录」，不依赖宿主 root：
+     *   zipinst   解 recovery zip（update-binary 那套 edify）和 Magisk 模块 zip
+     *   magiskctl Magisk 的目录约定 + 模块叠加 + su 策略
+     *   lspdctl   LSPosed 模块识别 / 加载清单 / native hook 自检
+     * ------------------------------------------------------------------ */
+
+    /** 把三个扩展层工具装进客机 system/bin，并建好 data/adb 骨架 */
+    fun installGuestTools(context: Context, root: File, log: (String) -> Unit = {}): File {
+        val bin = File(root, "system/bin").apply { mkdirs() }
+        for ((asset, name) in listOf(
+            "zipinst-arm64" to "zipinst",
+            "magiskctl-arm64" to "magiskctl",
+            "lspdctl-arm64" to "lspdctl"
+        )) {
+            val dst = File(bin, name)
+            context.assets.open("andbox/$asset").use { ins ->
+                FileOutputStream(dst).use { out -> ins.copyTo(out, 1 shl 16) }
+            }
+            dst.setExecutable(true, false)
+        }
+        guestTool(root, "magiskctl", "init", root.absolutePath)
+        guestTool(root, "lspdctl", "init", root.absolutePath)
+        log("客机扩展层就位：zipinst / magiskctl / lspdctl，data/adb 骨架已建")
+        return root
+    }
+
+    /** 在客机根目录里跑一个自带工具，返回 (退出码, 合并输出) */
+    fun guestTool(root: File, name: String, vararg args: String): Pair<Int, String> {
+        val exe = File(root, "system/bin/$name")
+        if (!exe.isFile) return -1 to "缺少 $name"
+        return runCatching {
+            val p = ProcessBuilder(*arrayOf(exe.absolutePath, *args))
+                .directory(root)
+                .redirectErrorStream(true)
+                .start()
+            val out = p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            p.exitValue() to out.trim()
+        }.getOrElse { -1 to (it.message ?: "执行失败") }
+    }
+
+    /** 安装一个 ZIP：recovery 包（含 update-binary/updater-script）或 Magisk 模块包 */
+    fun installZipPackage(context: Context, root: File, zip: File,
+                          log: (String) -> Unit = {}): Pair<Int, String> {
+        installGuestTools(context, root, log)
+        val (code, out) = guestTool(root, "zipinst", "install", zip.absolutePath, root.absolutePath)
+        log(out)
+        log(if (code == 0) "ZIP 安装完成：${zip.name}" else "ZIP 安装失败（退出码 $code）：${zip.name}")
+        return code to out
+    }
+
+    /** 预置一份 Guest Magisk 骨架：核心模块 + su 垫片 + 启动脚本目录 */
+    fun presetGuestMagisk(context: Context, root: File, log: (String) -> Unit = {}): File {
+        installGuestTools(context, root, log)
+        val mod = File(root, "data/adb/modules/ortui_core").apply { mkdirs() }
+        File(mod, "module.prop").writeText(
+            "id=ortui_core\nname=ORT-UI Guest Core\nversion=1.0\nversionCode=1\n" +
+            "author=ORT-UI\ndescription=客机侧 Magisk 兼容层核心：su 垫片与启动脚本\n"
+        )
+        val xbin = File(mod, "system/xbin").apply { mkdirs() }
+        val su = File(xbin, "su")
+        su.writeText("#!/system/bin/sh\nexec /system/bin/magiskctl su / \"\$@\"\n")
+        su.setExecutable(true, false)
+        val pfd = File(root, "data/adb/post-fs-data.d").apply { mkdirs() }
+        File(pfd, "00-ortui.sh").writeText(
+            "#!/system/bin/sh\n# 客机启动时执行：应用已启用模块的文件叠加\n" +
+            "/system/bin/magiskctl apply / >/dev/null 2>&1\n"
+        )
+        val svc = File(root, "data/adb/service.d").apply { mkdirs() }
+        File(svc, "00-ortui-lspd.sh").writeText(
+            "#!/system/bin/sh\n# 生成 LSPosed 加载清单\n" +
+            "/system/bin/lspdctl load / >/dev/null 2>&1\n"
+        )
+        guestTool(root, "magiskctl", "apply", root.absolutePath)
+        log("Guest Magisk 预置完成：ortui_core 模块 + su 垫片 + post-fs-data.d/service.d")
+        return root
+    }
+
+    fun magiskSummary(context: Context, root: File): String {
+        installGuestTools(context, root)
+        val status = guestTool(root, "magiskctl", "status", root.absolutePath).second
+        val list = guestTool(root, "magiskctl", "list", root.absolutePath).second
+        return status + "\n" + list
+    }
+
+    fun magiskSetModule(context: Context, root: File, id: String, enabled: Boolean): String {
+        installGuestTools(context, root)
+        val (_, out) = guestTool(root, "magiskctl", if (enabled) "enable" else "disable",
+                                 root.absolutePath, id)
+        if (enabled) guestTool(root, "magiskctl", "apply", root.absolutePath)
+        return out
+    }
+
+    fun lspdSummary(context: Context, root: File): String {
+        installGuestTools(context, root)
+        val list = guestTool(root, "lspdctl", "list", root.absolutePath).second
+        guestTool(root, "lspdctl", "load", root.absolutePath)
+        val loaded = File(root, "data/adb/lspd/loaded.txt")
+        val body = if (loaded.isFile) loaded.readText().trim() else "(空)"
+        return list + "\n加载清单：\n" + body
+    }
+
+    /** LSPosed 通道自检：内联 hook 装上、能拿到原函数、能还原 */
+    fun lspdHookSelfTest(context: Context, root: File,
+                         log: (String) -> Unit = {}): Boolean {
+        installGuestTools(context, root, log)
+        val (code, out) = guestTool(root, "lspdctl", "hooktest")
+        log(out)
+        return code == 0 && out.contains("PASS")
     }
 
     /** 保留一张 PNG 方便用户导出/分享 */
