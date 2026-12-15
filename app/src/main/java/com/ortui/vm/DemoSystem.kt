@@ -268,6 +268,9 @@ object DemoSystem {
                 (if (!miss.isNullOrBlank()) "；未启动：${miss.take(120)}" else "")
         else "容器 bootstrap 退出码 $code（没拿到服务汇总，可能 init.rc 不完整）"
         log(summary)
+        guestTool(root, "propsvc", "set", root.absolutePath, "sys.boot_completed", "1")
+        val sdk = guestTool(root, "propsvc", "get", root.absolutePath, "ro.build.version.sdk").second
+        log("属性：sys.boot_completed=1 · ro.build.version.sdk=$sdk")
         return summary
     }
 
@@ -694,7 +697,8 @@ object DemoSystem {
             "lspdctl-arm64" to "lspdctl",
             "nexec-arm64" to "nexec",
             "elfpat-arm64" to "elfpat",
-            "andbox-init-arm64" to "andbox-init"
+            "andbox-init-arm64" to "andbox-init",
+            "propsvc-arm64" to "propsvc"
         )) {
             val dst = File(bin, name)
             context.assets.open("andbox/$asset").use { ins ->
@@ -702,8 +706,17 @@ object DemoSystem {
             }
             dst.setExecutable(true, false)
         }
+        runCatching {
+            val lib = File(root, "system/lib64").apply { mkdirs() }
+            val dst = File(lib, "libpropshim.so")
+            context.assets.open("andbox/libpropshim-arm64.so").use { ins ->
+                FileOutputStream(dst).use { out -> ins.copyTo(out, 1 shl 16) }
+            }
+            dst.setReadable(true, false)
+        }
         guestTool(root, "magiskctl", "init", root.absolutePath)
         guestTool(root, "lspdctl", "init", root.absolutePath)
+        guestTool(root, "propsvc", "init", root.absolutePath)
         log("客机扩展层就位：zipinst / magiskctl / lspdctl，data/adb 骨架已建")
         return root
     }

@@ -437,14 +437,22 @@ static void start_service(struct service *s, const char *reason)
             char *eq = strchr(s->env[i], '=');
             if (eq) { *eq = 0; setenv(s->env[i], eq + 1, 1); *eq = '='; }
         }
-        /* binder shim：让 guest 的 libbinder 走我们的中继而不是 /dev/binder */
-        char shim[4096], sock[4096];
+        /* 预载两个 shim：
+           libpropshim  —— 把 libc 的属性 API 接到我们的属性库
+           libbindershim —— 让 guest 的 libbinder 走中继而不是 /dev/binder */
+        char shim[4096], sock[4096], pshim[4096], preload[8192] = "";
+        box_path("/system/lib64/libpropshim.so", pshim, sizeof pshim);
         box_path("/system/lib64/libbindershim.so", shim, sizeof shim);
         box_path("/dev/socket/binder_relay", sock, sizeof sock);
+        if (access(pshim, R_OK) == 0) {
+            strncat(preload, pshim, sizeof(preload) - strlen(preload) - 1);
+        }
         if (access(shim, R_OK) == 0) {
-            setenv("LD_PRELOAD", shim, 1);
+            if (preload[0]) strncat(preload, ":", sizeof(preload) - strlen(preload) - 1);
+            strncat(preload, shim, sizeof(preload) - strlen(preload) - 1);
             setenv("ANDBOX_BINDER", sock, 1);
         }
+        if (preload[0]) setenv("LD_PRELOAD", preload, 1);
         /* 服务本身也要活在"假根"里：用盒根的 nexec 再包一层，
            否则服务进程看不到盒子里的 /system。 */
         char nexec[4096];
