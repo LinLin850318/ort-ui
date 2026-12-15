@@ -437,21 +437,33 @@ static void start_service(struct service *s, const char *reason)
             char *eq = strchr(s->env[i], '=');
             if (eq) { *eq = 0; setenv(s->env[i], eq + 1, 1); *eq = '='; }
         }
-        /* 预载两个 shim：
-           libpropshim  —— 把 libc 的属性 API 接到我们的属性库
-           libbindershim —— 让 guest 的 libbinder 走中继而不是 /dev/binder */
-        char shim[4096], sock[4096], pshim[4096], preload[8192] = "";
-        box_path("/system/lib64/libpropshim.so", pshim, sizeof pshim);
-        box_path("/system/lib64/libbindershim.so", shim, sizeof shim);
-        box_path("/dev/socket/binder_relay", sock, sizeof sock);
-        if (access(pshim, R_OK) == 0) {
-            strncat(preload, pshim, sizeof(preload) - strlen(preload) - 1);
-        }
-        if (access(shim, R_OK) == 0) {
+        /* 预载 shim：属性 / SELinux / binder 对所有服务都要；
+           共享内存与图形相关再加 libashmem（zygote、surfaceflinger 靠它拿 BufferQueue） */
+        char sock[4096], preload[8192] = "";
+        static const char *base_shims[] = {
+            "/system/lib64/libpropshim.so",
+            "/system/lib64/libsepolshim.so",
+            "/system/lib64/libbindershim.so",
+        };
+        for (size_t si = 0; si < sizeof(base_shims) / sizeof(base_shims[0]); si++) {
+            char p[4096];
+            box_path(base_shims[si], p, sizeof p);
+            if (access(p, R_OK) != 0) continue;
             if (preload[0]) strncat(preload, ":", sizeof(preload) - strlen(preload) - 1);
-            strncat(preload, shim, sizeof(preload) - strlen(preload) - 1);
-            setenv("ANDBOX_BINDER", sock, 1);
+            strncat(preload, p, sizeof(preload) - strlen(preload) - 1);
         }
+        if (s->name && (strstr(s->name, "zygote") || strstr(s->name, "surfaceflinger") ||
+                        strstr(s->name, "app_process") || strstr(s->name, "mediaserver") ||
+                        strstr(s->name, "media") || strstr(s->name, "bootanim"))) {
+            char p[4096];
+            box_path("/system/lib64/libashmem.so", p, sizeof p);
+            if (access(p, R_OK) == 0) {
+                if (preload[0]) strncat(preload, ":", sizeof(preload) - strlen(preload) - 1);
+                strncat(preload, p, sizeof(preload) - strlen(preload) - 1);
+            }
+        }
+        box_path("/dev/socket/binder_relay", sock, sizeof sock);
+        setenv("ANDBOX_BINDER", sock, 1);
         if (preload[0]) setenv("LD_PRELOAD", preload, 1);
         /* 服务本身也要活在"假根"里：用盒根的 nexec 再包一层，
            否则服务进程看不到盒子里的 /system。 */

@@ -89,11 +89,81 @@ int ortui_binder_handle_of(const char *name)
     return -1;
 }
 
+
+/* ---------------- servicemanager（handle 0）---------------- */
+/* Binder Parcel 里字符串是 string16：int32 字符数 + 2*len 字节 UTF-16LE。
+   Parcel 数据区最前面 4 字节是 dataSize 自身。 */
+static int parcel_read_string16(const uint8_t *d, size_t n, size_t *off,
+                                char *out, size_t cap)
+{
+    if (*off + 4 > n) return -1;
+    int32_t len;
+    memcpy(&len, d + *off, 4);
+    *off += 4;
+    if (len < 0) return -1;
+    size_t bytes = (size_t)len * 2;
+    if (*off + bytes > n) return -1;
+    size_t k = 0;
+    for (int i = 0; i < len && k + 1 < cap; i++) out[k++] = (char)d[*off + (size_t)i * 2];
+    out[k] = 0;
+    *off += bytes;
+    return 0;
+}
+
+static void parcel_write_int32(uint8_t *out, size_t *sz, int32_t v)
+{
+    uint32_t data_size = 8;
+    memcpy(out, &data_size, 4);
+    memcpy(out + 4, &v, 4);
+    *sz = 8;
+}
+
+/* IServiceManager 的事务码（AOSP libbinder：1=getService 2=checkService 3=addService） */
+#define SM_GET_SERVICE   1
+#define SM_CHECK_SERVICE 2
+#define SM_ADD_SERVICE   3
+
+static int32_t sm_dispatch(uint32_t code, const void *in, size_t insz,
+                           void *out, size_t *out_size)
+{
+    const uint8_t *d = (const uint8_t *)in;
+    char name[128] = "";
+    size_t off = 4;                 /* 跳过 parcel 头 */
+    int have_name = (d && insz > 4 && parcel_read_string16(d, insz, &off, name, sizeof name) == 0);
+
+    if (!have_name) {
+        parcel_write_int32((uint8_t *)out, out_size, 0);
+        return BINDER_STATUS_OK;
+    }
+    if (code == SM_GET_SERVICE || code == SM_CHECK_SERVICE) {
+        int h = ortui_binder_handle_of(name);
+        parcel_write_int32((uint8_t *)out, out_size, h > 0 ? h : 0);
+        return BINDER_STATUS_OK;
+    }
+    if (code == SM_ADD_SERVICE) {
+        /* 客机进程注册进来的服务：记名字，handle 由表顺序决定 */
+        if (ortui_binder_handle_of(name) < 0) {
+            pthread_mutex_lock(&g_lock);
+            if (g_svc_count < BINDER_BROKER_MAX_SERVICES) {
+                snprintf(g_svcs[g_svc_count].name, sizeof g_svcs[0].name, "%s", name);
+                g_svcs[g_svc_count].fn = NULL;
+                g_svc_count++;
+            }
+            pthread_mutex_unlock(&g_lock);
+        }
+        *out_size = 0;
+        return BINDER_STATUS_OK;
+    }
+    *out_size = 0;
+    return BINDER_STATUS_OK;
+}
+
 /* 直接调用（不走 ioctl），给需要同步结果的内部代码用 */
 int32_t ortui_binder_call(uint32_t handle, uint32_t code,
                           const void *in, size_t in_size,
                           void *out, size_t *out_size)
 {
+    if (handle == 0) return sm_dispatch(code, in, in_size, out, out_size);
     svc_entry_t *s = find_by_handle(handle);
     if (!s) return BINDER_STATUS_BAD_HANDLE;
     if (!s->fn) return BINDER_STATUS_BAD_HANDLE;

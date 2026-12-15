@@ -708,11 +708,18 @@ object DemoSystem {
         }
         runCatching {
             val lib = File(root, "system/lib64").apply { mkdirs() }
-            val dst = File(lib, "libpropshim.so")
-            context.assets.open("andbox/libpropshim-arm64.so").use { ins ->
-                FileOutputStream(dst).use { out -> ins.copyTo(out, 1 shl 16) }
+            for ((asset, name) in listOf(
+                "libpropshim-arm64.so" to "libpropshim.so",
+                "libsepolshim-arm64.so" to "libsepolshim.so",
+                "libbindershim-arm64.so" to "libbindershim.so",
+                "libashmem-arm64.so" to "libashmem.so"
+            )) {
+                val dst = File(lib, name)
+                context.assets.open("andbox/$asset").use { ins ->
+                    FileOutputStream(dst).use { out -> ins.copyTo(out, 1 shl 16) }
+                }
+                dst.setReadable(true, false)
             }
-            dst.setReadable(true, false)
         }
         guestTool(root, "magiskctl", "init", root.absolutePath)
         guestTool(root, "lspdctl", "init", root.absolutePath)
