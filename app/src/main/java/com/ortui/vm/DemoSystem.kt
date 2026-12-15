@@ -892,6 +892,7 @@ object DemoSystem {
         runCatching {
             val lib = File(root, "system/lib64").apply { mkdirs() }
             for ((asset, name) in listOf(
+                "libseccompshim-arm64.so" to "libseccompshim.so",
                 "libpropshim-arm64.so" to "libpropshim.so",
                 "libsepolshim-arm64.so" to "libsepolshim.so",
                 "libbindershim-arm64.so" to "libbindershim.so",

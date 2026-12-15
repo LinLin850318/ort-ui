@@ -446,6 +446,7 @@ static void start_service(struct service *s, const char *reason)
            共享内存与图形相关再加 libashmem（zygote、surfaceflinger 靠它拿 BufferQueue） */
         char sock[4096], preload[8192] = "";
         static const char *base_shims[] = {
+            "/system/lib64/libseccompshim.so",
             "/system/lib64/libpropshim.so",
             "/system/lib64/libsepolshim.so",
             "/system/lib64/libbindershim.so",
