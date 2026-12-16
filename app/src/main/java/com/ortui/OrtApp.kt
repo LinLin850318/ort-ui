@@ -32,7 +32,7 @@ class OrtApp : Application() {
         super.onCreate()
         repo = RomRepository(this)
         caps = DeviceCapabilities(this)
-        console = ConsoleManager(caps, this)
+        console = ConsoleManager(caps)
         config = ConfigRepository(this, appScope)
         config.init()
         com.ortui.qemu.GpuRoutePref.load(this)

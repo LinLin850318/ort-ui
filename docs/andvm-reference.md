@@ -1,0 +1,38 @@
+# AndVM 方案拆解（对照用参考）
+
+对象：`AndVM-release_v0.0.10_BETA.apk`（180,300,103 B，GitHub `AndVM-Dev/AndVM`，tag `Android`）。
+结论：**AndVM 不用 QEMU、不带 CPU 模拟**。APK 里 `lib/arm64-v8a` 102 个库，无 `libqemu*`，全是 `libandvm_*`（另有 androidx/angle/conscrypt/mmkv 等）。
+
+## 它实际是什么
+
+宿主内核上直接跑 GSI 的真实 Android 用户空间。`libandvm_guest_init.so` 是 Go 写的静态可执行文件（ELF 无 dynamic 节，塞在 `lib/` 里借 `nativeLibraryDir` 可执行权限），
+日志前缀 `ANDVM_UMK_*`（user-mode kernel），反复出现 `isolation=sentry`。
+它做的事从字符串可读出：改写 GSI 的 init `.rc` 与 SELinux 策略，然后拉起 GSI 自己的 `init → zygote → system_server → SurfaceFlinger`。
+
+## 分层（按包内库名与日志归类）
+
+| 层 | 库 | 职责 |
+| --- | --- | --- |
+| 容器壳 | `andbox`、`guest_init`、`guest_init_magisk` | 启动编排、rc 适配、服务拉起 |
+| 隔离/系统调用 | `sc`（43 MB）、`classpath_deriver`（1.8 MB） | 系统调用隔离（sentry）、ART/classpath 派生 |
+| 文件系统 | `erofs_reader`、`compatibility_seed_erofs`（90 MB 种子镜像）、`ext4_reader`、`mkfs_erofs`/`fsck_erofs`/`dump_erofs`、`userdata_*`、`snapshot_storage`、`shared_read` | 只读读 EROFS/ext4，不挂载；兼容库种子 |
+| SELinux | `selinux_init_policy`、`selinux_process_policy`、`selinux_property_policy`、`selinux_service_policy` | 用户态策略模拟 |
+| Binder | `a16_libbinder`、`a16_libbinder_ndk`、`a16_libnativewindow`、`a16_libui`、`a16_libsync`、`binder_ndk_compat`、`linker_namespace_compat` | 宿主侧重写 A16 ABI 的 binder/窗口库 |
+| 图形 | `gfxstream_backend`、`composer_ranchu`、`guest_egl`/`guest_gles1/2/core`、`angle_egl/gles1/gles2`、`gpu_host`、`graphics_preload`、`vsync_pacer`、`guest_vulkan_ranchu` | gfxstream 协议 + ANGLE，Guest EGL/GLES/Vulkan → 宿主 GPU；原生库命名空间隔离 |
+| HAL | `audio_hal`/`audio_mmap`、`camera2_provider`、`health_service`、`radio_service`、`sensor_service`/`sensor_host`、`thermal_service`、`vibrator_bridge`、`gnss_mapping`、`keymint_v4`、`v_configstore`、`vendor_capability` | HIDL/AIDL 服务桩 |
+
+`assets/andvm-*-hidl*.zip` 是各 Android 版本（a10/a12/a13）的 HIDL 定义；`assets/guest/android-10/native/*.bin` 是加密的访客图形库；`assets/andvm-sharefs` 是共享文件系统资源。
+
+## 和本项目（ORT-UI 容器路线）的对应
+
+已做：`native/andbox/` 的 `andbox_init`（rc 解析/服务拉起）、`binder_proxy`/`binder_shim`、`seccomp_shim`/`seccomp_guard`、`memexec`、`erofs.c`/`imgfs.c`/`superimg.c`/`zipinst.c`、`sepolicy.c`、`pathshim`、`ashmem_shim`、`propsetup`、`sf_proxy`、`halstub`。
+
+差距按 AndVM 分层看：
+1. 隔离层只做了 seccomp 过滤与 ptrace 路径改写，没有 UMK/sentry 级别的系统调用代答。
+2. 没有 A16 ABI 的 binder/窗口宿主库替代，缺 `linker_namespace_compat` 这类命名空间隔离。
+3. 图形侧有 `sf_proxy`，但没有 gfxstream + ANGLE 的访客 EGL 链路。
+4. 没有 EROFS 种子镜像与用户态 SELinux 策略执行。
+
+## 方向约束
+
+- QEMU 不是 AndVM 的路线；vc121 的“主路径改走 QEMU”已在 vc122 撤回，容器/用户态路线是主路径。
