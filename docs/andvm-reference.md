@@ -42,3 +42,8 @@
 - SELinux：新增 `native/andbox/selabel.c`（文本策略解析 + file/property/service 查询 + init.rc seclabel 核对），替代原先只写静态桩表的 sepolicy.c。
 - 自检探针：`native/andbox/boxprobe.c`；Kotlin `DemoSystem.sentrySelfCheck()` / `selinuxAudit()` 已接入容器启动流程。
 - 图形（gfxstream + ANGLE）与 A16 ABI binder/窗口替代库仍未实现。
+
+## vc124 进展
+
+- 链接器命名空间：新增 `native/andbox/ldcfg.c`，按真实目录布局生成多分区 + APEX section 的 ld.config.txt，并生成 apex-info-list.xml；Kotlin `linkerNamespaces()` 接入容器启动。
+- 仍未实现：gfxstream + ANGLE 访客 EGL 链路、A16 ABI binder/窗口宿主替代库。

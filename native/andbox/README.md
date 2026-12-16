@@ -150,3 +150,15 @@ inode 布局（FLAT_PLAIN / FLAT_INLINE）和 lz4 压缩簇。
 - `boxprobe.c`：sentry 端到端自检的静态探针（open/stat/access `/system/build.prop`）。
 - Kotlin：`DemoSystem.sentrySelfCheck()`、`DemoSystem.selinuxAudit()` 已接到
   `attemptContainerBoot()`，容器启动时会把两项结果写进日志与摘要。
+
+## vc124 新增（对标 AndVM 的 linker_namespace_compat + apex 清单）
+
+- `ldcfg.c`：扫盒子真实目录布局生成完整 `linkerconfig/ld.config.txt`：
+  `dir.<分区>` 重定向、`[system]/[system_ext]/[product]/[vendor]/[odm]/[default]`
+  各自带 `search.paths`（lib64 / lib64/hw / lib64/vndk）与 `permitted.paths`，
+  system 与 vendor 各带可见的 `sphal` 命名空间并互相 link，`/apex/<包>/lib64`
+  存在的包各出一个 `[apex/<包>]` section；`--apex-info` 另写
+  `<root>/apex/apex-info-list.xml`（从 `apex_manifest.json` 读 packageName）。
+  宿主实测：2 个分区 / 2 个 APEX 命名空间，输出结构合法。
+- Kotlin：`DemoSystem.linkerNamespaces()` 已接入 `attemptContainerBoot()`，
+  生成后同步写入 `system/etc/ld.config.txt`。

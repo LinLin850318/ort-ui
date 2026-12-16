@@ -536,6 +536,30 @@ object DemoSystem {
     }
 
     /**
+     * ldcfg：按盒子真实目录布局重写 linker 命名空间配置，并生成 apex-info-list.xml。
+     * 结果同时落到 linkerconfig/ld.config.txt 与 system/etc/ld.config.txt。
+     */
+    fun linkerNamespaces(context: Context, root: File, log: (String) -> Unit = {}): String {
+        val tool = exeFor(context, "ldcfg-arm64")
+        val out = File(root, "linkerconfig/ld.config.txt")
+        val p = ProcessBuilder(tool.absolutePath, root.absolutePath,
+                               "--out", out.absolutePath, "--apex-info")
+            .directory(root).redirectErrorStream(true).start()
+        val text = p.inputStream.bufferedReader().readText()
+        val code = p.waitFor()
+        text.lines().filter { it.isNotBlank() }.forEach { log("ldcfg $it") }
+        if (code == 0 && out.isFile) {
+            runCatching {
+                File(root, "system/etc/ld.config.txt").apply { parentFile?.mkdirs() }
+                    .writeText(out.readText())
+            }
+        }
+        val summary = "链接器命名空间：rc=$code " + text.lines().firstOrNull { it.contains("ld.config.txt") }
+        log(summary)
+        return summary
+    }
+
+    /**
      * sentry 自检：seccomp 用户态通知代答下，客机按 /system/... 打开盒子里的文件。
      * 返回一行摘要（通知/改写/代答计数来自 sentry --stats 的 stderr）。
      */
@@ -614,6 +638,7 @@ object DemoSystem {
         val hasZygote = File(root, "system/bin/app_process64").isFile ||
                         File(root, "system/bin/app_process").isFile
         val initResult = tryGuestInit(context, root, log)
+        val ldResult = runCatching { linkerNamespaces(context, root, log) }.getOrDefault("ldcfg 未执行")
         val sentryResult = runCatching { sentrySelfCheck(context, root, log) }.getOrDefault("sentry 未执行")
         val selinuxResult = runCatching { selinuxAudit(context, root, log) }.getOrDefault("selinux 未执行")
         val summary = "容器通道：init.rc 解析 rc=$code，" +
@@ -621,7 +646,7 @@ object DemoSystem {
             "；system/bin/init " + (if (hasInit) "在" else "缺") +
             "，app_process " + (if (hasZygote) "在" else "缺")
         log(summary)
-        return "系统已解包，用户态接续中。$summary；$initResult；$sentryResult；$selinuxResult"
+        return "系统已解包，用户态接续中。$summary；$initResult；$ldResult；$sentryResult；$selinuxResult"
     }
 
     /**

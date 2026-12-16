@@ -30,7 +30,7 @@ android {
         applicationId = "com.ortui.vm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 123
+        versionCode = 124
         versionName = "0.0.1"
         vectorDrawables.useSupportLibrary = true
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -125,6 +125,7 @@ android {
         jniLibs.keepDebugSymbols += "**/libsentry.so"
         jniLibs.keepDebugSymbols += "**/libselabel.so"
         jniLibs.keepDebugSymbols += "**/libboxprobe.so"
+        jniLibs.keepDebugSymbols += "**/libldcfg.so"
         jniLibs.keepDebugSymbols += "**/libzipinst.so"
         jniLibs.keepDebugSymbols += "**/libelfpat.so"
         jniLibs.keepDebugSymbols += "**/libimgfs.so"
