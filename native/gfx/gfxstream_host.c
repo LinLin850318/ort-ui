@@ -128,9 +128,16 @@ static int build_program(const char *vs, const char *fs)
 static AgSurface *g_surf = NULL;
 
 /* 在容器/宿主里跑之前先把「窗口」建起来：一张软表面 + 绑定成当前绘制目标 */
+static int g_surf_w = 0, g_surf_h = 0;
+
 int gfxstream_init(int w, int h)
 {
-    if (!g_surf) g_surf = ag_surface_new(w, h);
+    /* 常驻 daemon 可能被不同尺寸的 guest 连接复用：尺寸变了就换表面 */
+    if (!g_surf || g_surf_w != w || g_surf_h != h) {
+        if (g_surf) ag_surface_free(g_surf);
+        g_surf = ag_surface_new(w, h);
+        g_surf_w = w; g_surf_h = h;
+    }
     if (!g_surf) return -1;
     sg_bind_surface(g_surf);
     glViewport(0, 0, w, h);
@@ -140,6 +147,7 @@ int gfxstream_init(int w, int h)
 const void *gfxstream_surface(void) { return g_surf; }
 
 int gfxstream_replay(const uint8_t *stream, size_t len, const char *dump_path);
+int gfxstream_last_frames = 0, gfxstream_last_draws = 0;
 
 int gfxstream_replay(const uint8_t *stream, size_t len, const char *dump_path)
 {
@@ -271,6 +279,8 @@ done:
     glFinish();
     if (dump_path) dump_png(dump_path, g.width, g.height);
     if (gfxstream_getenv_fb()) ag_present(g_surf);
+    gfxstream_last_frames = frames;
+    gfxstream_last_draws = draws;
     printf("[asg] replayed: frames=%d draws=%d\n", frames, draws);
     return frames > 0 ? 0 : -3;
 }

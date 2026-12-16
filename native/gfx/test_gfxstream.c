@@ -3,6 +3,10 @@
 #include <string.h>
 #include <stdint.h>
 #include "gfxstream_proto.h"
+#include <unistd.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 
 int gfxstream_replay(const uint8_t *, size_t, const char *);
 
@@ -67,6 +71,36 @@ int main(int argc, char **argv)
     off = asg_put(buf, sizeof buf, off, OP_FINISH, NULL, 0);
 
     printf("[test] stream %zu bytes\n", off);
+    /* --sock <path>：不本地回放，把命令流发给宿主 gfxstreamd（跨进程路径） */
+    if (argc >= 3 && !strcmp(argv[1], "--sock")) {
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd < 0) { perror("socket"); return 1; }
+        struct sockaddr_un a;
+        memset(&a, 0, sizeof a);
+        a.sun_family = AF_UNIX;
+        snprintf(a.sun_path, sizeof a.sun_path, "%s", argv[2]);
+        if (connect(fd, (struct sockaddr *)&a, sizeof a) != 0) {
+            fprintf(stderr, "[test] 连不上 %s: %s\n", argv[2], strerror(errno));
+            close(fd);
+            return 1;
+        }
+        uint32_t len = (uint32_t)off;
+        if (write(fd, &len, 4) != 4 ||
+            write(fd, buf, off) != (ssize_t)off) {
+            fprintf(stderr, "[test] 发送失败\n");
+            close(fd);
+            return 1;
+        }
+        int32_t rep[3] = { -99, 0, 0 };
+        if (read(fd, rep, sizeof rep) != (ssize_t)sizeof rep) {
+            fprintf(stderr, "[test] 没收到宿主应答\n");
+            close(fd);
+            return 1;
+        }
+        close(fd);
+        printf("[test] 宿主回放 rc=%d frames=%d draws=%d\n", rep[0], rep[1], rep[2]);
+        return rep[0];
+    }
     int rc = gfxstream_replay(buf, off, argv[1] ? argv[1] : "gfxstream_out.ppm");
     printf("[test] replay rc=%d (0=ok)\n", rc);
     return rc;

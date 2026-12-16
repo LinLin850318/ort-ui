@@ -42,3 +42,12 @@ ORTUI_FB=quad.fb ORTUI_FB_SIZE=320x200 ./test_quad
 
 - `gfxstream_host.c` + `gfxstream_proto.h`：gfxstream 的 ASG 命令流子集在本进程内重放（`SET_WINDOW_SIZE / CREATE_CONTEXT / CREATE_SURFACE / UPLOAD_TEXTURE / SET_SHADERS / DRAW_QUAD / SWAP`），后端直接是自研软件 GL。`test_gfxstream.c` 编出一段含纹理、分支、循环的片元着色器命令流，回放后导出 PPM。
 - 修 `glsl_vm.c` 的词法：`+= -= *= /=` 之前**没有合并成一个 token**，`a += 0.1` 被拆成 `a + = 0.1`，LHS 永不写回，导致所有累加类着色器结果恒为 0（`for` 循环形同空转）。修好后 `for-unroll` = 0.8、`for-floati` = 0.6、嵌套 `for + if` = 0.5，与手算一致；`test_glsl.c` 是这组回归用例。
+
+## vc125 补充：gfxstream 跨进程（guest 录制 → host 重放）
+
+- `gfxstreamd.c`：宿主端 daemon，`--sock <路径> --fb <ppm> [--once]` 监听 Unix 域套接字；
+  协议 `u32 len` + ASG 流 → 应答 `i32 rc + u32 frames + u32 draws`。解码后走自研软 GL 出帧并导 PPM。
+- `gfxstream_host.c`：表面尺寸变化时重建软表面（daemon 可被不同尺寸连接复用），并导出 `gfxstream_last_frames/draws`。
+- `test_gfxstream.c`：新增 `--sock <路径>` 模式，把同一段带纹理/分支/循环着色器的命令流发给宿主。
+- 宿主实测：daemon 启动后 `test_gfxstream --sock /tmp/gsd.sock` 返回 `rc=0 frames=1 draws=1`，`/tmp/gsd.ppm` 230KB。
+- Kotlin：`gfxStackSelfTest()` 在原来的进程内回放后追加跨进程项（`gfxstream_sock=PASS/FAIL`）。

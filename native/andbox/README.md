@@ -162,3 +162,6 @@ inode 布局（FLAT_PLAIN / FLAT_INLINE）和 lz4 压缩簇。
   宿主实测：2 个分区 / 2 个 APEX 命名空间，输出结构合法。
 - Kotlin：`DemoSystem.linkerNamespaces()` 已接入 `attemptContainerBoot()`，
   生成后同步写入 `system/etc/ld.config.txt`。
+
+## vc125 进展
+- `native/gfx/gfxstreamd.c` + `gfxstream_selftest` 的 `--sock` 模式：gfxstream 命令流改为可跨进程（Unix 域套接字）发送给宿主重放；`libgfxstreamd.so` 入 jniLibs，`gfxStackSelfTest()` 增加 `gfxstream_sock` 项。

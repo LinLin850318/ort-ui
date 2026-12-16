@@ -943,6 +943,31 @@ object DemoSystem {
         val (rcS, outS) = runOne("gfxstream_selftest", listOf(ppm.absolutePath))
         log("gfxstream rc=$rcS ${outS.trim().lines().lastOrNull() ?: ""}")
 
+        /* gfxstream 跨进程：宿主 gfxstreamd 监听套接字，客机自检程序 --sock 发 ASG 命令流。
+         * 对应 AndVM 的 guest EGL 录制 → host gfxstream 后端重放 的进程边界。 */
+        var rcSock = -1
+        val sock = File(root, "dev/gfxstream.sock")
+        sock.parentFile?.mkdirs()
+        sock.delete()
+        val sockPpm = File(baseDir(context), "gfxstream_sock.ppm")
+        sockPpm.delete()
+        runCatching {
+            val dExe = exeFor(context, "gfxstreamd-arm64")
+            val d = ProcessBuilder(dExe.absolutePath, "--sock", sock.absolutePath,
+                                   "--fb", sockPpm.absolutePath, "--once")
+                .directory(root).redirectErrorStream(true)
+                .apply { environment()["LD_LIBRARY_PATH"] = lib.absolutePath }
+                .start()
+            var waited = 0
+            while (!sock.exists() && waited < 80) { Thread.sleep(25); waited++ }
+            val (rcC, outC) = runOne("gfxstream_selftest", listOf("--sock", sock.absolutePath))
+            val dOut = d.inputStream.bufferedReader().readText()
+            d.waitFor()
+            rcSock = rcC
+            log("gfxstream 跨进程 rc=$rcC ${outC.trim().lines().lastOrNull() ?: ""}")
+            log("gfxstreamd ${dOut.trim().lines().lastOrNull() ?: ""}")
+        }.onFailure { log("gfxstream 跨进程未完成：${it.message}") }
+
         /* 合成器：把两块 gralloc buffer 摆成两层，present 后 capture 回读 */
         val grallocSo = File(lib, "gralloc.ortui.so").absolutePath
         val hwcPpm = File(baseDir(context), "hwc_out.ppm").absolutePath
@@ -956,9 +981,10 @@ object DemoSystem {
         log("图形栈自检：gralloc=${if (rcG == 0) "PASS" else "FAIL"} " +
             "binder=${if (rcB == 0) "PASS" else "FAIL"} " +
             "gfxstream=${if (rcS == 0) "PASS" else "FAIL"} " +
+            "gfxstream_sock=${if (rcSock == 0) "PASS" else "FAIL"} " +
             "hwc=${if (rcH == 0) "PASS" else "FAIL"} " +
             "sf_bridge=${if (rcF == 0) "PASS" else "FAIL"}")
-        if (rcG != 0 || rcB != 0 || rcS != 0 || rcH != 0 || rcF != 0) {
+        if (rcG != 0 || rcB != 0 || rcS != 0 || rcSock != 0 || rcH != 0 || rcF != 0) {
             val detail = (outG + outB + outS + outH + outF).trim().lines().takeLast(8).joinToString("\n")
             if (detail.isNotBlank()) log(detail)
         }
