@@ -270,6 +270,15 @@ int gfxstream_replay(const uint8_t *stream, size_t len, const char *dump_path)
             break;
         case OP_FINISH:
             goto done;
+        case OP_CLEAR: {
+            uint32_t c = plen >= 4 ? *(const uint32_t *)p : 0;
+            float r = ((c >> 16) & 0xFF) / 255.0f, gg = ((c >> 8) & 0xFF) / 255.0f;
+            float b = (c & 0xFF) / 255.0f, a = ((c >> 24) & 0xFF) / 255.0f;
+            glClearColor(r, gg, b, a);
+            glClear(0x4000 /* GL_COLOR_BUFFER_BIT */);
+            printf("[asg] clear color=%08x\n", c);
+            break;
+        }
         default:
             printf("[asg] unknown op %u (%u bytes), skipped\n", op, plen);
             break;

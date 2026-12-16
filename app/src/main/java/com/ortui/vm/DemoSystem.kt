@@ -811,7 +811,7 @@ object DemoSystem {
         installFonts(context, root, log)
         runCatching {
             val lib = File(root, "system/lib64").apply { mkdirs() }
-            for (name in listOf("libEGL.so", "libGLESv2.so")) {
+            for (name in listOf("libEGL.so", "libGLESv2.so", "libgfxenc.so")) {
                 val dst = File(lib, name)
                 context.assets.open("andbox/$name").use { ins ->
                     FileOutputStream(dst).use { out -> ins.copyTo(out, 1 shl 16) }
@@ -832,6 +832,7 @@ object DemoSystem {
                                "gralloc_selftest-arm64" to "gralloc_selftest",
                                "binder_selftest-arm64" to "binder_selftest",
                                "gfxstream_selftest-arm64" to "gfxstream_selftest",
+                               "gfxenc_selftest-arm64" to "gfxenc_selftest",
                                "hwc_selftest-arm64" to "hwc_selftest",
                                "sf_selftest-arm64" to "sf_selftest")) {
                 val dst = File(bin, name.second)
@@ -840,7 +841,7 @@ object DemoSystem {
                 }
                 dst.setExecutable(true, false)
             }
-            log("软件 GL + HAL 栈就位：libEGL/libGLESv2 + gralloc/binder/hwcomposer/sf_bridge + 五个自检")
+            log("软件 GL + 录制库 + HAL 栈就位：libEGL/libGLESv2/libgfxenc + gralloc/binder/hwcomposer/sf_bridge")
         }
     }
 
@@ -918,7 +919,8 @@ object DemoSystem {
         val bin = File(root, "system/bin")
         val lib = File(root, "system/lib64")
 
-        fun runOne(name: String, args: List<String> = emptyList()): Pair<Int, String> {
+        fun runOne(name: String, args: List<String> = emptyList(),
+                   env: Map<String, String> = emptyMap()): Pair<Int, String> {
             val exe = File(bin, name)
             if (!exe.isFile) return -1 to "$name 缺失"
             val cmd = mutableListOf(exe.absolutePath)
@@ -926,7 +928,10 @@ object DemoSystem {
             val p = ProcessBuilder(cmd)
                 .directory(root)
                 .redirectErrorStream(true)
-                .apply { environment()["LD_LIBRARY_PATH"] = lib.absolutePath }
+                .apply {
+                    environment()["LD_LIBRARY_PATH"] = lib.absolutePath
+                    for ((k, v) in env) environment()[k] = v
+                }
                 .start()
             val text = p.inputStream.bufferedReader().readText()
             return p.waitFor() to text
@@ -968,6 +973,30 @@ object DemoSystem {
             log("gfxstreamd ${dOut.trim().lines().lastOrNull() ?: ""}")
         }.onFailure { log("gfxstream 跨进程未完成：${it.message}") }
 
+        /* 客机 EGL/GLES2 录制库 libgfxenc.so：gfxenc_selftest 按标准 EGL/GLES 调用录一帧，
+         * SwapBuffers 时经 GFXSTREAM_SOCK 发给第二个 gfxstreamd 重放（AndVM guest_egl/gles2_enc 对位）。 */
+        var rcEnc = -1
+        val sock2 = File(root, "dev/gfxenc.sock")
+        sock2.delete()
+        val encPpm = File(baseDir(context), "gfxenc_sock.ppm")
+        encPpm.delete()
+        runCatching {
+            val dExe = exeFor(context, "gfxstreamd-arm64")
+            val d2 = ProcessBuilder(dExe.absolutePath, "--sock", sock2.absolutePath,
+                                    "--fb", encPpm.absolutePath, "--once")
+                .directory(root).redirectErrorStream(true)
+                .apply { environment()["LD_LIBRARY_PATH"] = lib.absolutePath }
+                .start()
+            var waited = 0
+            while (!sock2.exists() && waited < 80) { Thread.sleep(25); waited++ }
+            val (rcE, outE) = runOne("gfxenc_selftest", env = mapOf("GFXSTREAM_SOCK" to sock2.absolutePath))
+            val d2Out = d2.inputStream.bufferedReader().readText()
+            d2.waitFor()
+            rcEnc = rcE
+            log("gfxenc 录制库 rc=$rcE ${outE.trim().lines().lastOrNull() ?: ""}")
+            log("gfxstreamd(enc) ${d2Out.trim().lines().lastOrNull() ?: ""}")
+        }.onFailure { log("gfxenc 录制库未完成：${it.message}") }
+
         /* 合成器：把两块 gralloc buffer 摆成两层，present 后 capture 回读 */
         val grallocSo = File(lib, "gralloc.ortui.so").absolutePath
         val hwcPpm = File(baseDir(context), "hwc_out.ppm").absolutePath
@@ -982,9 +1011,10 @@ object DemoSystem {
             "binder=${if (rcB == 0) "PASS" else "FAIL"} " +
             "gfxstream=${if (rcS == 0) "PASS" else "FAIL"} " +
             "gfxstream_sock=${if (rcSock == 0) "PASS" else "FAIL"} " +
+            "gfxenc=${if (rcEnc == 0) "PASS" else "FAIL"} " +
             "hwc=${if (rcH == 0) "PASS" else "FAIL"} " +
             "sf_bridge=${if (rcF == 0) "PASS" else "FAIL"}")
-        if (rcG != 0 || rcB != 0 || rcS != 0 || rcSock != 0 || rcH != 0 || rcF != 0) {
+        if (rcG != 0 || rcB != 0 || rcS != 0 || rcSock != 0 || rcEnc != 0 || rcH != 0 || rcF != 0) {
             val detail = (outG + outB + outS + outH + outF).trim().lines().takeLast(8).joinToString("\n")
             if (detail.isNotBlank()) log(detail)
         }

@@ -25,6 +25,7 @@ enum {
     OP_SWAP            = 8,   /* - */
     OP_SIMPLE_STRING   = 9,   /* i32 len, utf8（"gl-version"/"host-features" 之类，直接忽略） */
     OP_FINISH          = 10,  /* - */
+    OP_CLEAR           = 11,  /* u32 颜色 0xAARRGGBB（glClearColor + glClear 的录制） */
 };
 
 /* 编码 helper：给 guest 侧 / 测试用 */
