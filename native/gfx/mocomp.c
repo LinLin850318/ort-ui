@@ -75,6 +75,7 @@ typedef struct {
     int bus_up;
     int bins;
     char font_path[256];
+    int quick[4];
 } RomInfo;
 
 static void prop_get(const char *base, const char *key, char *out, size_t n)
@@ -137,6 +138,16 @@ static void read_rom(const char *base, RomInfo *ri)
         FILE *f = fopen(p, "rb");
         if (f) { fclose(f); snprintf(ri->font_path, sizeof ri->font_path, "%s", fcand[i]); break; }
     }
+    for (int i = 0; i < 4; i++) {
+        char qp[512], val[16];
+        snprintf(qp, sizeof qp, "%s/data/local/tmp/quick%d", base, i);
+        ri->quick[i] = i < 2 ? 1 : 0;   /* WLAN/蓝牙默认开，深色/护眼默认关 */
+        FILE *qf = fopen(qp, "r");
+        if (qf) {
+            if (fgets(val, sizeof val, qf)) ri->quick[i] = atoi(val);
+            fclose(qf);
+        }
+    }
 }
 
 /* ---------------- 版面 ---------------- */
@@ -150,6 +161,18 @@ static void status_bar(FB *fb, Font *f, Font *f2, RomInfo *ri)
     round_rect(fb, bx + 4, by + 4, 32, 16, 5, 255, 255, 255, 235);
     draw_text(fb, f, f2, bx - 12, top + 8, 30, 255, 255, 255, 235, 2, "92%");
     (void)ri;
+}
+
+/* 整帧压暗：弹出面板/菜单时让底下的桌面退到后面 */
+static void darken(FB *fb, int keep_pct)
+{
+    size_t n = (size_t)fb->w * fb->h;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char *q = fb->px + i * 3;
+        q[0] = (unsigned char)(q[0] * keep_pct / 255);
+        q[1] = (unsigned char)(q[1] * keep_pct / 255);
+        q[2] = (unsigned char)(q[2] * keep_pct / 255);
+    }
 }
 
 static void wallpaper(FB *fb)
@@ -290,6 +313,135 @@ static void settings_page(FB *fb, Font *f, Font *f2, RomInfo *ri)
 
 /* ---------------- 窗口合成 ---------------- */
 
+/* ---------------- 通知下拉 ---------------- */
+
+#define PANEL_H 1180
+#define PANEL_QN 4
+
+static const char *kQuick[PANEL_QN] = {"WLAN", "蓝牙", "深色", "护眼"};
+
+/* 面板开合与快捷开关状态都落在盒子里，宿主只负责把点击转过来 */
+static void panel_paint(FB *fb, Font *f, Font *f2, RomInfo *ri)
+{
+    /* 桌面压暗，再盖一层从顶部拉下来的面板 */
+    darken(fb, 190);
+    int pw = fb->w - 40, px = 20, ph = PANEL_H;
+    vgrad(fb, px, 0, pw, ph, 16, 28, 38, 26, 46, 58);
+    round_rect(fb, px, ph - 90, pw, 90, 44, 26, 46, 58, 255);
+    round_stroke(fb, px, 0, pw, ph, 0, 0, 0, 0, 0, 0);
+
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    static const char *wd[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+    char big[64];
+    snprintf(big, sizeof big, "%02d:%02d", tm.tm_hour, tm.tm_min);
+    draw_text(fb, f, f2, fb->w / 2, 190, 110, 255, 255, 255, 245, 1, big);
+    snprintf(big, sizeof big, "%d月%d日 %s", tm.tm_mon + 1, tm.tm_mday, wd[tm.tm_wday % 7]);
+    draw_text(fb, f, f2, fb->w / 2, 256, 32, 206, 226, 236, 210, 1, big);
+
+    for (int i = 0; i < PANEL_QN; i++) {
+        int cw = (pw - 80) / PANEL_QN;
+        int bx = px + 40 + i * cw;
+        int on = ri->quick[i];
+        round_rect(fb, bx, 340, cw - 20, 150, 40,
+                   on ? 74 : 46, on ? 196 : 62, on ? 210 : 76, on ? 245 : 220);
+        draw_text(fb, f, f2, bx + (cw - 20) / 2, 420, 34,
+                  22, 32, 40, on ? 250 : 210, 1, kQuick[i]);
+    }
+
+    round_rect(fb, px + 40, 560, pw - 80, 250, 40, 255, 255, 255, 28);
+    draw_text(fb, f, f2, px + 84, 626, 32, 255, 255, 255, 240, 0, "容器已就绪");
+    draw_text(fb, f, f2, px + 84, 676, 26, 208, 226, 236, 205, 0,
+              "andbox-init 已接管系统程序，binder 走宿主总线");
+    draw_text(fb, f, f2, px + 84, 716, 26, 208, 226, 236, 205, 0,
+              "当前窗口：应用进程由 mocomp 合成");
+    char foot[64];
+    snprintf(foot, sizeof foot, "客机运行中 · %d 个系统程序", ri->bins);
+    draw_text(fb, f, f2, px + 84, 762, 24, 160, 190, 208, 180, 0, foot);
+
+    round_rect(fb, px + 40, 840, pw - 80, 230, 40, 255, 255, 255, 28);
+    draw_text(fb, f, f2, px + 84, 906, 32, 255, 255, 255, 240, 0, "图形栈");
+    draw_text(fb, f, f2, px + 84, 956, 26, 208, 226, 236, 205, 0,
+              "软件渲染出帧，不依赖 GPU / EGL");
+    draw_text(fb, f, f2, px + 84, 996, 26, 208, 226, 236, 205, 0,
+              "点击命中全部由客机进程判定");
+
+    round_rect(fb, fb->w / 2 - 80, ph - 56, 160, 14, 7, 255, 255, 255, 90);
+    (void)ri;
+}
+
+/* 快捷开关矩形，点击判定与绘制共用一套几何 */
+static void quick_box(int w, int i, int *bx, int *bw)
+{
+    int pw = w - 40, cw = (pw - 80) / PANEL_QN;
+    *bx = 20 + 40 + i * cw;
+    *bw = cw - 20;
+}
+
+static int quick_hit(int w, int x, int y)
+{
+    if (y < 340 || y > 490) return -1;
+    for (int i = 0; i < PANEL_QN; i++) {
+        int bx, bw;
+        quick_box(w, i, &bx, &bw);
+        if (x >= bx && x <= bx + bw) return i;
+    }
+    return -1;
+}
+
+/* ---------------- 长按菜单 ---------------- */
+
+#define MENU_W_INSET 90
+#define MENU_Y 760
+#define MENU_ROWH 108
+
+static void menu_geom(int w, int h, int *mx, int *mw, int *my, int *mh)
+{
+    *mx = MENU_W_INSET;
+    *mw = w - MENU_W_INSET * 2;
+    *mh = 250 + MENU_ROWH * 3 + 40;
+    *my = (h - *mh) / 2;          /* 竖着居中，别吊在半空 */
+    if (*my < 200) *my = 200;
+}
+
+static void menu_paint(FB *fb, Font *f, Font *f2, const AppIcon *a)
+{
+    darken(fb, 186);
+    int mx, mw, my, mh;
+    menu_geom(fb->w, fb->h, &mx, &mw, &my, &mh);
+    round_rect(fb, mx, my, mw, mh, 48, 30, 44, 56, 250);
+    round_stroke(fb, mx, my, mw, mh, 48, 2, 255, 255, 255, 30);
+    round_rect(fb, mx + 48, my + 44, 108, 108, 30, a->r, a->g, a->b, 245);
+    draw_text(fb, f, f2, mx + 102, my + 44 + 74, 56, 255, 255, 255, 245, 1, a->glyph);
+    draw_text(fb, f, f2, mx + 186, my + 106, 40, 255, 255, 255, 240, 0, a->name);
+    char sub[96];
+    snprintf(sub, sizeof sub, "客机应用 · %s", a->key);
+    draw_text(fb, f, f2, mx + 186, my + 156, 24, 190, 210, 220, 190, 0, sub);
+
+    static const char *items[3] = {"打开", "应用信息", "取消"};
+    for (int i = 0; i < 3; i++) {
+        int y = my + 210 + i * MENU_ROWH;
+        int hot = i == 0;
+        round_rect(fb, mx + 40, y, mw - 80, MENU_ROWH - 20, 28,
+                   hot ? 60 : 40, hot ? 150 : 54, hot ? 190 : 68, hot ? 235 : 200);
+        draw_text(fb, f, f2, mx + mw / 2, y + 62, 34,
+                  240, 248, 252, hot ? 250 : 225, 1, items[i]);
+    }
+}
+
+static int menu_item_hit(int w, int h, int x, int y)
+{
+    int mx, mw, my, mh;
+    menu_geom(w, h, &mx, &mw, &my, &mh);
+    if (x < mx || x > mx + mw) return -2;   /* 点菜单外 */
+    for (int i = 0; i < 3; i++) {
+        int yy = my + 210 + i * MENU_ROWH;
+        if (y >= yy && y <= yy + MENU_ROWH - 20) return i;
+    }
+    return -2;
+}
+
 static void composite_window(FB *fb, Font *f, Font *f2, const FB *win, const char *title)
 {
     int ww = fb->w - WIN_X * 2;
@@ -384,16 +536,32 @@ static void read_state(const char *root, const char *name, char *out, size_t n)
     fclose(f);
 }
 
-static void remember_app(const char *root, const char *key)
+static void write_state(const char *root, const char *name, const char *val)
 {
     char p[512];
     snprintf(p, sizeof p, "%s/data/local/tmp", root);
     mkdir_p(p);
-    snprintf(p, sizeof p, "%s/data/local/tmp/current_app", root);
+    snprintf(p, sizeof p, "%s/data/local/tmp/%s", root, name);
     FILE *f = fopen(p, "w");
     if (!f) return;
-    fprintf(f, "%s\n", key ? key : "");
+    fprintf(f, "%s\n", val ? val : "");
     fclose(f);
+}
+
+static void remember_app(const char *root, const char *key) { write_state(root, "current_app", key); }
+
+static const AppIcon *find_app(const char *key)
+{
+    for (int i = 0; i < NAPPS; i++)
+        if (!strcmp(kApps[i].key, key)) return &kApps[i];
+    return NULL;
+}
+
+static const char *name_of(const char *key)
+{
+    for (int i = 0; i < NAPPS; i++)
+        if (!strcmp(kApps[i].key, key)) return kApps[i].name;
+    return key;
 }
 
 int main(int argc, char **argv)
@@ -408,15 +576,64 @@ int main(int argc, char **argv)
     const char *winpath = arg_val(argc, argv, "--window", NULL);
     const char *title = arg_val(argc, argv, "--title", NULL);
     const char *fontov = arg_val(argc, argv, "--font", NULL);
+    const char *longpress = arg_val(argc, argv, "--longpress", NULL);
+    const char *panel_arg = arg_val(argc, argv, "--panel", NULL);
 
     int w = 1080, h = 2400;
     if (sscanf(size, "%dx%d", &w, &h) != 2 || w < 64 || h < 64) { w = 1080; h = 2400; }
     if ((long)w * h > 4096L * 4096L) { w = 1080; h = 2400; }
 
+    /* 长按：只判图标，命中就把菜单状态写进盒子，宿主再出一帧 */
+    if (longpress) {
+        int lx = 0, ly = 0;
+        if (sscanf(longpress, "%d,%d", &lx, &ly) == 2) {
+            const AppIcon *a = hit_icon(w, h, lx, ly);
+            if (a) {
+                write_state(root, "menu_key", a->key);
+                printf("HIT:menu:%s:%s\n", a->key, a->name);
+            } else {
+                printf("HIT::\n");
+            }
+        }
+        return 0;
+    }
+
     /* 只判定点击：不出帧，把命中结果打给宿主，由宿主去起对应的客机应用 */
     if (click) {
         int cx = 0, cy = 0;
         if (sscanf(click, "%d,%d", &cx, &cy) == 2) {
+            char mk[64], pn[64];
+            read_state(root, "menu_key", mk, sizeof mk);
+            if (mk[0]) {
+                int it = menu_item_hit(w, h, cx, cy);
+                write_state(root, "menu_key", "");
+                if (it == 0) { write_state(root, "current_app", mk); printf("HIT:%s:%s\n", mk, name_of(mk)); }
+                else if (it == 1) printf("HIT:info:%s\n", mk);
+                else printf("HIT:back:\n");
+                return 0;
+            }
+            read_state(root, "panel", pn, sizeof pn);
+            if (pn[0]) {
+                int qi = quick_hit(w, cx, cy);
+                if (qi >= 0) {
+                    char qname[32], v[16];
+                    snprintf(qname, sizeof qname, "quick%d", qi);
+                    read_state(root, qname, v, sizeof v);
+                    if (!v[0]) snprintf(v, sizeof v, "0");
+                    write_state(root, qname, atoi(v) ? "0" : "1");
+                    printf("HIT:toggle:%d\n", qi);
+                } else {
+                    write_state(root, "panel", "");
+                    printf("HIT:back:\n");
+                }
+                return 0;
+            }
+            /* 状态栏那一条：下拉通知中心 */
+            if (cy < 110) {
+                write_state(root, "panel", "notify");
+                printf("HIT:notify:\n");
+                return 0;
+            }
             /* 已经开了窗口时，先按窗口的坐标系判：标题栏→返回，
              * 内容区→把窗口内坐标交给应用进程自己去解释。 */
             char cur[64];
@@ -501,6 +718,22 @@ int main(int argc, char **argv)
         } else {
             fprintf(stderr, "mocomp: 窗口帧读不出来 %s\n", winpath);
         }
+    }
+
+    /* 长按菜单：状态在盒子里，谁都能读到，不必宿主记 */
+    {
+        char mk[64];
+        read_state(root, "menu_key", mk, sizeof mk);
+        const AppIcon *ma = mk[0] ? find_app(mk) : NULL;
+        if (ma) menu_paint(&fb, &f, &f2, ma);
+    }
+
+    /* 通知中心：从顶部拉下来的一层，盖在桌面（和应用窗口）之上 */
+    {
+        char pn[64];
+        read_state(root, "panel", pn, sizeof pn);
+        int show = (panel_arg && !strcmp(panel_arg, "notify")) || pn[0];
+        if (show) panel_paint(&fb, &f, &f2, &ri);
     }
 
     write_ppm(out, &fb);

@@ -141,8 +141,59 @@ object DemoSystem {
         }.getOrElse { "" to "" }
     }
 
+    /** 长按：客机进程判命中的图标，把菜单状态写进盒子，再出一帧带菜单的桌面。 */
+    fun longPressGuest(context: Context, root: File, x: Int, y: Int,
+                       size: String = "1080x2400"): Pair<String, String> {
+        val exe = exeFor(context, "mocomp-arm64")
+        if (!exe.isFile) return "" to ""
+        return runCatching {
+            val p = ProcessBuilder(exe.absolutePath, "--root", root.absolutePath,
+                "--size", size, "--longpress", "$x,$y")
+                .directory(root).redirectErrorStream(true).start()
+            val out = p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            val m = Regex("HIT:menu:([a-z]+):(.*)").find(out)
+            if (m != null) m.groupValues[1] to m.groupValues[2].trim() else "" to ""
+        }.getOrElse { "" to "" }
+    }
+
+    /** 通知中心：从顶部拉下来的一层，画在桌面之上。 */
+    fun renderPanel(context: Context, root: File, size: String = "1080x2400",
+                    log: (String) -> Unit = {}): Bitmap? =
+        renderShell(context, root, size, listOf("--panel", "notify"), "frame_panel.ppm", log)
+
+    /** 只出一帧桌面（含盒子里当前写下的菜单状态）。 */
+    fun renderHome(context: Context, root: File, size: String = "1080x2400",
+                   log: (String) -> Unit = {}): Bitmap? =
+        renderShell(context, root, size, emptyList(), "frame_home.ppm", log)
+
+    /** 跑一次 mocomp 出帧：宿主只递参数，画面由客机进程画。 */
+    private fun renderShell(context: Context, root: File, size: String,
+                            extra: List<String>, outName: String,
+                            log: (String) -> Unit): Bitmap? {
+        val exe = exeFor(context, "mocomp-arm64")
+        if (!exe.isFile) { log("缺少客机合成器 mocomp"); return null }
+        val out = File(baseDir(context), outName)
+        val args = mutableListOf(exe.absolutePath, "--root", root.absolutePath,
+            "--size", size, "--out", out.absolutePath)
+        args += extra
+        fontArg(root)?.let { args += listOf("--font", it.absolutePath) }
+        return runCatching {
+            val p = ProcessBuilder(args).directory(root).redirectErrorStream(true).start()
+            val text = p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            text.lines().filter { it.contains("mocomp") }.takeLast(3).forEach(log)
+            if (!out.isFile) return@runCatching null
+            decodePpm(out)
+        }.getOrElse { e ->
+            log("出帧失败：${e.message}")
+            null
+        }
+    }
+
     private fun fontArg(root: File): File? =
-        File(root, "system/fonts/DroidSansFallbackFull.ttf").takeIf { it.isFile && it.length() > 100_000 }
+        File(root, "system/fonts/DroidSansFallbackFull.ttf")
+            .takeIf { it.isFile && it.length() > 100_000 }
 
     private fun parseSize(size: String, defW: Int = 1080, defH: Int = 2400): Pair<Int, Int> {
         val m = Regex("(\\d+)x(\\d+)").find(size)

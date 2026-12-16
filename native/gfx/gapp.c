@@ -17,6 +17,7 @@
 #include <time.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 
 #include "seccomp_guard.h"
 #include "gfxkit.h"
@@ -206,14 +207,19 @@ static void app_calc(FB *fb, Font *f, Font *f2, const char *expr)
               "键位命中由客机进程自己判定，算式存在盒子里");
 }
 
-static void app_clock(FB *fb, Font *f, Font *f2)
+static void app_clock(FB *fb, Font *f, Font *f2, const char *root)
 {
     vgrad(fb, 0, 0, fb->w, fb->h, 10, 20, 28, 26, 52, 60);
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
+    char mode[16];
+    state_get(root, "clock_mode", "24", mode, sizeof mode);
+    int h12 = !strcmp(mode, "12");
+    int hh = tm.tm_hour;
+    if (h12) { hh = hh % 12; if (hh == 0) hh = 12; }
     char big[16], sec[8], date[80];
-    snprintf(big, sizeof big, "%02d:%02d", tm.tm_hour, tm.tm_min);
+    snprintf(big, sizeof big, "%02d:%02d", hh, tm.tm_min);
     snprintf(sec, sizeof sec, ":%02d", tm.tm_sec);
     static const char *wd[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
     snprintf(date, sizeof date, "%d年%d月%d日 %s", tm.tm_year + 1900, tm.tm_mon + 1,
@@ -222,54 +228,179 @@ static void app_clock(FB *fb, Font *f, Font *f2)
     draw_text(fb, f, f2, fb->w / 2 + 180, fb->h / 2 + 60, 60, 160, 210, 220, 220, 0, sec);
     draw_text(fb, f, f2, fb->w / 2, fb->h / 2 + 120, 40, 200, 224, 232, 215, 1, date);
     draw_text(fb, f, f2, fb->w / 2, fb->h / 2 + 200, 26, 150, 180, 190, 180, 1,
-              "时间取自客机进程的 localtime");
+              h12 ? "12 小时制 · 点屏幕切 24 小时" : "24 小时制 · 点屏幕切 12 小时");
 }
 
-static void app_files(FB *fb, Font *f, Font *f2, const char *root)
+#define ROW_Y0 260
+#define ROW_H 108
+
+/* 把当前路径限制在客机根里：不允许 ".." 一路退到外面 */
+static void sane_path(const char *in, char *out, size_t n)
+{
+    snprintf(out, n, "%s", in && in[0] ? in : "/");
+    int depth = 0;
+    char tmp[512];
+    snprintf(tmp, sizeof tmp, "%s", out);
+    char *p = tmp;
+    char res[512] = "/";
+    size_t rl = 1;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        char seg[128];
+        size_t si = 0;
+        while (*p && *p != '/' && si + 1 < sizeof seg) seg[si++] = *p++;
+        seg[si] = 0;
+        if (!strcmp(seg, ".")) continue;
+        if (!strcmp(seg, "..")) {
+            while (rl > 1 && res[rl - 1] != '/') rl--;
+            if (rl > 1) rl--;
+            res[rl] = 0;
+            continue;
+        }
+        if (rl > 1) res[rl++] = '/';
+        for (size_t k = 0; seg[k] && rl + 1 < sizeof res; k++) res[rl++] = seg[k];
+        res[rl] = 0;
+        depth++;
+    }
+    snprintf(out, n, "%s", res);
+    (void)depth;
+}
+
+static void app_files(FB *fb, Font *f, Font *f2, const char *root, const char *dir)
 {
     vgrad(fb, 0, 0, fb->w, fb->h, BG_R, BG_G, BG_B, 24, 38, 48);
-    draw_text(fb, f, f2, 60, 120, 40, 255, 255, 255, 245, 0, "客机文件");
-    char p[512];
-    snprintf(p, sizeof p, "%s/system", root);
+    draw_text(fb, f, f2, 56, 110, 38, 255, 255, 255, 245, 0, "客机文件");
+    draw_text(fb, f, f2, 56, 168, 26, 150, 180, 192, 205, 0, dir);
+
+    char p[600];
+    snprintf(p, sizeof p, "%s%s", root, dir);
     DIR *d = opendir(p);
     int n = 0;
+    int at_root = !strcmp(dir, "/");
+    if (!at_root) {
+        round_rect(fb, 56, ROW_Y0 - 62, fb->w - 112, 96, 26, 255, 255, 255, 22);
+        draw_text(fb, f, f2, 92, ROW_Y0, 32, 236, 244, 248, 235, 0, "..  上一层");
+        n++;
+    }
     if (d) {
         struct dirent *e;
-        while ((e = readdir(d)) && n < 12) {
+        while ((e = readdir(d)) && n < 11) {
             if (e->d_name[0] == '.') continue;
             char full[900];
             snprintf(full, sizeof full, "%s/%s", p, e->d_name);
             struct stat st;
             int isdir = (stat(full, &st) == 0 && S_ISDIR(st.st_mode));
-            int y = 220 + n * 108;
-            round_rect(fb, 60, y - 62, fb->w - 120, 96, 26, 255, 255, 255, 22);
-            draw_text(fb, f, f2, 96, y, 32, 236, 244, 248, 235, 0, e->d_name);
-            draw_text(fb, f, f2, fb->w - 96, y, 28, 150, 176, 188, 200, 2,
-                      isdir ? "目录" : "文件");
+            int y = ROW_Y0 + n * ROW_H;
+            round_rect(fb, 56, y - 62, fb->w - 112, 96, 26, 255, 255, 255, 22);
+            draw_text(fb, f, f2, 92, y, 32, 236, 244, 248, 235, 0, e->d_name);
+            draw_text(fb, f, f2, fb->w - 92, y, 28, 150, 176, 188, 200, 2,
+                      isdir ? "目录 ›" : "文件");
             n++;
         }
         closedir(d);
     }
-    if (n == 0) draw_text(fb, f, f2, fb->w / 2, 400, 34, 210, 224, 230, 210, 1,
-                          "这个客机根里没有 system 目录");
-    char cnt[64];
-    snprintf(cnt, sizeof cnt, "读到 %d 项 · 来自 %s/system", n, root);
-    draw_text(fb, f, f2, 60, fb->h - 60, 24, 150, 176, 188, 190, 0, cnt);
+    if (n == 0) draw_text(fb, f, f2, fb->w / 2, 420, 32, 210, 224, 230, 210, 1,
+                          "这个目录是空的");
+    char cnt[300];
+    snprintf(cnt, sizeof cnt, "%d 项 · 点目录继续往里", n);
+    draw_text(fb, f, f2, 56, fb->h - 60, 24, 150, 176, 188, 190, 0, cnt);
+
+    /* 客机根的可用空间：真去问一次 statvfs，不是写死的数字 */
+    struct statvfs vfs;
+    if (statvfs(root, &vfs) == 0) {
+        unsigned long long freeb = (unsigned long long)vfs.f_bavail * vfs.f_frsize;
+        unsigned long long totb = (unsigned long long)vfs.f_blocks * vfs.f_frsize;
+        int cy = fb->h - 470;
+        round_rect(fb, 56, cy, fb->w - 112, 250, 40, 255, 255, 255, 22);
+        draw_text(fb, f, f2, 96, cy + 70, 30, 230, 242, 248, 235, 0, "客机存储");
+        snprintf(cnt, sizeof cnt, "可用 %.1f GB / 共 %.1f GB",
+                 freeb / 1073741824.0, totb / 1073741824.0);
+        draw_text(fb, f, f2, 96, cy + 126, 28, 200, 220, 230, 210, 0, cnt);
+        snprintf(cnt, sizeof cnt, "块大小 %lu · 由容器根实测", (unsigned long)vfs.f_frsize);
+        draw_text(fb, f, f2, 96, cy + 174, 24, 150, 178, 190, 190, 0, cnt);
+    }
 }
+
+/* 返回点中的是第几行、叫什么、是不是目录；-1 表示没点到行 */
+static int files_row_at(FB *fb, const char *root, const char *dir, int x, int y,
+                        char *name, size_t n, int *isdir)
+{
+    *isdir = 0;
+    name[0] = 0;
+    if (y < ROW_Y0 - 62 || x < 56 || x > fb->w - 56) return -1;
+    int row = (y - (ROW_Y0 - 62)) / ROW_H;
+    if (row < 0) return -1;
+    int at_root = !strcmp(dir, "/");
+    int idx = at_root ? row : row - 1;
+    if (!at_root && row == 0) { snprintf(name, n, ".."); return 0; }
+    char p[600];
+    snprintf(p, sizeof p, "%s%s", root, dir);
+    DIR *d = opendir(p);
+    if (!d) return -1;
+    struct dirent *e;
+    int i = 0, hit = 0;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        if (i == idx) {
+            snprintf(name, n, "%s", e->d_name);
+            char full[900];
+            snprintf(full, sizeof full, "%s/%s", p, e->d_name);
+            struct stat st;
+            *isdir = (stat(full, &st) == 0 && S_ISDIR(st.st_mode));
+            hit = 1;
+            break;
+        }
+        i++;
+    }
+    closedir(d);
+    return hit ? idx : -1;
+}
+
+#define SET_TOGGLES 3
+
+static const char *kSetToggle[SET_TOGGLES] = {"无线与网络", "蓝牙", "深色模式"};
 
 static void app_settings(FB *fb, Font *f, Font *f2, const char *root)
 {
     vgrad(fb, 0, 0, fb->w, fb->h, 12, 20, 28, 24, 40, 50);
-    draw_text(fb, f, f2, 60, 120, 40, 255, 255, 255, 245, 0, "设置");
-    static const char *items[] = {"无线与网络", "显示与亮度", "应用与通知", "存储",
-                                  "电池", "关于这台客机", NULL};
-    for (int i = 0; items[i]; i++) {
-        int y = 220 + i * 108;
-        round_rect(fb, 50, y - 62, fb->w - 100, 96, 26, 255, 255, 255, 24);
-        draw_text(fb, f, f2, 92, y, 32, 236, 244, 248, 235, 0, items[i]);
-        draw_text(fb, f, f2, fb->w - 92, y, 30, 140, 168, 180, 190, 2, "›");
+    draw_text(fb, f, f2, 56, 120, 40, 255, 255, 255, 245, 0, "设置");
+    int n = 0;
+    for (int i = 0; i < SET_TOGGLES; i++) {
+        int y = ROW_Y0 + i * ROW_H;
+        char key[32], v[16];
+        snprintf(key, sizeof key, "set_%d", i);
+        state_get(root, key, i == 0 ? "1" : "0", v, sizeof v);
+        int on = atoi(v);
+        round_rect(fb, 56, y - 62, fb->w - 112, 96, 26, 255, 255, 255, 24);
+        draw_text(fb, f, f2, 92, y, 32, 236, 244, 248, 235, 0, kSetToggle[i]);
+        int tw = 96, th = 52;
+        int tx = fb->w - 92 - tw, ty = y - th / 2 - 6;
+        round_rect(fb, tx, ty, tw, th, th / 2, on ? 60 : 90, on ? 190 : 110, on ? 200 : 124, 235);
+        round_rect(fb, on ? tx + tw - th + 6 : tx + 6, ty + 6, th - 12, th - 12, (th - 12) / 2,
+                   250, 252, 254, 250);
+        n++;
     }
-    draw_text(fb, f, f2, 60, fb->h - 60, 24, 150, 176, 188, 190, 0, root);
+    static const char *items[] = {"应用与通知", "存储", "电池", "关于这台客机", NULL};
+    for (int i = 0; items[i]; i++) {
+        int y = ROW_Y0 + (SET_TOGGLES + i) * ROW_H;
+        round_rect(fb, 56, y - 62, fb->w - 112, 96, 26, 255, 255, 255, 18);
+        draw_text(fb, f, f2, 92, y, 32, 236, 244, 248, 225, 0, items[i]);
+        draw_text(fb, f, f2, fb->w - 92, y, 30, 140, 168, 180, 190, 2, "›");
+        n++;
+    }
+    draw_text(fb, f, f2, fb->w / 2, fb->h - 70, 24, 150, 176, 188, 190, 1,
+              "开关状态写在客机里，关掉再开还在");
+    (void)n;
+}
+
+static int settings_toggle_at(FB *fb, int x, int y)
+{
+    for (int i = 0; i < SET_TOGGLES; i++) {
+        int ry = ROW_Y0 + i * ROW_H;
+        if (y >= ry - 62 && y <= ry + 34 && x >= 56 && x <= fb->w - 56) return i;
+    }
+    return -1;
 }
 
 static void app_weather(FB *fb, Font *f, Font *f2)
@@ -395,10 +526,54 @@ int main(int argc, char **argv)
             state_get(root, "clock_mode", "24", mode, sizeof mode);
             state_set(root, "clock_mode", strcmp(mode, "24") == 0 ? "12" : "24");
         }
-        app_clock(&fb, &f, &f2);
+        app_clock(&fb, &f, &f2, root);
     }
-    else if (!strcmp(app, "files")) app_files(&fb, &f, &f2, root);
-    else if (!strcmp(app, "settings")) app_settings(&fb, &f, &f2, root);
+    else if (!strcmp(app, "files")) {
+        char d[512], nd[512], nm[256];
+        state_get(root, "files_path", "/system", d, sizeof d);
+        sane_path(d, nd, sizeof nd);
+        if (tap) {
+            int tx = 0, ty = 0, isdir = 0;
+            if (sscanf(tap, "%d,%d", &tx, &ty) == 2 &&
+                files_row_at(&fb, root, nd, tx, ty, nm, sizeof nm, &isdir) >= 0 && nm[0]) {
+                char joined[512];
+                if (!strcmp(nm, "..")) {
+                    char *slash = strrchr(nd, '/');
+                    if (slash && slash != nd) *slash = 0;
+                    else snprintf(nd, sizeof nd, "/");
+                    state_set(root, "files_path", nd);
+                    printf("gapp: files 上一层 → %s\n", nd);
+                } else if (isdir) {
+                    snprintf(joined, sizeof joined, "%s/%s", !strcmp(nd, "/") ? "" : nd, nm);
+                    sane_path(joined, nd, sizeof nd);
+                    state_set(root, "files_path", nd);
+                    printf("gapp: files 进入 %s\n", nd);
+                } else {
+                    state_set(root, "files_open", nm);
+                    printf("gapp: files 打开文件 %s\n", nm);
+                }
+            }
+        }
+        state_get(root, "files_path", "/system", d, sizeof d);
+        sane_path(d, nd, sizeof nd);
+        app_files(&fb, &f, &f2, root, nd);
+    }
+    else if (!strcmp(app, "settings")) {
+        if (tap) {
+            int tx = 0, ty = 0;
+            if (sscanf(tap, "%d,%d", &tx, &ty) == 2) {
+                int ti = settings_toggle_at(&fb, tx, ty);
+                if (ti >= 0) {
+                    char key[32], v[16];
+                    snprintf(key, sizeof key, "set_%d", ti);
+                    state_get(root, key, ti == 0 ? "1" : "0", v, sizeof v);
+                    state_set(root, key, atoi(v) ? "0" : "1");
+                    printf("gapp: 设置 %s → %s\n", kSetToggle[ti], atoi(v) ? "关" : "开");
+                }
+            }
+        }
+        app_settings(&fb, &f, &f2, root);
+    }
     else if (!strcmp(app, "weather")) app_weather(&fb, &f, &f2);
     else app_generic(&fb, &f, &f2, app, root);
 

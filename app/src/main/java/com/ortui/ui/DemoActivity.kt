@@ -343,7 +343,38 @@ private fun DemoPage(
                 .aspectRatio(1080f / 2400f)
                 .onSizeChanged { boxSize = it }
                 .pointerInput(Unit) {
-                    detectTapGestures { off ->
+                    detectTapGestures(
+                        onLongPress = { off ->
+                            if (busy || boxSize.width <= 0) return@detectTapGestures
+                            val sx = 1080f / boxSize.width
+                            val sy = 2400f / boxSize.height
+                            val gx = (off.x * sx).toInt().coerceIn(0, 1079)
+                            val gy = (off.y * sy).toInt().coerceIn(0, 2399)
+                            busy = true
+                            scope.launch {
+                                val root = DemoSystem.rootDir(ctx)
+                                val (mk, mn) = withContext(Dispatchers.IO) {
+                                    DemoSystem.longPressGuest(ctx, root, gx, gy)
+                                }
+                                if (mk.isEmpty()) {
+                                    status = "这里长按没有图标"
+                                    busy = false
+                                    return@launch
+                                }
+                                status = "长按「$mn」· 客机进程弹出了菜单"
+                                val b = withContext(Dispatchers.IO) {
+                                    logs.clear()
+                                    DemoSystem.renderHome(ctx, root) { logs += it }
+                                }
+                                if (b != null) {
+                                    bmp = b
+                                    failed = false
+                                    logText = logs.takeLast(3).joinToString("\n")
+                                } else status = "菜单出帧失败"
+                                busy = false
+                            }
+                        }
+                    ) { off ->
                         if (busy || boxSize.width <= 0) return@detectTapGestures
                         val sx = 1080f / boxSize.width
                         val sy = 2400f / boxSize.height
@@ -358,6 +389,28 @@ private fun DemoPage(
                             val root = DemoSystem.rootDir(ctx)
                             val (key, name) = withContext(Dispatchers.IO) {
                                 DemoSystem.tapGuest(ctx, root, gx, gy)
+                            }
+                            if (key == "notify" || key == "toggle") {
+                                status = if (key == "toggle") "快捷开关已切换" else "通知中心已拉下"
+                                val b = withContext(Dispatchers.IO) {
+                                    DemoSystem.renderPanel(ctx, root) { logs += it }
+                                }
+                                if (b != null) {
+                                    bmp = b
+                                    failed = false
+                                    logText = logs.takeLast(3).joinToString("\n")
+                                } else status = "通知中心出帧失败"
+                                busy = false
+                                return@launch
+                            }
+                            if (key == "info") {
+                                status = "「$name」· 客机应用信息"
+                                val b = withContext(Dispatchers.IO) {
+                                    DemoSystem.renderApp(ctx, root, "settings", "应用信息") { logs += it }
+                                }
+                                if (b != null) { bmp = b; failed = false; lastAppKey = "settings"; lastAppName = "设置" }
+                                busy = false
+                                return@launch
                             }
                             if (key == "back" || key.isEmpty()) {
                                 busy = false
