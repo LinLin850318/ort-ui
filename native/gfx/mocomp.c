@@ -370,6 +370,20 @@ static void mkdir_p(const char *path)
     mkdir(tmp, 0777);
 }
 
+static void read_state(const char *root, const char *name, char *out, size_t n)
+{
+    out[0] = 0;
+    char p[512];
+    snprintf(p, sizeof p, "%s/data/local/tmp/%s", root, name);
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    if (fgets(out, (int)n, f)) {
+        size_t l = strlen(out);
+        while (l && (out[l - 1] == '\n' || out[l - 1] == '\r')) out[--l] = 0;
+    }
+    fclose(f);
+}
+
 static void remember_app(const char *root, const char *key)
 {
     char p[512];
@@ -403,6 +417,33 @@ int main(int argc, char **argv)
     if (click) {
         int cx = 0, cy = 0;
         if (sscanf(click, "%d,%d", &cx, &cy) == 2) {
+            /* 已经开了窗口时，先按窗口的坐标系判：标题栏→返回，
+             * 内容区→把窗口内坐标交给应用进程自己去解释。 */
+            char cur[64];
+            read_state(root, "current_app", cur, sizeof cur);
+            if (cur[0]) {
+                int ww = w - WIN_X * 2;
+                int wh = h - WIN_Y - 360;
+                int in_title = cy >= WIN_Y - 96 && cy <= WIN_Y + 40;
+                int in_body = cy > WIN_Y && cy <= WIN_Y + wh && cx >= WIN_X && cx <= WIN_X + ww;
+                if (in_title && cx >= WIN_X + ww - 140) {
+                    remember_app(root, "");
+                    printf("HIT:back:\n");
+                    return 0;
+                }
+                if (in_body) {
+                    printf("HIT:win:%d,%d\n", cx - WIN_X, cy - WIN_Y);
+                    return 0;
+                }
+                if (!in_title && !in_body) {
+                    /* 点窗口外的图标 = 直接切到那个应用 */
+                    const AppIcon *b = hit_icon(w, h, cx, cy);
+                    remember_app(root, "");
+                    if (b) printf("HIT:%s:%s\n", b->key, b->name);
+                    else printf("HIT:back:\n");
+                    return 0;
+                }
+            }
             const AppIcon *a = hit_icon(w, h, cx, cy);
             if (a) {
                 remember_app(root, a->key);

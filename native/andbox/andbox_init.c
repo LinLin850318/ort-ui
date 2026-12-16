@@ -493,7 +493,18 @@ static void start_service(struct service *s, const char *reason)
             if (guest_path[0] == '/') snprintf(host, sizeof host, "%s%s", g_root, guest_path);
             else snprintf(host, sizeof host, "%s", guest_path);
             execv(host, argv);
-            fprintf(stderr, "init: exec %s 失败 errno=%d\n", host, errno);
+            /* 盒子根常被挂成 noexec（app_data_file 只给读），execve 直接 EACCES。
+             * 这时改为在内存里拼进程映像：mmap 段、重定位、跳 entry，
+             * 绕开文件系统的 noexec。仍不行才报错退出。 */
+            int e = errno;
+            if (e == EACCES || e == ENOEXEC || e == EPERM) {
+                extern int memexec(const char *, char *const *, char *const *);
+                int rc = memexec(host, argv, environ);
+                fprintf(stderr, "init: exec 被拒(errno=%d)，内存加载 %s 也失败: rc=%d\n",
+                        e, host, rc);
+            } else {
+                fprintf(stderr, "init: exec %s 失败 errno=%d\n", host, e);
+            }
             _exit(127);
         }
         /* 服务本身也要活在"假根"里：用盒根的 nexec 再包一层，

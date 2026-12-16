@@ -108,6 +108,8 @@ private fun DemoPage(
     val taps = remember { mutableListOf<String>() }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     var tapHint by remember { mutableStateOf("") }
+    var lastAppKey by remember { mutableStateOf("") }
+    var lastAppName by remember { mutableStateOf("") }
 
     fun boot(targetPage: String, keepTaps: Boolean = true) {
         if (busy) return
@@ -357,24 +359,43 @@ private fun DemoPage(
                             val (key, name) = withContext(Dispatchers.IO) {
                                 DemoSystem.tapGuest(ctx, root, gx, gy)
                             }
-                            if (key.isNotEmpty()) {
-                                status = "正在启动客机应用「$name」…"
-                                val b = withContext(Dispatchers.IO) {
-                                    logs.clear()
-                                    DemoSystem.renderApp(ctx, root, key, name) { logs += it }
-                                }
-                                logText = logs.takeLast(6).joinToString("\n")
-                                if (b != null) {
-                                    bmp = b
-                                    status = "已打开「$name」· 客机进程 gapp 画的窗口"
-                                    failed = false
-                                    busy = false
-                                    return@launch
-                                }
-                                status = "「$name」没起来，回到桌面"
+                            if (key == "back" || key.isEmpty()) {
+                                busy = false
+                                boot(page)
+                                return@launch
+                            }
+                            /* key == "win"：这一下落在已打开的应用窗口里，
+                             * name 是窗口内坐标，交给应用进程自己解释。 */
+                            val (appKey, appName, tapAt) =
+                                if (key == "win") Triple(lastAppKey, lastAppName, name)
+                                else Triple(key, name, null)
+                            if (appKey.isEmpty()) { busy = false; boot(page); return@launch }
+                            status = if (tapAt != null)
+                                "「$appName」收到点击 ($tapAt)"
+                            else "正在启动客机应用「$appName」…"
+                            val b = withContext(Dispatchers.IO) {
+                                logs.clear()
+                                DemoSystem.renderApp(ctx, root, appKey, appName, tap = tapAt) { logs += it }
+                            }
+                            logText = logs.takeLast(6).joinToString("\n")
+                            if (b != null) {
+                                bmp = b
+                                lastAppKey = appKey
+                                lastAppName = appName
+                                status = if (tapAt != null)
+                                    "「$appName」· 客机进程 gapp 已在界面里响应"
+                                else
+                                    "已打开「$appName」· 客机进程 gapp 画的窗口"
+                                failed = false
+                            } else {
+                                status = "「$appName」没起来，回到桌面"
+                                lastAppKey = ""
+                                lastAppName = ""
+                                busy = false
+                                boot(page)
+                                return@launch
                             }
                             busy = false
-                            boot(page)
                         }
                     }
                 },

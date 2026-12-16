@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <stdint.h>
 #include <time.h>
 #include <dirent.h>
@@ -81,7 +82,90 @@ static void fmt_num(char *out, size_t n, double v)
         snprintf(out, n, "%.6g", v);
 }
 
+/* ---------------- 客机侧状态 ---------------- */
+
+/* 应用状态就存在盒子根里，进程重启后接着用——真的落盘，不是内存里假装 */
+static void state_path(char *out, size_t n, const char *root, const char *name)
+{
+    char d[512];
+    snprintf(d, sizeof d, "%s/data/local/tmp", root);
+    char tmp[600];
+    snprintf(tmp, sizeof tmp, "%s", d);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') { *p = 0; mkdir(tmp, 0777); *p = '/'; }
+    }
+    mkdir(tmp, 0777);
+    snprintf(out, n, "%s/%s", d, name);
+}
+
+static void state_get(const char *root, const char *name, const char *def, char *out, size_t n)
+{
+    snprintf(out, n, "%s", def);
+    char p[600];
+    state_path(p, sizeof p, root, name);
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    if (fgets(out, (int)n, f)) {
+        size_t l = strlen(out);
+        while (l && (out[l - 1] == '\n' || out[l - 1] == '\r')) out[--l] = 0;
+    }
+    fclose(f);
+}
+
+static void state_set(const char *root, const char *name, const char *val)
+{
+    char p[600];
+    state_path(p, sizeof p, root, name);
+    FILE *f = fopen(p, "w");
+    if (!f) return;
+    fprintf(f, "%s\n", val);
+    fclose(f);
+}
+
 /* ---------------- 各应用 ---------------- */
+
+#define CALC_GAP 24
+
+static void calc_geom(FB *fb, int *kw, int *kh, int *y0)
+{
+    int pad = 70;
+    int w = fb->w - pad * 2;
+    *kw = (w + CALC_GAP) / 4 - CALC_GAP;
+    /* 键盘占满窗口下半部分：窗口多高，键就多高——之前固定 170 导致
+     * 高窗口下键盘只占上半截，下面一大片空白。 */
+    int top = fb->h * 26 / 100;
+    int room = fb->h - top - 210;
+    *kh = (room - CALC_GAP * 3) / 4;
+    if (*kh < 120) *kh = 120;
+    if (*kh > 300) *kh = 300;
+    *y0 = top;
+}
+
+static int calc_key_at(FB *fb, int x, int y, char *out, size_t n)
+{
+    static const char *keys[4][4] = {
+        {"7", "8", "9", "/"},
+        {"4", "5", "6", "*"},
+        {"1", "2", "3", "-"},
+        {"0", ".", "=", "+"},
+    };
+    int kw, kh, y0;
+    calc_geom(fb, &kw, &kh, &y0);
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) {
+            int bx = 70 + c * (kw + CALC_GAP), by = y0 + r * (kh + CALC_GAP);
+            if (x >= bx && x <= bx + kw && y >= by && y <= by + kh) {
+                snprintf(out, n, "%s", keys[r][c]);
+                return 1;
+            }
+        }
+    int cy = y0 + 4 * (kh + CALC_GAP);
+    if (y >= cy && y <= cy + 110 && x >= 70 && x <= 70 + fb->w - 140) {
+        snprintf(out, n, "C");
+        return 1;
+    }
+    return 0;
+}
 
 static void app_calc(FB *fb, Font *f, Font *f2, const char *expr)
 {
@@ -102,20 +186,24 @@ static void app_calc(FB *fb, Font *f, Font *f2, const char *expr)
         {"0", ".", "=", "+"},
         {"C", "括号外只算四则", "", ""},
     };
-    int kw = (fb->w - 140) / 4, kh = 170, y0 = 400;
+    int kw, kh, y0;
+    calc_geom(fb, &kw, &kh, &y0);
     for (int r = 0; r < 4; r++) {
         for (int c = 0; c < 4; c++) {
-            int x = 70 + c * kw, y = y0 + r * (kh + 24);
+            int x = 70 + c * (kw + CALC_GAP), y = y0 + r * (kh + CALC_GAP);
             int is_op = c == 3;
             int acc = is_op ? 30 : 255;
-            round_rect(fb, x, y, kw - 20, kh, 36,
+            round_rect(fb, x, y, kw, kh, 36,
                        is_op ? 255 : 255, is_op ? 255 : 255, is_op ? 255 : 255, acc);
-            draw_text(fb, f, f2, x + (kw - 20) / 2, y + kh / 2 + 26, 62,
+            draw_text(fb, f, f2, x + kw / 2, y + kh / 2 + 26, kh > 200 ? 68 : 62,
                       18, 26, 34, 245, 1, keys[r][c]);
         }
     }
-    draw_text(fb, f, f2, 70, y0 + 4 * (kh + 24) + 40, 26, 150, 170, 182, 200, 0,
-              "算式由客机进程自己算，结果直接画在窗口里");
+    int cyb = y0 + 4 * (kh + CALC_GAP);
+    round_rect(fb, 70, cyb, fb->w - 140, 110, 34, 255, 255, 255, 26);
+    draw_text(fb, f, f2, fb->w / 2, cyb + 66, 40, 236, 244, 248, 235, 1, "清空");
+    draw_text(fb, f, f2, fb->w / 2, cyb + 150, 24, 150, 170, 182, 190, 1,
+              "键位命中由客机进程自己判定，算式存在盒子里");
 }
 
 static void app_clock(FB *fb, Font *f, Font *f2)
@@ -260,8 +348,55 @@ int main(int argc, char **argv)
     }
     if (!f.ok) fprintf(stderr, "gapp: 没有可用字体\n");
 
-    if (!strcmp(app, "calc")) app_calc(&fb, &f, &f2, expr);
-    else if (!strcmp(app, "clock")) app_clock(&fb, &f, &f2);
+    const char *tap = arg_val(argc, argv, "--tap", NULL);
+    char st[256];
+
+    if (!strcmp(app, "calc")) {
+        state_get(root, "calc_expr", expr, st, sizeof st);
+        if (tap) {
+            int tx = 0, ty = 0;
+            char k[8];
+            if (sscanf(tap, "%d,%d", &tx, &ty) == 2 && calc_key_at(&fb, tx, ty, k, sizeof k)) {
+                char next[256];
+                if (!strcmp(k, "C")) {
+                    snprintf(next, sizeof next, "0");
+                } else if (!strcmp(k, "=")) {
+                    int okk = 0;
+                    double v = eval_expr(st, &okk);
+                    if (okk) fmt_num(next, sizeof next, v);
+                    else snprintf(next, sizeof next, "错误");
+                } else {
+                    /* 上一次是结果（纯数字）时，按运算符才接着算，按数字则重开 */
+                    size_t l = strlen(st);
+                    int is_num = l > 0;
+                    for (size_t i = 0; i < l; i++)
+                        if (!isdigit((unsigned char)st[i]) && st[i] != '.') { is_num = 0; break; }
+                    char opch = k[0];
+                    if (is_num && !(opch == '+' || opch == '-' || opch == '*' || opch == '/')) {
+                        snprintf(next, sizeof next, "%s", k);
+                    } else if (!strcmp(st, "0") && isdigit((unsigned char)opch)) {
+                        snprintf(next, sizeof next, "%s", k);
+                    } else if (!strcmp(st, "错误")) {
+                        snprintf(next, sizeof next, "%s", k);
+                    } else {
+                        snprintf(next, sizeof next, "%s%s", st, k);
+                    }
+                }
+                state_set(root, "calc_expr", next);
+                snprintf(st, sizeof st, "%s", next);
+                printf("gapp: 按键 %s → %s\n", k, st);
+            }
+        }
+        app_calc(&fb, &f, &f2, st);
+    }
+    else if (!strcmp(app, "clock")) {
+        if (tap) {
+            char mode[16];
+            state_get(root, "clock_mode", "24", mode, sizeof mode);
+            state_set(root, "clock_mode", strcmp(mode, "24") == 0 ? "12" : "24");
+        }
+        app_clock(&fb, &f, &f2);
+    }
     else if (!strcmp(app, "files")) app_files(&fb, &f, &f2, root);
     else if (!strcmp(app, "settings")) app_settings(&fb, &f, &f2, root);
     else if (!strcmp(app, "weather")) app_weather(&fb, &f, &f2);

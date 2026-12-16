@@ -136,7 +136,7 @@ object DemoSystem {
                 .directory(root).redirectErrorStream(true).start()
             val out = p.inputStream.bufferedReader().readText()
             p.waitFor()
-            val m = Regex("HIT:([a-z]+):(.*)").find(out)
+            val m = Regex("HIT:([a-z]*):(.*)").find(out)
             if (m != null) m.groupValues[1] to m.groupValues[2].trim() else "" to ""
         }.getOrElse { "" to "" }
     }
@@ -156,7 +156,8 @@ object DemoSystem {
      * 窗口，再由 mocomp 合成到桌面上。不是换一张预先画好的图。
      */
     fun renderApp(context: Context, root: File, key: String, name: String,
-                  size: String = "1080x2400", log: (String) -> Unit = {}): Bitmap? {
+                  size: String = "1080x2400", tap: String? = null,
+                  log: (String) -> Unit = {}): Bitmap? {
         val mocomp = exeFor(context, "mocomp-arm64")
         val gapp = exeFor(context, "gapp-arm64")
         if (!mocomp.isFile || !gapp.isFile) { log("缺少客机应用进程或合成器"); return null }
@@ -173,6 +174,7 @@ object DemoSystem {
             val a = mutableListOf(gapp.absolutePath, "--app", key, "--root", root.absolutePath,
                 "--out", win.absolutePath, "--size", "${ww}x$wh")
             font?.let { a += listOf("--font", it.absolutePath) }
+            tap?.let { a += listOf("--tap", it) }
             val p = ProcessBuilder(a).directory(root).redirectErrorStream(true).start()
             val text = p.inputStream.bufferedReader().readText()
             p.waitFor()
