@@ -349,7 +349,33 @@ private fun DemoPage(
                         val gy = (off.y * sy).toInt().coerceIn(0, 2399)
                         taps += "$gx,$gy"
                         tapHint = "点在 ($gx, $gy)"
-                        boot(page)
+                        /* 先让客机进程判这一下落在哪儿；命中了就真起一个客机
+                         * 应用进程（gapp）画它的窗口，再由 mocomp 合成。 */
+                        busy = true
+                        scope.launch {
+                            val root = DemoSystem.rootDir(ctx)
+                            val (key, name) = withContext(Dispatchers.IO) {
+                                DemoSystem.tapGuest(ctx, root, gx, gy)
+                            }
+                            if (key.isNotEmpty()) {
+                                status = "正在启动客机应用「$name」…"
+                                val b = withContext(Dispatchers.IO) {
+                                    logs.clear()
+                                    DemoSystem.renderApp(ctx, root, key, name) { logs += it }
+                                }
+                                logText = logs.takeLast(6).joinToString("\n")
+                                if (b != null) {
+                                    bmp = b
+                                    status = "已打开「$name」· 客机进程 gapp 画的窗口"
+                                    failed = false
+                                    busy = false
+                                    return@launch
+                                }
+                                status = "「$name」没起来，回到桌面"
+                            }
+                            busy = false
+                            boot(page)
+                        }
                     }
                 },
             contentAlignment = Alignment.Center

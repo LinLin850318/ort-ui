@@ -30,7 +30,7 @@ android {
         applicationId = "com.ortui.vm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 117
+        versionCode = 118
         versionName = "0.0.1"
         vectorDrawables.useSupportLibrary = true
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -115,6 +115,9 @@ android {
         // 它们是 prebuilt，绝不能让 AGP 去 strip/改写。
         jniLibs.keepDebugSymbols += "**/libandbox*.so"
         jniLibs.keepDebugSymbols += "**/libnexec.so"
+        jniLibs.keepDebugSymbols += "**/libgapp.so"
+        jniLibs.keepDebugSymbols += "**/libbinder_bus.so"
+        jniLibs.keepDebugSymbols += "**/libseccompshim.so"
         jniLibs.keepDebugSymbols += "**/libhalstub.so"
         jniLibs.keepDebugSymbols += "**/libpropsvc.so"
         jniLibs.keepDebugSymbols += "**/libmagiskctl.so"

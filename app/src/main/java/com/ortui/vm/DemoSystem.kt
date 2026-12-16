@@ -96,6 +96,7 @@ object DemoSystem {
             "--out", out.absolutePath, "--size", size, "--page", page
         )
         taps.forEach { argv += listOf("--tap", it) }
+        fontArg(root)?.let { argv += listOf("--font", it.absolutePath) }
         log("mocomp --page $page --size $size")
         val p = ProcessBuilder(argv)
             .directory(root)
@@ -122,6 +123,73 @@ object DemoSystem {
             lastFrameSource = "host"
             HostRender.frame(page, taps)
         }
+    }
+
+    /** 客机侧的点击判定：这一下落在哪个图标上，由客机进程 mocomp 按真实坐标算 */
+    fun tapGuest(context: Context, root: File, x: Int, y: Int,
+                 size: String = "1080x2400"): Pair<String, String> {
+        val exe = exeFor(context, "mocomp-arm64")
+        if (!exe.isFile) return "" to ""
+        return runCatching {
+            val p = ProcessBuilder(exe.absolutePath, "--root", root.absolutePath,
+                "--size", size, "--click", "$x,$y")
+                .directory(root).redirectErrorStream(true).start()
+            val out = p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            val m = Regex("HIT:([a-z]+):(.*)").find(out)
+            if (m != null) m.groupValues[1] to m.groupValues[2].trim() else "" to ""
+        }.getOrElse { "" to "" }
+    }
+
+    private fun fontArg(root: File): File? =
+        File(root, "system/fonts/DroidSansFallbackFull.ttf").takeIf { it.isFile && it.length() > 100_000 }
+
+    private fun parseSize(size: String, defW: Int = 1080, defH: Int = 2400): Pair<Int, Int> {
+        val m = Regex("(\\d+)x(\\d+)").find(size)
+        val w = m?.groupValues?.get(1)?.toIntOrNull() ?: defW
+        val h = m?.groupValues?.get(2)?.toIntOrNull() ?: defH
+        return if (w < 64 || h < 64) defW to defH else w to h
+    }
+
+    /**
+     * 点图标 → 真的起一个客机进程：gapp 在盒子根里跑起来、读数据、画自己的
+     * 窗口，再由 mocomp 合成到桌面上。不是换一张预先画好的图。
+     */
+    fun renderApp(context: Context, root: File, key: String, name: String,
+                  size: String = "1080x2400", log: (String) -> Unit = {}): Bitmap? {
+        val mocomp = exeFor(context, "mocomp-arm64")
+        val gapp = exeFor(context, "gapp-arm64")
+        if (!mocomp.isFile || !gapp.isFile) { log("缺少客机应用进程或合成器"); return null }
+        val (w, h) = parseSize(size)
+        val ww = w - 108
+        val wh = h - 280 - 360
+        if (ww <= 0 || wh <= 0) return null
+        val font = fontArg(root)
+        val win = File(baseDir(context), "win_$key.ppm")
+        val out = File(baseDir(context), "frame_app.ppm")
+        win.delete()
+        out.delete()
+        runCatching {
+            val a = mutableListOf(gapp.absolutePath, "--app", key, "--root", root.absolutePath,
+                "--out", win.absolutePath, "--size", "${ww}x$wh")
+            font?.let { a += listOf("--font", it.absolutePath) }
+            val p = ProcessBuilder(a).directory(root).redirectErrorStream(true).start()
+            val text = p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            log(text.trim().lines().lastOrNull() ?: "")
+        }
+        if (!win.isFile || win.length() == 0L) { log("客机应用没画出窗口"); return null }
+        runCatching {
+            val b = mutableListOf(mocomp.absolutePath, "--root", root.absolutePath,
+                "--out", out.absolutePath, "--size", size,
+                "--window", win.absolutePath, "--title", name)
+            font?.let { b += listOf("--font", it.absolutePath) }
+            val p = ProcessBuilder(b).directory(root).redirectErrorStream(true).start()
+            val text = p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            log(text.trim().lines().lastOrNull() ?: "")
+        }
+        return decodePpm(out)
     }
 
     /**
@@ -605,6 +673,7 @@ object DemoSystem {
      * gltest 落到 system/bin。客机里 dlopen("libEGL.so") 就能拿到自研后端。
      */
     fun installGfx(context: Context, root: File, log: (String) -> Unit = {}) {
+        installFonts(context, root, log)
         runCatching {
             val lib = File(root, "system/lib64").apply { mkdirs() }
             for (name in listOf("libEGL.so", "libGLESv2.so")) {
@@ -871,6 +940,8 @@ object DemoSystem {
      * ------------------------------------------------------------------ */
 
     /** 把三个扩展层工具装进客机 system/bin，并建好 data/adb 骨架 */
+    @Volatile private var appCtx: Context? = null
+
     fun installGuestTools(context: Context, root: File, log: (String) -> Unit = {}): File {
         val bin = File(root, "system/bin").apply { mkdirs() }
         for ((asset, name) in listOf(
@@ -881,6 +952,7 @@ object DemoSystem {
             "elfpat-arm64" to "elfpat",
             "andbox-init-arm64" to "andbox-init",
             "binder_bus-arm64" to "binder_bus",
+            "gapp-arm64" to "gapp",
             "propsvc-arm64" to "propsvc"
         )) {
             val dst = File(bin, name)
@@ -889,6 +961,7 @@ object DemoSystem {
             }
             dst.setExecutable(true, false)
         }
+        installFonts(context, root, log)
         runCatching {
             val lib = File(root, "system/lib64").apply { mkdirs() }
             for ((asset, name) in listOf(
@@ -914,8 +987,50 @@ object DemoSystem {
     }
 
     /** 在客机根目录里跑一个自带工具，返回 (退出码, 合并输出) */
+    /**
+     * 盒子根里没有中文字体时，把 APK 自带的那份摊进去。
+     *
+     * 演示盘是精简 ext4，system/fonts 可能是空的；没有字体，客机合成器
+     * 只能画图形，桌面上一个字都出不来（vc117 真机就是这样）。
+     */
+    fun installFonts(context: Context, root: File, log: (String) -> Unit = {}) {
+        val dir = File(root, "system/fonts").apply { mkdirs() }
+        /* 两份都要：CJK 那份常常没有 ASCII，数字和英文要靠拉丁字体
+         * （真机上 vc117 就是因为只有一份、而且这份还缺，界面全空字）。 */
+        val want = listOf(
+            "DroidSansFallbackFull.ttf" to "andbox/fonts/DroidSansFallbackFull.ttf",
+            "LatinSans.ttf" to "andbox/fonts/LatinSans.ttf"
+        )
+        val cjk = File(dir, "DroidSansFallbackFull.ttf")
+        val cjkPresent = listOf("DroidSansFallbackFull.ttf", "NotoSansCJK-Regular.ttc",
+                                "NotoSansSC-Regular.otf").any {
+            File(dir, it).let { f -> f.isFile && f.length() > 1_000_000 }
+        }
+        var copied = 0
+        for ((name, asset) in want) {
+            val dst = File(dir, name)
+            if (dst.isFile && dst.length() > 100_000) continue
+            if (name == "DroidSansFallbackFull.ttf" && cjkPresent) continue
+            runCatching {
+                context.assets.open(asset).use { ins ->
+                    FileOutputStream(dst).use { out -> ins.copyTo(out, 1 shl 16) }
+                }
+                dst.setReadable(true, false)
+                copied++
+            }.onFailure { log("字体 ${name} 摊入失败：${it.message}") }
+        }
+        if (copied > 0) log("客机字体：已摊入 $copied 份（中文 ${File(dir, "DroidSansFallbackFull.ttf").length() / 1024} KB · 拉丁 ${File(dir, "LatinSans.ttf").length() / 1024} KB）")
+        else if (!cjk.isFile && !cjkPresent) log("客机字体：缺失且没能摊入，界面会没有文字")
+    }
+
     fun guestTool(root: File, name: String, vararg args: String): Pair<Int, String> {
-        val exe = File(root, "system/bin/$name")
+        /* 盒子根里的副本不能直接 exec：ROM 对 /data/user/0/... 下的文件收紧了
+         * 执行权限（error=13）。所以优先用 nativeLibraryDir 里的那份（apk_data_file
+         * 允许执行），盒子里那份只当"文件存在"的标记。 */
+        val box = File(root, "system/bin/$name")
+        val exe = appCtx?.let { c -> runCatching { exeFor(c, "$name-arm64") }.getOrNull() }
+            ?.takeIf { it.isFile && it.canExecute() }
+            ?: box
         if (!exe.isFile) return -1 to "缺少 $name"
         return runCatching {
             val p = ProcessBuilder(*arrayOf(exe.absolutePath, *args))
