@@ -536,6 +536,61 @@ object DemoSystem {
     }
 
     /**
+     * sentry 自检：seccomp 用户态通知代答下，客机按 /system/... 打开盒子里的文件。
+     * 返回一行摘要（通知/改写/代答计数来自 sentry --stats 的 stderr）。
+     */
+    fun sentrySelfCheck(context: Context, root: File, log: (String) -> Unit = {}): String {
+        val probe = File(root, "system/bin/boxprobe")
+        if (!probe.isFile) {
+            runCatching {
+                context.assets.open("andbox/boxprobe-arm64").use { ins ->
+                    probe.outputStream().use { o -> ins.copyTo(o) }
+                }
+                probe.setExecutable(true, false)
+            }
+        }
+        val sentry = exeFor(context, "sentry-arm64")
+        val p = ProcessBuilder(sentry.absolutePath, "--root", root.absolutePath,
+                               "--stats", "--", "/system/bin/boxprobe")
+            .directory(root).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        val code = p.waitFor()
+        val lines = out.lines().filter { it.isNotBlank() }
+        lines.takeLast(6).forEach { log("sentry $it") }
+        val stat = lines.lastOrNull { it.contains("通知=") } ?: ""
+        val probeLine = lines.firstOrNull { it.contains("PROBE open") } ?: "无探针输出"
+        val summary = "sentry 自检 rc=$code：$probeLine；$stat"
+        log(summary)
+        return summary
+    }
+
+    /**
+     * selinux 上下文自检：读盒子里文本策略，列出规则数并核对 init.rc 的 seclabel。
+     */
+    fun selinuxAudit(context: Context, root: File, log: (String) -> Unit = {}): String {
+        val tool = exeFor(context, "selabel-arm64")
+        val p = ProcessBuilder(tool.absolutePath, root.absolutePath, "--stats")
+            .directory(root).redirectErrorStream(true).start()
+        val stats = p.inputStream.bufferedReader().readText().trim()
+        p.waitFor()
+        stats.lines().forEach { log("selabel $it") }
+        val rcRel = listOf("system/etc/init/hw/init.rc", "system/etc/init/init.rc", "init.rc")
+            .firstOrNull { File(root, it).isFile }
+        var check = "未找到 init.rc"
+        if (rcRel != null) {
+            val p2 = ProcessBuilder(tool.absolutePath, root.absolutePath, "--check-rc", rcRel)
+                .directory(root).redirectErrorStream(true).start()
+            val out2 = p2.inputStream.bufferedReader().readText()
+            p2.waitFor()
+            out2.lines().filter { it.isNotBlank() }.takeLast(8).forEach { log("selabel $it") }
+            check = out2.lines().lastOrNull { it.contains("init 服务") } ?: out2.trim()
+        }
+        val summary = "SELinux 上下文：" + stats.lines().take(3).joinToString("；") + "；$check"
+        log(summary)
+        return summary
+    }
+
+    /**
      * 真实系统包（没有 mocomp 的 GSI/厂商包）走容器通道：
      * 用 andbox-init 解析 /system/etc/init/hw/init.rc，报告能拉起哪些服务、缺什么。
      * 这条路不依赖 QEMU，失败时给的是容器自己的原因，而不是"QEMU 未启动"。
@@ -559,12 +614,14 @@ object DemoSystem {
         val hasZygote = File(root, "system/bin/app_process64").isFile ||
                         File(root, "system/bin/app_process").isFile
         val initResult = tryGuestInit(context, root, log)
+        val sentryResult = runCatching { sentrySelfCheck(context, root, log) }.getOrDefault("sentry 未执行")
+        val selinuxResult = runCatching { selinuxAudit(context, root, log) }.getOrDefault("selinux 未执行")
         val summary = "容器通道：init.rc 解析 rc=$code，" +
             (if (rep.isEmpty()) "无报告" else rep.replace("\n", "、")) +
             "；system/bin/init " + (if (hasInit) "在" else "缺") +
             "，app_process " + (if (hasZygote) "在" else "缺")
         log(summary)
-        return "系统已解包，用户态接续中。$summary；$initResult"
+        return "系统已解包，用户态接续中。$summary；$initResult；$sentryResult；$selinuxResult"
     }
 
     /**
@@ -1006,7 +1063,8 @@ object DemoSystem {
             "andbox-init-arm64" to "andbox-init",
             "binder_bus-arm64" to "binder_bus",
             "gapp-arm64" to "gapp",
-            "propsvc-arm64" to "propsvc"
+            "propsvc-arm64" to "propsvc",
+            "boxprobe-arm64" to "boxprobe"
         )) {
             val dst = File(bin, name)
             context.assets.open("andbox/$asset").use { ins ->

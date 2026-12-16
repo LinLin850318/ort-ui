@@ -130,3 +130,23 @@ inode 布局（FLAT_PLAIN / FLAT_INLINE）和 lz4 压缩簇。
 ./nexec --root /abs/box2 --cwd /abs/box2 /abs/box2/system/bin/hello.patched
 → dyn ok
 ```
+
+## vc123 新增（对标 AndVM 的 sentry / selinux_policy 两层）
+
+- `sentry.c`：seccomp 用户态通知（`SECCOMP_RET_USER_NOTIF`）代答层。
+  子进程装 BPF 过滤器，把带路径的系统调用交给监督进程；路径改写进盒子后，
+  `openat` 用 `SECCOMP_IOCTL_NOTIF_ADDFD` 注入宿主 fd，`newfstatat`/`statx`/
+  `faccessat`/`readlinkat`/`readlink`/`stat` 由监督进程代答并回写结果，
+  `openat2` 返回 `-ENOSYS` 让调用方退回 `openat`。过滤器随 fork/exec 继承，
+  入口程序路径也先映射进盒子。内存读写优先 `process_vm_readv`，沙箱里没有时
+  退回 `/proc/<pid>/mem`。
+  宿主自检：`./build/host/sentry --root build/hosttest --stats -- /system/bin/boxprobe`
+  输出 `PROBE open /system/build.prop OK ...`、`PROBE stat OK`、`PROBE access OK`。
+- `selabel.c`：用户态 SELinux 上下文查询。读盒子里 `plat/system_ext/product/
+  vendor/odm` 的文本 `*_file_contexts`、`*_property_contexts`、`*_service_contexts`：
+  文件按正则整串匹配、字面前缀最长优先；属性 exact 优先、否则最长前缀；
+  服务精确匹配。`--check-rc <rc>` 核对每个带 `seclabel` 的服务，其可执行文件
+  的 exec 上下文是否等于 `u:object_r:<域>_exec:s0`。
+- `boxprobe.c`：sentry 端到端自检的静态探针（open/stat/access `/system/build.prop`）。
+- Kotlin：`DemoSystem.sentrySelfCheck()`、`DemoSystem.selinuxAudit()` 已接到
+  `attemptContainerBoot()`，容器启动时会把两项结果写进日志与摘要。

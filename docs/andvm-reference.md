@@ -36,3 +36,9 @@
 ## 方向约束
 
 - QEMU 不是 AndVM 的路线；vc121 的“主路径改走 QEMU”已在 vc122 撤回，容器/用户态路线是主路径。
+## vc123 进展
+
+- 隔离层：新增 `native/andbox/sentry.c`（seccomp USER_NOTIF 代答），宿主自检通过（openat ADDFD 注入 fd、stat/access/readlink 代答、fork/exec 继承）。
+- SELinux：新增 `native/andbox/selabel.c`（文本策略解析 + file/property/service 查询 + init.rc seclabel 核对），替代原先只写静态桩表的 sepolicy.c。
+- 自检探针：`native/andbox/boxprobe.c`；Kotlin `DemoSystem.sentrySelfCheck()` / `selinuxAudit()` 已接入容器启动流程。
+- 图形（gfxstream + ANGLE）与 A16 ABI binder/窗口替代库仍未实现。
