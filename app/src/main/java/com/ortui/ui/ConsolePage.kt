@@ -23,6 +23,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +44,8 @@ fun ConsolePage(app: OrtApp, onClose: () -> Unit = {}) {
     val context = LocalContext.current
     val state by app.console.state.collectAsState()
     val listState = rememberLazyListState()
+    /* 有真实画面时默认给画面：用户要看的是客机屏幕，不是一串日志 */
+    var peekLog by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.lines.size) {
         if (state.lines.isNotEmpty()) listState.scrollToItem(state.lines.lastIndex)
@@ -71,11 +76,38 @@ fun ConsolePage(app: OrtApp, onClose: () -> Unit = {}) {
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StatusChip(if (state.simulated) "SIM" else "QEMU", active = !state.simulated, warn = state.simulated)
-            StatusChip("${state.lines.size} LINES", active = true)
+            if (state.vncPort > 0) {
+                StatusChip("画面", active = !peekLog, warn = false)
+                StatusChip("日志", active = peekLog, warn = false)
+            }
+            Spacer(Modifier.weight(1f))
+            if (state.vncPort > 0) {
+                ActionButton(
+                    text = if (peekLog) "看画面" else "看日志",
+                    modifier = Modifier,
+                    primary = false,
+                    enabled = true,
+                    onClick = { peekLog = !peekLog }
+                )
+            }
         }
         Spacer(Modifier.height(10.dp))
 
-        Box(
+        if (state.vncPort > 0 && !peekLog) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color.Black)
+                    .border(1.dp, Jade.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
+            ) {
+                QemuDisplay(state.vncPort)
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
+        if (state.vncPort <= 0 || peekLog) Box(
             Modifier
                 .fillMaxWidth()
                 .weight(1f)
