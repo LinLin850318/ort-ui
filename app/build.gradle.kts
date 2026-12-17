@@ -41,7 +41,7 @@ android {
         applicationId = "com.ortui.vm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 128
+        versionCode = 129
         versionName = "0.0.1"
         buildConfigField("String", "MARKET_TOKEN", "\"" + secret("MARKET_TOKEN") + "\"")
         vectorDrawables.useSupportLibrary = true

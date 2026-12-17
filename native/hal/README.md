@@ -41,3 +41,14 @@
 宿主自检（`test_nativewindow.c`）：`[nw] window 64x48` → `lock stride=64` →
 `unlockAndPost rc=0` → `capture center=ff20c060 (r=96 g=192 b=32)` → `PASS`。
 进 APK 产物：`libnativewindow.so`、重编的 `hwcomposer.ortui.so`、`nativewindow_selftest-arm64`。
+
+## sync_ortui.c（客机侧软件同步栅栏 libsync.so，vc129）
+
+对标 AndVM 的 `a16_libsync`。SurfaceFlinger / libui 用 sync_file 栅栏协调缓冲归属；容器里没有内核 dma_fence，这里用 eventfd 做进程内软件栅栏：
+
+- `sw_sync_timeline_create` / `sw_sync_fence_create(tl,name,seq)` / `sw_sync_timeline_inc(tl,count)`（推进后触发 `seq <= pos` 的栅栏）/ `sw_sync_fence_destroy` / `sw_sync_timeline_destroy`
+- `sync_wait(fd, timeout_ms)`（poll：0 / -ETIME / -EINVAL）、`sync_merge(name,fd1,fd2)`（两者都触发才触发）、`sync_inc(fd)`、`sync_dec(fd)`、`sync_get_name(fd)`
+- 局限：时间线/栅栏注册表在进程内，跨进程传 fd 后只有 eventfd 已写状态，后续 inc 不会跨进程传播。
+
+宿主自检：`timeline=1 → f1/f2 未触发 wait=-ETIME → inc(1) 后 f1=0、f2=-ETIME → merge 后未触发=-ETIME → inc(2) 后 merge=0 → PASS`。
+进 APK 产物：`libsync.so`、`sync_selftest-arm64`。

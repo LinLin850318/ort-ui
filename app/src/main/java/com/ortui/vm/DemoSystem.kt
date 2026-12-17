@@ -821,7 +821,7 @@ object DemoSystem {
             }
             /* HAL 层：gralloc 分配器 + binder 中转。都是 .so，客机里 dlopen 就能用 */
             for (name in listOf("gralloc.ortui.so", "libbinder_broker.so",
-                                "hwcomposer.ortui.so", "libcomposer.so", "libnativewindow.so")) {
+                                "hwcomposer.ortui.so", "libcomposer.so", "libnativewindow.so", "libsync.so")) {
                 val dst = File(File(root, "system/lib64").apply { mkdirs() }, name)
                 context.assets.open("andbox/$name").use { ins ->
                     FileOutputStream(dst).use { out -> ins.copyTo(out, 1 shl 16) }
@@ -836,6 +836,7 @@ object DemoSystem {
                                "gfxenc_selftest-arm64" to "gfxenc_selftest",
                                "hwc_selftest-arm64" to "hwc_selftest",
                                "nativewindow_selftest-arm64" to "nativewindow_selftest",
+                               "sync_selftest-arm64" to "sync_selftest",
                                "sf_selftest-arm64" to "sf_selftest")) {
                 val dst = File(bin, name.second)
                 context.assets.open("andbox/${name.first}").use { ins ->
@@ -843,7 +844,7 @@ object DemoSystem {
                 }
                 dst.setExecutable(true, false)
             }
-            log("软件 GL + 录制库 + HAL 栈就位：libEGL/libGLESv2/libgfxenc + gralloc/binder/hwcomposer/sf_bridge/nativewindow")
+            log("软件 GL + 录制库 + HAL 栈就位：libEGL/libGLESv2/libgfxenc + gralloc/binder/hwcomposer/sf_bridge/nativewindow/sync")
         }
     }
 
@@ -1010,6 +1011,10 @@ object DemoSystem {
         val (rcN, outN) = runOne("nativewindow_selftest")
         log("nativewindow rc=$rcN ${outN.trim().lines().lastOrNull() ?: ""}")
 
+        /* 软件同步栅栏 libsync.so（对标 AndVM a16_libsync）：时间线/栅栏等待/合并 */
+        val (rcY, outY) = runOne("sync_selftest")
+        log("sync rc=$rcY ${outY.trim().lines().lastOrNull() ?: ""}")
+
         /* SurfaceFlinger 桥：建层/给缓冲/提交/截图全走 binder 事务 */
         val (rcF, outF) = runOne("sf_selftest", listOf(grallocSo))
         log("sf_bridge rc=$rcF ${outF.trim().lines().lastOrNull() ?: ""}")
@@ -1021,9 +1026,10 @@ object DemoSystem {
             "gfxenc=${if (rcEnc == 0) "PASS" else "FAIL"} " +
             "hwc=${if (rcH == 0) "PASS" else "FAIL"} " +
             "sf_bridge=${if (rcF == 0) "PASS" else "FAIL"} " +
-            "nativewindow=${if (rcN == 0) "PASS" else "FAIL"}")
-        if (rcG != 0 || rcB != 0 || rcS != 0 || rcSock != 0 || rcEnc != 0 || rcH != 0 || rcF != 0 || rcN != 0) {
-            val detail = (outG + outB + outS + outH + outF + outN).trim().lines().takeLast(8).joinToString("\n")
+            "nativewindow=${if (rcN == 0) "PASS" else "FAIL"} " +
+            "sync=${if (rcY == 0) "PASS" else "FAIL"}")
+        if (rcG != 0 || rcB != 0 || rcS != 0 || rcSock != 0 || rcEnc != 0 || rcH != 0 || rcF != 0 || rcN != 0 || rcY != 0) {
+            val detail = (outG + outB + outS + outH + outF + outN + outY).trim().lines().takeLast(8).joinToString("\n")
             if (detail.isNotBlank()) log(detail)
         }
         return decodePpm(ppm)
