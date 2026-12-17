@@ -103,13 +103,10 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                         val (f, w) = part.tag()
                         when {
                             f == 1 && w == 2 -> name = String(part.bytes(), Charsets.UTF_8).trimEnd('\u0000')
-                            f == 5 && w == 2 -> {
-                                val info = Proto(part.bytes())
-                                while (info.hasMore()) {
-                                    val (sf, sw) = info.tag()
-                                    if (sf == 1 && sw == 0) size = info.varint() else info.skip(sw)
-                                }
-                            }
+                            /* PartitionInfo 的字段号随 AOSP 版本漂移：新包把 new_partition_info
+                             * 放在 7，标准包放在 5，少数厂商放 6。只看 5 会让整包大小读成 0，
+                             * 向导里全是「—」，解包阶段的总量也退化成 1 字节，百分比直接卡住。 */
+                            f in 5..7 && w == 2 -> size = maxOf(size, partitionInfoSize(part.bytes()))
                             else -> part.skip(w)
                         }
                     }
@@ -117,6 +114,17 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 } else proto.skip(wire)
             }
             return out
+        }
+
+        /** PartitionInfo{size=1, hash=2} → size。字段号不确定，调用方按 5/6/7 都试一遍。 */
+        internal fun partitionInfoSize(bytes: ByteArray): Long {
+            val info = Proto(bytes)
+            var size = 0L
+            while (info.hasMore()) {
+                val (f, w) = try { info.tag() } catch (e: IOException) { break }
+                if (f == 1 && w == 0) size = size.coerceAtLeast(info.varint()) else info.skip(w)
+            }
+            return size
         }
 
         internal fun isPaddingAt(bytes: ByteArray, at: Int): Boolean {
@@ -177,7 +185,8 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 )
             }
         }
-        val totalBytes = targets.sumOf { it.size.coerceAtLeast(0) }.coerceAtLeast(1)
+        /* 老包里 size 就是 0：总量退化成「extents 字节数」，也不会再让百分比饱和。 */
+        val totalBytes = targets.sumOf { expectedSizeOf(it, manifest) }.coerceAtLeast(1)
         // A partition whose metadata is broken must not take the other nine with it.
         manifest.damaged.forEach { (where, why) ->
             results += Extracted("损坏分区@$where", null, 0, false, "元数据无法解析：$why")
@@ -188,7 +197,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         // disk filled is worse than saying so now.
         val needed = targets.sumOf { part ->
             val existing = File(outDir, "${part.name}.img").length()
-            (part.size.coerceAtLeast(0) - existing).coerceAtLeast(0)
+            (expectedSizeOf(part, manifest) - existing).coerceAtLeast(0)
         }
         val free = outDir.usableSpace
         if (needed > 0 && free in 1 until needed) {
@@ -245,7 +254,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                     if (!produced.supported) {
                         emit("跳过 ${produced.name} · ${produced.note}", (((base) * 100) / totalBytes).toInt().coerceIn(0, 99))
                     }
-                    doneBytes += part.size.coerceAtLeast(0)
+                    doneBytes += expectedSizeOf(part, manifest)
                 }
             }
         } finally {
@@ -705,13 +714,8 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
             val (field, wire) = proto.tag()
             when {
                 field == 1 && wire == 2 -> name = String(proto.bytes(), Charsets.UTF_8).trimEnd('\u0000')
-                field == 5 && wire == 2 -> {
-                    val info = Proto(proto.bytes())
-                    while (info.hasMore()) {
-                        val (f, w) = info.tag()
-                        if (f == 1 && w == 0) size = info.varint() else info.skip(w)
-                    }
-                }
+                /* 同 peekPartitions：字段号 5/6/7 都当 PartitionInfo 读，取最大值。 */
+                field in 5..7 && wire == 2 -> size = maxOf(size, partitionInfoSize(proto.bytes()))
                 field == 8 && wire == 2 -> ops += parseOperation(proto.bytes())
                 else -> proto.skip(wire)
             }
