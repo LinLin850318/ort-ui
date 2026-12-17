@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* seccomp_guard.h —— 被 SELinux/seccomp 拦下的系统调用，在这里自愈。
  *
  * 背景：本机是普通应用，内核给 app 域的 seccomp 过滤器会直接杀掉调用了

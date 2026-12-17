@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * binder_proxy —— 容器内的最小 binder。
  *

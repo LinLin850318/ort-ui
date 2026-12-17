@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* 客机侧：virtio-gpu 控制队列 → 创建 64x64 资源 → 扫描输出 → flush。成功打 'G'。 */
 typedef unsigned int u32;
 typedef unsigned long long u64;

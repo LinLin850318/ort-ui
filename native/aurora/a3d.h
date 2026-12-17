@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Aurora3D —— Aurora 的三维管线：顶点/片元着色器 VM、裁剪、透视校正光栅、
  * 深度缓冲、纹理采样、Blinn-Phong 光照、virgl-lite 命令解释。
  * 全部软件实现，不依赖 GLES / Vulkan，也不依赖宿主 GPU。 */

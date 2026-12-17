@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* gfxkit.h —— 客机侧画图小工具（帧缓冲 + 圆角矩形 + TTF 文字）。
  *
  * mocomp（合成器）和 gapp（客机里的应用）都用它，所以抽出来放一处。

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* memexec —— 不经过 execve 也能把 ELF 跑起来。
  *
  * 为什么需要它：容器根目录在 /data/user/0/<包名>/files 下，很多 ROM 把这个

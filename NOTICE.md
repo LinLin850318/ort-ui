@@ -5,9 +5,9 @@
 ## 本项目
 
 - 名称：ORT-UI（包名 `com.ortui.vm`）
-- 仓库：https://gitee.com/Xie-2010/ort-ui
-- 运行时：QEMU（`third_party/qemu`、`qemu-engine`）+ 自有面板（`app/src/main/java/dev/idroid/panel`）
-- 版权与分发：由仓库所有者持有与决定；本文件不改变其许可。
+- 公开仓库：https://github.com/LinLin850318/ort-ui
+- 许可证：自有代码按组件分三档 —— 应用本体 AGPL-3.0-or-later（`LICENSE`）；客机/宿主侧独立程序 GPL-3.0-or-later（`LICENSE.GPL-3.0`）；供动态链接的客机库 LGPL-3.0-or-later（`LICENSE.LGPL-3.0`）。明细见 [docs/licensing.md](docs/licensing.md)。
+- 运行时：容器/原生用户态路线（`native/andbox`、`native/guest`、`native/gfx`、`native/hal`）+ 自有面板（`app/src/main/java/dev/idroid/panel`）；QEMU 仅作显式兜底
 
 ## 参考与来源
 

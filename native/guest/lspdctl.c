@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * lspdctl —— 客机内的 LSPosed 兼容层（模块管理与加载清单）
  *

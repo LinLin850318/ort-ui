@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Aurora 场景自检：合成一张画面 → PPM + 校验和；可选起 VNC 服务。 */
 #include "aurora.h"
 #include <stdio.h>

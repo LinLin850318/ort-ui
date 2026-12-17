@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
  * 软件 EGL —— 给客机用户态一个不需要 host GPU 的 EGL 1.4 表面。
  * 窗口表面直接落在 andgfx 的软件 framebuffer 上，SwapBuffers 时推到 fb0。

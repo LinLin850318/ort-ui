@@ -1,4 +1,31 @@
-# 第三方组件与许可证
+# 许可证说明
+
+## 本项目自有代码：AGPL-3.0 / GPL-3.0 / LGPL-3.0 三协议
+
+ORT-UI 自有代码（`native/`、`app/src/main/java/com/ortui/` 等）按组件性质分三档授权，
+各源文件首行的 `SPDX-License-Identifier` 标识为准，许可全文见仓库根目录：
+
+| 许可证 | 全文文件 | 适用范围 | SPDX |
+| --- | --- | --- | --- |
+| GNU AGPL v3.0 或更新 | `LICENSE` | 应用本体：Android 客户端（Kotlin/Compose，`app/src/main/java/com/ortui/`） | `AGPL-3.0-or-later` |
+| GNU GPL v3.0 或更新 | `LICENSE.GPL-3.0` | 客机/宿主侧独立程序与守护进程（`native/andbox/`、`native/guest/`、`native/gfx/` 下的可执行工具如 `sentry`、`selabel`、`ldcfg`、`gfxstreamd`、`mocomp`、`gapp`、`andbox_init` 等） | `GPL-3.0-or-later` |
+| GNU LGPL v3.0 或更新 | `LICENSE.LGPL-3.0` | 供客机应用/进程动态链接的库（`libEGL.so`、`libGLESv2.so`、`libgfxenc.so`、`gralloc.ortui.so`、`hwcomposer.ortui.so`、`libbinder_broker.so`、`libcomposer.so`，对应源码 `native/gfx/{egl_soft,gles2_soft,gfxenc}.c`、`native/hal/{gralloc_ortui,hwcomposer_ortui,binder_broker,sf_bridge}.c`） | `LGPL-3.0-or-later` |
+
+三份许可证互相兼容（AGPLv3 §13 允许与 GPLv3 组合，LGPLv3 为 GPLv3 的附加许可），
+分发时请保留 `LICENSE`、`LICENSE.GPL-3.0`、`LICENSE.LGPL-3.0`、`NOTICE.md` 与本文件。
+按 AGPLv3 要求，通过网络向他人提供修改版应用服务时，须向其提供对应源码。
+
+公开代码托管：https://github.com/LinLin850318/ort-ui
+
+### 密钥与本地配置
+
+仓库不含签名密钥、口令或第三方平台写操作令牌：`MoYun.jks`、`local.properties`
+已加入 `.gitignore`；签名口令与 `MARKET_TOKEN` 由本地 `local.properties` 或环境变量注入
+`BuildConfig`，公开源码中令牌为空，市场管理写操作自动不可用。
+
+---
+
+## 第三方组件（各自许可证独立于本项目）
 
 本仓库同时包含应用代码和聚合的第三方运行时。两者许可证**彼此独立**：
 第三方目录里的许可证不会传染到应用代码。

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 package com.ortui.data
 
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream

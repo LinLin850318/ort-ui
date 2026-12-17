@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* 宿主自检：按 AOSP 的字节偏移直接取函数指针，避免结构体声明猜错 */
 #define _GNU_SOURCE
 #include <stdio.h>

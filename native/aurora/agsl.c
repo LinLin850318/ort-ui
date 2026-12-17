@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* agsl —— GLSL 子集 / TGSI 文本 → Aurora 着色器 ISA。
  *
  * 支持的 GLSL 子集（固定绑定）：

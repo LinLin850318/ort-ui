@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* AuroraGPU 实现：EGL pbuffer + GLES3 离屏 FBO，真 GLSL 着色器 + 硬件光栅。
  * 读回后与软件路径同一套 asurf，所以 VNC / 合成不需要区分后端。 */
 #include <stdio.h>

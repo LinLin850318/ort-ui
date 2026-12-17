@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * propsetup —— 给容器里的 guest 造一个可 mmap 的属性区。
  *

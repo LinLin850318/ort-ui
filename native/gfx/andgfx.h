@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * andgfx —— ORT-UI 容器路线的软件图形底座
  *

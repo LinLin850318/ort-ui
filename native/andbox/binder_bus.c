@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * binder_bus —— guest 之间的 binder 总线（服务端）
  *

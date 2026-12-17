@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Aurora —— 自研图形渲染系统：软件光栅 + 合成 + RFB(VNC) 输出。
  * 供 Venus 引擎与 QEMU 之外的整机路径共用：客机 virtio-gpu 提交的帧在这里合成，
  * 手机端用现成的 RFB 客户端连 127.0.0.1:590x 就能看到画面。 */

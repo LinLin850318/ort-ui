@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * imgfs —— 直接从 system.img 里把 /system/bin、/system/lib64 捞进盒子。
  *

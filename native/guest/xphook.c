@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * xphook —— 客机侧的 native 内联 Hook 引擎
  *

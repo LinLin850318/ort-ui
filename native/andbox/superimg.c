@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * superimg —— 解 Android 动态分区（super.img）
  *

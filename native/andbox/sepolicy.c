@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * sepolicy —— 盒子里给 guest 的 SELinux 上下文表。
  *

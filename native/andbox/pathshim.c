@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * pathshim —— 用 LD_PRELOAD 做路径改写，替代 ptrace。
  *

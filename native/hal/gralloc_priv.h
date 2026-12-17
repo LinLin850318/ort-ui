@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
  * gralloc_priv.h —— 与 AOSP hardware/gralloc.h 对齐的最小结构布局
  *

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 package com.ortui.qemu
 
 import org.w3c.dom.Element

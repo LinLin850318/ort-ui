@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef ORTUI_XPHOOK_H
 #define ORTUI_XPHOOK_H
 /* 返回 trampoline（调用它就等于调原函数）；失败返回 NULL */

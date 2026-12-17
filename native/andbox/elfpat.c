@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * elfpat —— 把 ELF 的 PT_INTERP 改成相对路径
  *

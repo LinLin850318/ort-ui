@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * gfxstreamd —— gfxstream 的宿主端 daemon（ASG 命令流跨进程重放入口）。
  *

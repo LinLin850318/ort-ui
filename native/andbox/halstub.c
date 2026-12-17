@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * halstub —— 容器里的 HAL 桩。
  *

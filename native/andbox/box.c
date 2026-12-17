@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * andbox —— 宿主内核上直接跑 guest 用户空间的路径沙盒。
  *

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * binder_shim —— 让 guest 的 libbinder 在没有 /dev/binder 的情况下工作
  *

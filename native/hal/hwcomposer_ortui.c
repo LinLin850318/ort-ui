@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
  * hwcomposer_ortui.c —— 合成器 HAL（软件合成 + 推帧）
  *

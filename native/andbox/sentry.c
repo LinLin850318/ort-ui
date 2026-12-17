@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * sentry —— seccomp 用户态通知（USER_NOTIF）系统调用代答层。
  *

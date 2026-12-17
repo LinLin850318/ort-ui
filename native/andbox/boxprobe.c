@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * boxprobe —— sentry 端到端自检的客机探针（静态链接）。
  * 只做几件事：按客机路径打开 /system/build.prop、读前 32 字节、stat、access，

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * sepolshim.so —— 把 SELinux 在客机里"关掉"
  *

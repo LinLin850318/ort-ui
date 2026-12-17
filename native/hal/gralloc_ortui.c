@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
  * gralloc_ortui —— 容器路线的图形缓冲区分配器（无 GPU 依赖）
  *

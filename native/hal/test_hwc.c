@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * 合成器自检（宿主/真机通用）：
  *   gralloc 分配两块 buffer → 填成纯色/棋盘 → 建两层 → 设几何/alpha/z → present

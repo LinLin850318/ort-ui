@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Aurora3D 回归：软件光栅 vs GPU(GLES3+GLSL) 同场景对比 + virgl-lite 命令解码。
  * 跑法：./a3d_test  （没有 EGL 的机器只跑软件部分，GPU 段标记 SKIP） */
 #include "a3d.h"

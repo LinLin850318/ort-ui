@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* erofs.c — EROFS 只读读取器：不 mount、不 root，直接从 system.img 里取文件
  *
  * 用法：

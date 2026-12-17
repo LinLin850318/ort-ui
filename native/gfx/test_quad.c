@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* 宿主自检：用软件 GL 画一张纹理四边形 + 半透明色块，推到 fb 文件，验证光栅是真的在工作 */
 #include <stdio.h>
 #include <stdlib.h>

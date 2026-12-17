@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Aurora3D 实现：着色器 VM + 三维光栅化 + 纹理 + virgl-lite 解码。 */
 #include <math.h>
 #include <stdlib.h>

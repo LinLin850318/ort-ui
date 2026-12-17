@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* 浮点 C 用例：验证引擎能跑编译器生成的 FP 指令序列（含 FP 访存、融合乘加）。
  * 期望输出 "55512"：5.0 / 5.0 / 1.5^4 截断 / 5.0*2.4 截断。 */
 static volatile float fa = 1.5f, fb = 2.0f;

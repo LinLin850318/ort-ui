@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Aurora3D 自检：旋转立方体 + 地面 + 纹理 + 双光源 → PPM + 校验和。
  * 三维路径不经任何 GL，属于引擎自己的光栅器；VNC 可选。 */
 #include "a3d.h"

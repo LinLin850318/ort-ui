@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
  * 软件 GLES2（子集）——ORT-UI 容器路线自研图形后端
  *

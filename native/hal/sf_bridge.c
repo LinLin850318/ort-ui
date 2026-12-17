@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
  * sf_bridge.c —— 把 SurfaceFlinger 的事务接到 composer HAL 上
  *

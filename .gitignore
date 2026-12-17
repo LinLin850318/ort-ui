@@ -13,3 +13,7 @@ captures/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# 签名密钥与本地口令不入库
+MoYun.jks
+*.jks

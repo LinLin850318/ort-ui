@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 static int fib(int n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
 
 static int slen(const char *s)

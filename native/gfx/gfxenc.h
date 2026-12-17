@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
  * gfxenc —— 客机侧 EGL / GLES2 录制壳（对标 AndVM 的 guest_egl / gles2_enc）。
  *

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ORT-UI 软件 GL 后端：内部状态与入口声明 */
 #ifndef SOFTGL_H
 #define SOFTGL_H

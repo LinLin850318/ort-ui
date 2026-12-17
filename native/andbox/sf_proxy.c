@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * sf_proxy —— SurfaceFlinger 事务代理。
  *

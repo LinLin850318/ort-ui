@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* mocomp —— 客机内的软件合成器（静态链接，aarch64）。
  *
  * 活在盒子根目录里：从客机的 system/fonts 取字体、从 build.prop 取型号版本，

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 
 /*
  * Venus —— 用户态整机虚拟引擎的 CPU 内核：aarch64 指令级解释器 + 自管客机物理内存

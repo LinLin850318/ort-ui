@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * selabel —— 用户态 SELinux 上下文查询（对标 AndVM 的 selinux_*_policy 层）。
  *

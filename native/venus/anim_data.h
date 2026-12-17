@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* 自动生成：24 帧旋转立方体的 MVP（列主序 float 位模式）+ 36 个顶点（12 float/顶点） */
 static const unsigned int g_mvp[24][16] = {
     { 0x3fadd2c9u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x400f4245u, 0xbec02ebcu, 0xbebfcc6fu, 0x00000000u, 0xbf678578u, 0xbf6dd592u, 0xbf6d5becu, 0x00000000u, 0x00000000u, 0x4073b320u, 0x40800000u },

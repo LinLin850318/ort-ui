@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_gfxenc —— 以客机 app 的方式链接 libgfxenc.so，走 EGL/GLES2 标准调用录一帧：
  * 清屏 → 上传 64x64 棋盘纹理 → 写着色器 → 画全屏四边形 → eglSwapBuffers。

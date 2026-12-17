@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * magiskctl —— 客机内的 Magisk 兼容层管理工具（主机侧实现，跑在 box root 上）
  *

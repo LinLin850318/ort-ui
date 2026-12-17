@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * gfxstream_host —— 容器路线的 gfxstream host 端（本进程内重放）
  *

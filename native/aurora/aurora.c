@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Aurora 渲染实现：软件光栅、alpha 合成、仿射采样 + RFB 3.8 服务端。 */
 #define _GNU_SOURCE
 #include "aurora.h"

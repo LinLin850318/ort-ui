@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 int _start(void)
 {
     unsigned x = 0xBEEF1234;

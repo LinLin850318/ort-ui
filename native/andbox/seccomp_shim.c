@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* libseccompshim.so —— 预载进客机服务，给它们装 SIGSYS 自愈。
  *
  * app 域的 seccomp 会直接杀掉调用了"未允许"系统调用的进程（SIGSYS，

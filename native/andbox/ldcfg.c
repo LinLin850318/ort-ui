@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * ldcfg —— 客机链接器命名空间配置生成器（对标 AndVM 的 linker_namespace_compat）。
  *

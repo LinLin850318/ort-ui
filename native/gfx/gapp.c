@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* gapp —— 客机里的应用进程（静态链接，aarch64）。
  *
  * 桌面上的图标点下去，宿主就把这个程序拉起来跑一次：它在客机根目录里

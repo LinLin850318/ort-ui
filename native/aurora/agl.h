@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* AuroraGPU —— Aurora3D 的 GPU 后端：EGL + GLES3 离屏渲染，跑真 GLSL。
  * 手机上有 GPU 时走这里，读回像素后照旧交给 RFB 编码；没有 EGL 就回落到软件光栅。 */
 #ifndef AGL_H

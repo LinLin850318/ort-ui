@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 package com.ortui.data
 
 import android.content.Context
@@ -21,7 +22,10 @@ object MarketAdmin {
     const val PASSWORD = "Snowy"
     const val REPO = "Xie-2010/ort-ui-config"
     const val FILE = "roms.json"
-    private const val TOKEN = "02e0686b1531852f6852f237ac55cb20"
+    /* 写操作令牌不落库：由 local.properties / 环境变量 MARKET_TOKEN 注入 BuildConfig，
+     * 公开源码里为空字符串，此时只读浏览可用，保存/上传返回未配置错误。 */
+    private val TOKEN: String get() = com.ortui.BuildConfig.MARKET_TOKEN
+    fun hasToken(): Boolean = TOKEN.isNotBlank()
     private const val BRANCH = "main"
     private const val RAW = "https://gitee.com/$REPO/raw/$BRANCH/"
 

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* GLSL VM 的最小验证：直接给出片元着色器，打印几个像素的求值结果 */
 #include <stdio.h>
 #include <stdint.h>

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 #ifndef ORTUI_SF_BRIDGE_H
 #define ORTUI_SF_BRIDGE_H
 #include <stdint.h>

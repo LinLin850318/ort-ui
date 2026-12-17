@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* GLSL 子集 / TGSI 文本 → Aurora ISA 编译器。 */
 #ifndef AGSL_H
 #define AGSL_H

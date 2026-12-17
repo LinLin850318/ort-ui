@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * ashmem_shim —— guest 侧的匿名共享内存。
  *

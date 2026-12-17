@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * propsvc —— 客机属性服务（容器版）
  *

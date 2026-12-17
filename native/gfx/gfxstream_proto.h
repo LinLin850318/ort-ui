@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef ORTUI_GFXSTREAM_PROTO_H
 #define ORTUI_GFXSTREAM_PROTO_H
 #include <stdint.h>

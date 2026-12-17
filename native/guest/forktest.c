@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * forktest —— 量一下这台机器实际能同时挂多少个进程。
  *

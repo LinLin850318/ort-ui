@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Venus 客机图形演示系统（裸机 aarch64，无 OS）
  *
  * 这是一台"系统包"：从复位向量开始跑，自己初始化 virtio-gpu 控制队列，

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * glsl_vm —— 片元着色器解释器（GLSL ES 子集）
  *

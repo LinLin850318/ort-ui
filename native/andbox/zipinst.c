@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * zipinst —— Recovery ZIP / Magisk 模块安装器（客机内跑）
  *

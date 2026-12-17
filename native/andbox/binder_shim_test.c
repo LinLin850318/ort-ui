@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * binder_shim_test —— 真机前在宿主上把 binder 的「服务端 + 客户端」两侧跑通
  *

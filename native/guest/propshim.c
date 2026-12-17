@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * propshim.so —— 客机进程里的属性拦截层
  *

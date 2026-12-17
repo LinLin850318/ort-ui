@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* 复杂片元着色器 + 深度 + mipmap 自检：把结果读回来打印，肉眼和数值都能验 */
 #include <stdio.h>
 #include <stdlib.h>

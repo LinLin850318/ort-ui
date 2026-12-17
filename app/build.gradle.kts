@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -9,6 +11,15 @@ fun qemuDist(abi: String): java.io.File =
     file("$rootDir/third_party/qemu/$abi").takeIf { it.isDirectory }
         ?: file("$rootDir/build/qemu-dist/$abi")
 
+// 签名口令与写操作令牌从 local.properties / 环境变量读，公开仓库不含任何密钥。
+val localProps = Properties().apply {
+    val f = file("$rootDir/local.properties")
+    if (f.isFile) f.inputStream().use { load(it) }
+}
+fun secret(key: String, def: String = ""): String =
+    localProps.getProperty(key) ?: System.getenv(key) ?: def
+val releaseStoreFile = secret("RELEASE_STORE_FILE", "../MoYun.jks")
+
 android {
     namespace = "com.ortui"
     compileSdk {
@@ -19,10 +30,10 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file("../MoYun.jks")
-            storePassword = "DLAM For 2026"
-            keyAlias = "MoYun By DLAM"
-            keyPassword = "DLAM For 2026"
+            storeFile = file(releaseStoreFile)
+            storePassword = secret("RELEASE_STORE_PASSWORD")
+            keyAlias = secret("RELEASE_KEY_ALIAS")
+            keyPassword = secret("RELEASE_KEY_PASSWORD")
         }
     }
 
@@ -30,8 +41,9 @@ android {
         applicationId = "com.ortui.vm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 126
+        versionCode = 127
         versionName = "0.0.1"
+        buildConfigField("String", "MARKET_TOKEN", "\"" + secret("MARKET_TOKEN") + "\"")
         vectorDrawables.useSupportLibrary = true
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 #ifndef ORTUI_BINDER_BROKER_H
 #define ORTUI_BINDER_BROKER_H
 #include <stdint.h>

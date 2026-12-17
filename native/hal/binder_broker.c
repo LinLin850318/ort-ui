@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
  * binder_broker —— 容器路线的 Binder 中转
  *

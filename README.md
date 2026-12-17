@@ -4,6 +4,12 @@ Android 上的系统镜像虚拟机前端：导入、识别、解包、管理各
 
 界面使用 Jetpack Compose + [COUI-Kit](https://github.com/ItosEO/COUI-Kit) 17.0.0，深色科技感主题与薄荷绿强调色。
 
+## 开源与许可
+
+- 公开代码仓库：<https://github.com/LinLin850318/ort-ui>
+- 自有代码三协议：应用本体 **AGPL-3.0-or-later**（[LICENSE](LICENSE)）；客机/宿主侧独立程序 **GPL-3.0-or-later**（[LICENSE.GPL-3.0](LICENSE.GPL-3.0)）；供客机应用动态链接的库 **LGPL-3.0-or-later**（[LICENSE.LGPL-3.0](LICENSE.LGPL-3.0)）。各源文件首行 SPDX 标识为准，完整划分与第三方组件许可见 [docs/licensing.md](docs/licensing.md)、[NOTICE.md](NOTICE.md)。
+- 仓库不含签名密钥、口令或平台令牌（`MoYun.jks`、`local.properties` 不入库，由本地配置注入）。
+
 ## 截图
 
 | 设备 | 系统库 |

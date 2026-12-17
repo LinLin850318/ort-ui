@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* GLSL 子集编译器 / TGSI 翻译回归：把内置着色器改写成 GLSL，编译后再跑一遍，
  * 结果必须和手写 ISA 版本逐像素一致。 */
 #include "a3d.h"

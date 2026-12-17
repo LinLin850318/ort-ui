@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * SurfaceFlinger 桥自检：整个调用链按客机的方式走一遍
  *   gralloc 分配 buffer → sf_bridge_install（注册进 binder broker）
