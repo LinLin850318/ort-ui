@@ -47,3 +47,10 @@
 
 - 链接器命名空间：新增 `native/andbox/ldcfg.c`，按真实目录布局生成多分区 + APEX section 的 ld.config.txt，并生成 apex-info-list.xml；Kotlin `linkerNamespaces()` 接入容器启动。
 - 仍未实现：gfxstream + ANGLE 访客 EGL 链路、A16 ABI binder/窗口宿主替代库。
+
+## vc131 补充：libui / libapexsupport 替代层（如实标注）
+
+- `native/hal/ui_ortui.c` → `libui.so`：提供 Rect/Size/Region 的 C 语义（`ui_rect_*`、`ui_size_make`、`ui_region_*`）。**它与 AOSP libui 的 C++ 修饰符号（`android::ui::Rect` 等）不是逐位兼容**，客机应用需按 `native/hal/ui_ortui.h` 调用；要替换真实 GSI 的 C++ 依赖仍需按 AOSP 头文件用 C++ 重导出同名符号。
+- `native/andbox/apexsupport.c` → `libapexsupport.so`：解析 `apex-info-list.xml` 的 `<apex-info>` 节点（packageName / versionName / isActive），提供 `apex_support_parse/load/is_active/list`。**这不是 AOSP 内部 `libapexsupport` 的符号表**，而是与 `ldcfg --apex-info` 配套的容器内清单查询库。
+- gfxstream+ANGLE 正式链路未完成：容器内没有 ANGLE 源码/预编译产物，当前访客图形仍是自研 ASG 子集（libgfxenc → gfxstreamd → 软 GL 重放），不是 ANGLE/EGL 标准后端。
+- 真实 GSI 的 init→zygote→system_server 真机启动未验证：当前环境无真机/无 GSI 镜像，vc116–vc131 的自检均为宿主或 arm64 产物层验证。

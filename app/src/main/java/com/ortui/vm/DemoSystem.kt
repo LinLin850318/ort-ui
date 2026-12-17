@@ -822,7 +822,7 @@ object DemoSystem {
             /* HAL 层：gralloc 分配器 + binder 中转。都是 .so，客机里 dlopen 就能用 */
             for (name in listOf("gralloc.ortui.so", "libbinder_broker.so",
                                 "hwcomposer.ortui.so", "libcomposer.so", "libnativewindow.so", "libsync.so",
-                                "libbinder_ndk.so")) {
+                                "libbinder_ndk.so", "libui.so", "libapexsupport.so")) {
                 val dst = File(File(root, "system/lib64").apply { mkdirs() }, name)
                 context.assets.open("andbox/$name").use { ins ->
                     FileOutputStream(dst).use { out -> ins.copyTo(out, 1 shl 16) }
@@ -839,6 +839,8 @@ object DemoSystem {
                                "nativewindow_selftest-arm64" to "nativewindow_selftest",
                                "sync_selftest-arm64" to "sync_selftest",
                                "binder_ndk_selftest-arm64" to "binder_ndk_selftest",
+                               "ui_selftest-arm64" to "ui_selftest",
+                               "apexsupport_selftest-arm64" to "apexsupport_selftest",
                                "sf_selftest-arm64" to "sf_selftest")) {
                 val dst = File(bin, name.second)
                 context.assets.open("andbox/${name.first}").use { ins ->
@@ -846,7 +848,7 @@ object DemoSystem {
                 }
                 dst.setExecutable(true, false)
             }
-            log("软件 GL + 录制库 + HAL 栈就位：libEGL/libGLESv2/libgfxenc + gralloc/binder/hwcomposer/sf_bridge/nativewindow/sync/binder_ndk")
+            log("软件 GL + 录制库 + HAL 栈就位：libEGL/libGLESv2/libgfxenc + gralloc/binder/hwcomposer/sf_bridge/nativewindow/sync/binder_ndk/ui/apexsupport")
         }
     }
 
@@ -1022,6 +1024,12 @@ object DemoSystem {
         val (rcK, outK) = runOne("binder_ndk_selftest")
         log("binder_ndk rc=$rcK ${outK.trim().lines().lastOrNull() ?: ""}")
 
+        /* libui 几何替代层（Rect/Region/Size）与 libapexsupport 清单解析 */
+        val (rcU, outU) = runOne("ui_selftest")
+        log("ui rc=$rcU ${outU.trim().lines().lastOrNull() ?: ""}")
+        val (rcA, outA) = runOne("apexsupport_selftest")
+        log("apexsupport rc=$rcA ${outA.trim().lines().lastOrNull() ?: ""}")
+
         /* SurfaceFlinger 桥：建层/给缓冲/提交/截图全走 binder 事务 */
         val (rcF, outF) = runOne("sf_selftest", listOf(grallocSo))
         log("sf_bridge rc=$rcF ${outF.trim().lines().lastOrNull() ?: ""}")
@@ -1035,9 +1043,11 @@ object DemoSystem {
             "sf_bridge=${if (rcF == 0) "PASS" else "FAIL"} " +
             "nativewindow=${if (rcN == 0) "PASS" else "FAIL"} " +
             "sync=${if (rcY == 0) "PASS" else "FAIL"} " +
-            "binder_ndk=${if (rcK == 0) "PASS" else "FAIL"}")
-        if (rcG != 0 || rcB != 0 || rcS != 0 || rcSock != 0 || rcEnc != 0 || rcH != 0 || rcF != 0 || rcN != 0 || rcY != 0 || rcK != 0) {
-            val detail = (outG + outB + outS + outH + outF + outN + outY + outK).trim().lines().takeLast(8).joinToString("\n")
+            "binder_ndk=${if (rcK == 0) "PASS" else "FAIL"} " +
+            "ui=${if (rcU == 0) "PASS" else "FAIL"} " +
+            "apexsupport=${if (rcA == 0) "PASS" else "FAIL"}")
+        if (rcG != 0 || rcB != 0 || rcS != 0 || rcSock != 0 || rcEnc != 0 || rcH != 0 || rcF != 0 || rcN != 0 || rcY != 0 || rcK != 0 || rcU != 0 || rcA != 0) {
+            val detail = (outG + outB + outS + outH + outF + outN + outY + outK + outU + outA).trim().lines().takeLast(8).joinToString("\n")
             if (detail.isNotBlank()) log(detail)
         }
         return decodePpm(ppm)
