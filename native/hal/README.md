@@ -52,3 +52,15 @@
 
 宿主自检：`timeline=1 → f1/f2 未触发 wait=-ETIME → inc(1) 后 f1=0、f2=-ETIME → merge 后未触发=-ETIME → inc(2) 后 merge=0 → PASS`。
 进 APK 产物：`libsync.so`、`sync_selftest-arm64`。
+
+## binder_ndk_ortui.c（客机侧 NDK binder 兼容层 libbinder_ndk.so，vc130）
+
+对标 AndVM 的 `binder_ndk_compat`。容器里没有 `/dev/binder`，NDK 应用的 `AIBinder_*` / `AServiceManager_*` 没有实现；这里把最小可用子集接到 `libbinder_broker`：
+
+- `AServiceManager_getService` / `AServiceManager_waitForService`（进程内服务表直接查，返回带 handle 的 AIBinder）
+- `AIBinder_prepareTransaction` / `AIBinder_transact(b, code, &in, &out, flags)` / `_incStrong` / `_decStrong` / `_delete`
+- `AParcel_create/_delete/_writeInt32/_writeUint32/_writeInt64/_writeString` 与 `_readInt32/_readUint32/_readInt64/_readString`（裸小端；字符串 `[i32 长度含 0][字节][0]`）
+- 符号解析优先 `dlsym(RTLD_DEFAULT, "ortui_binder_*")`，没有才 `dlopen("libbinder_broker.so")`。
+
+宿主自检：注册 `ortui.test`（code 7 读 i32+i64、回 sum 与 "ok"）→ `waitForService` → `writeInt32(10)+writeInt64(32)` → `transact status=0` → `readInt32=42`、`readString="ok"(2)` → `PASS`。
+进 APK 产物：`libbinder_ndk.so`、`binder_ndk_selftest-arm64`。
