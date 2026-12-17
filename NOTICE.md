@@ -54,3 +54,4 @@
 
 - `app/src/test/resources/erofs-sample.img` 由 `tools/make_erofs_fixture.py` 按 EROFS on-disk 格式生成，不含任何第三方数据。
 - ext4 测试用 `mke2fs` 现场造图，不落库。
+- `app/src/main/assets/andbox/libEGL_angle.so`、`libGLESv2_angle.so`：ANGLE（BSD-3-Clause），取自 FCL-Team/FoldCraftLauncher 1.3.5.3 公开发布的 arm64 APK 内预编译库；上游 https://chromium.googlesource.com/angle/angle 。

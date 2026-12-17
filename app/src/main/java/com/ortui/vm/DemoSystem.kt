@@ -822,7 +822,8 @@ object DemoSystem {
             /* HAL 层：gralloc 分配器 + binder 中转。都是 .so，客机里 dlopen 就能用 */
             for (name in listOf("gralloc.ortui.so", "libbinder_broker.so",
                                 "hwcomposer.ortui.so", "libcomposer.so", "libnativewindow.so", "libsync.so",
-                                "libbinder_ndk.so", "libui.so", "libapexsupport.so")) {
+                                "libbinder_ndk.so", "libui.so", "libapexsupport.so",
+                                "libEGL_angle.so", "libGLESv2_angle.so")) {
                 val dst = File(File(root, "system/lib64").apply { mkdirs() }, name)
                 context.assets.open("andbox/$name").use { ins ->
                     FileOutputStream(dst).use { out -> ins.copyTo(out, 1 shl 16) }
@@ -841,6 +842,7 @@ object DemoSystem {
                                "binder_ndk_selftest-arm64" to "binder_ndk_selftest",
                                "ui_selftest-arm64" to "ui_selftest",
                                "apexsupport_selftest-arm64" to "apexsupport_selftest",
+                               "angle_selftest-arm64" to "angle_selftest",
                                "sf_selftest-arm64" to "sf_selftest")) {
                 val dst = File(bin, name.second)
                 context.assets.open("andbox/${name.first}").use { ins ->
@@ -1029,6 +1031,9 @@ object DemoSystem {
         log("ui rc=$rcU ${outU.trim().lines().lastOrNull() ?: ""}")
         val (rcA, outA) = runOne("apexsupport_selftest")
         log("apexsupport rc=$rcA ${outA.trim().lines().lastOrNull() ?: ""}")
+        /* 真实 ANGLE（来自 FCL/ANGLE 开源仓库产物 libEGL_angle/libGLESv2_angle）：dlopen+符号+eglInitialize 探测 */
+        val (rcAn, outAn) = runOne("angle_selftest")
+        log("angle rc=$rcAn ${outAn.trim().lines().lastOrNull() ?: ""}")
 
         /* SurfaceFlinger 桥：建层/给缓冲/提交/截图全走 binder 事务 */
         val (rcF, outF) = runOne("sf_selftest", listOf(grallocSo))
@@ -1045,9 +1050,10 @@ object DemoSystem {
             "sync=${if (rcY == 0) "PASS" else "FAIL"} " +
             "binder_ndk=${if (rcK == 0) "PASS" else "FAIL"} " +
             "ui=${if (rcU == 0) "PASS" else "FAIL"} " +
-            "apexsupport=${if (rcA == 0) "PASS" else "FAIL"}")
-        if (rcG != 0 || rcB != 0 || rcS != 0 || rcSock != 0 || rcEnc != 0 || rcH != 0 || rcF != 0 || rcN != 0 || rcY != 0 || rcK != 0 || rcU != 0 || rcA != 0) {
-            val detail = (outG + outB + outS + outH + outF + outN + outY + outK + outU + outA).trim().lines().takeLast(8).joinToString("\n")
+            "apexsupport=${if (rcA == 0) "PASS" else "FAIL"} " +
+            "angle=${if (rcAn == 0) "PASS" else "FAIL"}")
+        if (rcG != 0 || rcB != 0 || rcS != 0 || rcSock != 0 || rcEnc != 0 || rcH != 0 || rcF != 0 || rcN != 0 || rcY != 0 || rcK != 0 || rcU != 0 || rcA != 0 || rcAn != 0) {
+            val detail = (outG + outB + outS + outH + outF + outN + outY + outK + outU + outA + outAn).trim().lines().takeLast(8).joinToString("\n")
             if (detail.isNotBlank()) log(detail)
         }
         return decodePpm(ppm)

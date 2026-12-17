@@ -54,3 +54,8 @@
 - `native/andbox/apexsupport.c` → `libapexsupport.so`：解析 `apex-info-list.xml` 的 `<apex-info>` 节点（packageName / versionName / isActive），提供 `apex_support_parse/load/is_active/list`。**这不是 AOSP 内部 `libapexsupport` 的符号表**，而是与 `ldcfg --apex-info` 配套的容器内清单查询库。
 - gfxstream+ANGLE 正式链路未完成：容器内没有 ANGLE 源码/预编译产物，当前访客图形仍是自研 ASG 子集（libgfxenc → gfxstreamd → 软 GL 重放），不是 ANGLE/EGL 标准后端。
 - 真实 GSI 的 init→zygote→system_server 真机启动未验证：当前环境无真机/无 GSI 镜像，vc116–vc131 的自检均为宿主或 arm64 产物层验证。
+
+## vc132：真实 ANGLE 库接入（gfxstream+ANGLE 链路的 ANGLE 侧）
+- 来源：FCL-Team/FoldCraftLauncher 1.3.5.3 arm64-v8a APK 内的 `libEGL_angle.so`（297,352 B，sha256 a34c326b…）与 `libGLESv2_angle.so`（5,717,200 B，sha256 0e0d9347…）；ANGLE 项目许可证 BSD-3-Clause，上游 https://chromium.googlesource.com/angle/angle ，FCL fork https://github.com/FCL-Team/angle-gles 。
+- 部署到客机 `system/lib64/libEGL_angle.so` 与 `libGLESv2_angle.so`；新增 `angle_selftest-arm64`：dlopen 两个库、解析 eglGetDisplay/eglInitialize/eglGetProcAddress/glGetString 并调用 eglGetDisplay+eglInitialize，实际结果如实打印（无 Vulkan/GLES 驱动时 eglInitialize 返回失败属预期）。`gfxStackSelfTest` 新增 `angle=` 项。
+- 尚未完成：libGLESv2_angle 依赖设备 Vulkan 驱动，真机容器内能否 eglInitialize 成功未验证；gfxstream 侧仍是自研协议，未与 ANGLE 的 EGL 调用对接到 gfxstreamd。
