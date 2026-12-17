@@ -22,3 +22,22 @@
 ## 进 APK 的产物
 
 `assets/andbox/` 下：`gralloc.ortui.so`、`libbinder_broker.so`、`gralloc_selftest-arm64`、`binder_selftest-arm64`（前两个 arm64 .so，后两个静态自检）。容器页的「图形栈自检（gralloc/binder）」按钮会把三个二进制都跑一遍。
+
+## nativewindow.c（客机侧 ANativeWindow，vc128）
+
+对标 AndVM 的 `a16_libnativewindow` / `a16_libui`。客机 NDK 应用调
+`ANativeWindow_lock` / `ANativeWindow_unlockAndPost` 时，这里接到自研 HAL：
+`gralloc.ortui.so` 分配并 mmap 缓冲（memfd 背衬），`unlockAndPost` 通过 binder broker
+向 `"SurfaceFlinger"` 发 `CREATE_LAYER → SET_BUFFER → SET_FRAME → SET_Z → PRESENT`。
+导出 `ANativeWindow_acquire/release/getWidth/getHeight/getFormat/setBuffersGeometry/lock/unlockAndPost`
+与 `ortui_ANativeWindow_create(w,h,format)`；`libbinder_broker.so` / `gralloc.ortui.so`
+优先用进程内已有符号（`dlsym(RTLD_DEFAULT)`），没有才 `dlopen`。
+
+顺带修了 `hwcomposer_ortui.c` 里 `open_gralloc` 的 bug：候选表首项是
+`getenv("ORTUI_GRALLOC_SO")`，环境变量没设时为 NULL 直接把 `for (cands[i])` 截断成空表，
+导致 hwc 的 `g_map` 恒为 NULL、任何层都合成不出来（表现为 CAPTURE 全黑）。现在空值回落到
+`gralloc.ortui.so`。
+
+宿主自检（`test_nativewindow.c`）：`[nw] window 64x48` → `lock stride=64` →
+`unlockAndPost rc=0` → `capture center=ff20c060 (r=96 g=192 b=32)` → `PASS`。
+进 APK 产物：`libnativewindow.so`、重编的 `hwcomposer.ortui.so`、`nativewindow_selftest-arm64`。

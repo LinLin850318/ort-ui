@@ -48,8 +48,11 @@ struct hwc_ctx {
 static void *open_gralloc(hwc_ctx_t *c)
 {
     if (c->gralloc) return c->gralloc;
+    /* 注意：不能把 getenv() 直接放进数组首项——没设环境变量时它是 NULL，
+     * 会把 cands[] 提前截断成空表，dlopen 一次都不跑。 */
+    const char *envso = getenv("ORTUI_GRALLOC_SO");
     const char *cands[] = {
-        getenv("ORTUI_GRALLOC_SO"),
+        envso && *envso ? envso : "gralloc.ortui.so",
         "gralloc.ortui.so", "libgralloc.ortui.so", "./gralloc.ortui.so", NULL
     };
     for (int i = 0; cands[i]; i++) {
