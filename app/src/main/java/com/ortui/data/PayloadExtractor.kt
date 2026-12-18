@@ -225,10 +225,10 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
 
         try {
             RandomAccessFile(payload, "r").use { source ->
-                targets.forEach { part ->
+                targets.forEachIndexed { idx, part ->
                     if (!isActive()) throw IOException("已取消")
                     val base = doneBytes
-                    beat.begin(part.name, base, part.size.coerceAtLeast(0))
+                    beat.begin(part.name, base, part.size.coerceAtLeast(0), idx + 1, targets.size)
                     // One broken partition must not take the rest of the ROM with it. A vendor
                     // payload that dies at 61% is almost always a single bad extent inside
                     // product or system_ext; the other nine images are still usable, so the
@@ -237,7 +237,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                         extractGuarded(manifest, part, isActive) { wrote ->
                             beat.at(base + wrote)
                             val percent = (((base + wrote) * 100) / totalBytes).toInt().coerceIn(0, 99)
-                            emit("解包 ${part.name} · ${beat.amount(base + wrote)}", percent)
+                            emit(beat.label(base + wrote), percent)
                         }
                     } catch (cancel: IOException) {
                         if (!isActive()) throw cancel
@@ -245,7 +245,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                         results += Extracted(part.name, null, part.size, false, "解包中断：$why")
                         emit("跳过 ${part.name} · $why", (((base) * 100) / totalBytes).toInt().coerceIn(0, 99))
                         doneBytes += part.size.coerceAtLeast(0)
-                        return@forEach
+                        return@forEachIndexed
                     }
                     results += produced
                     // A guarded partition that was aborted returns without ever touching
@@ -390,7 +390,10 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                             1 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { raw ->
                                 java.io.BufferedInputStream(raw, 256 * 1024).use { buffered ->
                                     BZip2CompressorInputStream(buffered).use { data ->
-                                        written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, abort, onProgress)
+                                        // BZ2 的数据没有长度字段：解压后多大只能解出来才知道，
+                                        // 所以这里同样不能按「op 声明长度」校验。传 MAX 又走严格
+                                        // 校验时，extents 一填满就抛「容量不足」，整个分区被判失败。
+                                        written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, abort, onProgress, strict = false)
                                     }
                                 }
                             }
@@ -501,7 +504,10 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 abort.written = already + total
                 if (already + total >= nextReport) {
                     nextReport = already + total + 1024L * 1024
-                    onProgress(total)
+                    // 回调必须是「这个分区已经写了多少」，不是「这一次 op 写了多少」。
+                    // 厂商包把 system 拆成 500 多个 1–2 MB 的 op：只报单 op 的量，分子永远
+                    // 停在 2 MB，进度看着卡在 22%（= 14 + (12 + 0) × 72%）再也不动。
+                    onProgress(already + total)
                 }
             }
             if (remaining <= 0) break
@@ -513,7 +519,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 "extent 容量不足：尚有 $remaining 字节无处写（op 声明 $length，extents 共 $total 字节）"
             )
         }
-        onProgress(total)
+        onProgress(already + total)
         return total
     }
 
@@ -531,19 +537,30 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         private var lastAt = System.nanoTime()
         private var rate = 0.0
         private var stall = 0L
+        private var index = 0
+        private var count = 0
 
-        @Synchronized fun begin(part: String, base: Long, partSize: Long) {
+        @Synchronized fun begin(part: String, base: Long, partSize: Long, idx: Int = 0, cnt: Int = 0) {
             name = part
             start = base
             size = partSize
+            index = idx
+            count = cnt
             finished = base
             lastBytes = base
             lastAt = System.nanoTime()
             rate = 0.0
+            stall = 0
         }
 
         @Synchronized fun at(bytes: Long) {
             finished = bytes
+        }
+
+        /** 第几个分区也要说出来：13 GB 的包解十分钟，只看到 system 一个名字会以为没动。 */
+        @Synchronized fun label(bytes: Long): String {
+            val ord = if (count > 0) " ($index/$count)" else ""
+            return "解包 ${name}${ord} · ${amount(bytes)}"
         }
 
         @Synchronized fun amount(bytes: Long): String {
@@ -571,8 +588,17 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 lastAt = now
                 part = name
                 percent = ((finished * 100) / totalBytes).toInt().coerceIn(0, 99)
-                text = if (stall >= 5) "解包 ${name} · ${amount(finished)} · 停滞 ${stall}s，25s 后自动跳过"
-                else "解包 ${name} · ${amount(finished)}"
+                val eta = if (rate > 0.05 && totalBytes > finished) {
+                    val left = ((totalBytes - finished) / rate).toLong()
+                    " · 剩余约 " + when {
+                        left >= 3600 -> "${left / 3600}h${(left % 3600) / 60}m"
+                        left >= 60 -> "${left / 60}m${left % 60}s"
+                        else -> "${left}s"
+                    }
+                } else ""
+                text = if (stall >= 5)
+                    "${label(finished)} · 停滞 ${stall}s，25s 后自动跳过"
+                else "${label(finished)}${eta}"
             }
             if (part.isNotEmpty()) onProgress(text, percent)
         }
