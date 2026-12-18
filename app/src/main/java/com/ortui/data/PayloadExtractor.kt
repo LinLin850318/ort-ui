@@ -16,7 +16,22 @@ import java.util.Locale
  * 只处理可以离线还原的操作（REPLACE / REPLACE_BZ / REPLACE_XZ / ZERO）；
  * SOURCE_COPY、BSDIFF 等依赖旧分区的操作会明确标记不支持。
  */
-class PayloadExtractor(private val payload: File, private val outDir: File) {
+/**
+ * @param payload 承载 payload.bin 的文件。卡刷包里的 payload.bin 是 stored（不压缩）时，
+ *   可以直接把它所在的 zip 传进来，用 [base] 指到数据起点——省掉「先把 11 GB 复制出来」
+ *   这一步，手机上也少占十几 GB 空间。
+ * @param base payload.bin 在 [payload] 文件里的起始偏移。
+ * @param payloadBytes payload.bin 的字节数；&lt; 0 表示直到文件末尾。
+ */
+class PayloadExtractor(
+    private val payload: File,
+    private val outDir: File,
+    private val base: Long = 0L,
+    payloadBytes: Long = -1L
+) {
+
+    /** payload.bin 自身有多长（不含 base）。 */
+    private val bytes: Long = if (payloadBytes >= 0) payloadBytes else (payload.length() - base)
 
     data class PartitionInfo(val name: String, val size: Long)
 
@@ -35,11 +50,21 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
 
         /** 单个分区的总时长上限：慢可以，卡死不行。 */
         /**
-         * 单个分区的时间上限。vendor 的 system 有 3–4 GB，手机上解 XZ 要几分钟到十几分钟，
-         * 早期给 120 秒等于把大分区判死——分区没解出来，系统自然起不来。这里放到 15 分钟，
-         * 真的卡住由 [STALL_MS]（60 秒没有任何新字节）负责识别。
+         * 单个分区的时间上限。一个分区现在由 4–6 个线程并行解，最大的 odm / my_stock（4 GB 级）
+         * 也就几分钟；留 45 分钟是给极慢的存储兜底，真卡住由 [STALL_MS] 识别。
          */
-        @Volatile internal var PARTITION_BUDGET_MS: Long = 900_000
+        @Volatile internal var PARTITION_BUDGET_MS: Long = 2_700_000
+
+        /** 解压线程数：核数、内存、上限三者的最小值。 */
+        internal fun opThreads(): Int {
+            val cores = Runtime.getRuntime().availableProcessors()
+            // 每线程一个 XZ 解码器（字典常 8–64 MB）+ 一个 4 MB 缓冲，按 96 MB 估算。
+            val byHeap = (Runtime.getRuntime().maxMemory() / (96L * 1024 * 1024)).toInt().coerceAtLeast(1)
+            return minOf(cores, 6, byHeap).coerceAtLeast(1)
+        }
+
+        /** 每个解压线程一个 4 MB 缓冲：500 个 op 只分配一次，不会变成分配风暴。 */
+        private val threadBuffer = ThreadLocal.withInitial { ByteArray(4 * 1024 * 1024) }
 
         /**
          * 虚拟机不接基带/不看 dtbo 之外的私有固件：这些分区对启动没有任何作用，
@@ -223,6 +248,11 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
             }
         }.apply { isDaemon = true; name = "payload-beat"; start() }
 
+        // 解压是纯 CPU 活：一个 op 一个任务丢进线程池，四到六个核一起跑。
+        // 手机上单线程解 14 GB 要三四十分钟，这是把导入压进十分钟以内的关键。
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(opThreads()) { r ->
+            Thread(r, "payload-op").apply { isDaemon = true }
+        }
         try {
             RandomAccessFile(payload, "r").use { source ->
                 targets.forEachIndexed { idx, part ->
@@ -234,7 +264,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                     // product or system_ext; the other nine images are still usable, so the
                     // failure is recorded against that one partition and extraction goes on.
                     val produced = try {
-                        extractGuarded(manifest, part, isActive) { wrote ->
+                        extractGuarded(manifest, part, isActive, pool) { wrote ->
                             beat.at(base + wrote)
                             val percent = (((base + wrote) * 100) / totalBytes).toInt().coerceIn(0, 99)
                             emit(beat.label(base + wrote), percent)
@@ -258,6 +288,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 }
             }
         } finally {
+            pool.shutdownNow()
             beat.stop()
             ticker.interrupt()
         }
@@ -274,6 +305,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         manifest: Manifest,
         part: Partition,
         isActive: () -> Boolean,
+        pool: java.util.concurrent.ExecutorService?,
         onWrote: (Long) -> Unit
     ): Extracted {
         val abort = Abort()
@@ -283,7 +315,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         val startedAt = System.currentTimeMillis()
         val worker = Thread({
             result.set(
-                extractPartition(payload, manifest, part, isActive, abort, { raf -> handle.set(raf) }) { wrote ->
+                extractPartition(payload, manifest, part, isActive, abort, { raf -> handle.set(raf) }, pool) { wrote ->
                     stamp.set(System.currentTimeMillis())
                     onWrote(wrote)
                 }
@@ -352,6 +384,7 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         isActive: () -> Boolean,
         abort: Abort,
         register: (RandomAccessFile) -> Unit = {},
+        pool: java.util.concurrent.ExecutorService? = null,
         onProgress: (Long) -> Unit
     ): Extracted {
         val target = File(outDir, "${part.name}.img")
@@ -364,107 +397,130 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         val totalBlocks = part.ops.sumOf { op -> op.dst.sumOf { it.numBlocks } }
         val expected = if (part.size > 0) part.size else totalBlocks * manifest.blockSize
 
-        var unsupported = ""
-        var written = 0L
-        // One buffer for the whole partition. Vendor payloads often split an image into
-        // hundreds of thousands of small operations; a fresh 8 MB array per operation turned
-        // "system" into an allocation storm that looked exactly like a hang.
-        val buffer = ByteArray(8 * 1024 * 1024)
-        val source = RandomAccessFile(payloadFile, "r")
-        register(source)
-        source.use {
-        try {
-            RandomAccessFile(target, "rw").use { out ->
-                out.setLength(expected)
-                out.channel.use { sink ->
-                    for ((opIdx, op) in part.ops.withIndex()) {
-                        if (!isActive()) throw IOException("已取消")
-                        if (abort.aborted) throw IOException(abort.reason)
-                        abort.opIndex = opIdx; abort.opType = op.type; abort.dataOff = op.dataOffset
-                        if (op.dataLength > 0 && manifest.dataStart + op.dataOffset + op.dataLength > payload.length())
-                            throw IOException("payload 数据区不完整：" + part.name + " 的操作超出文件末尾")
-                        when (op.type) {
-                            0 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { data ->
-                                written += copyExtents(sink, op.dst, manifest.blockSize, data, op.dataLength, expected, written, buffer, abort, onProgress)
-                            }
-                            1 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { raw ->
-                                java.io.BufferedInputStream(raw, 256 * 1024).use { buffered ->
-                                    BZip2CompressorInputStream(buffered).use { data ->
-                                        // BZ2 的数据没有长度字段：解压后多大只能解出来才知道，
-                                        // 所以这里同样不能按「op 声明长度」校验。传 MAX 又走严格
-                                        // 校验时，extents 一填满就抛「容量不足」，整个分区被判失败。
-                                        written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, abort, onProgress, strict = false)
-                                    }
-                                }
-                            }
-                            8 -> slice(source, manifest.dataStart + op.dataOffset, op.dataLength).use { raw ->
-                                java.io.BufferedInputStream(raw, 256 * 1024).use { buffered ->
-                                    XZInputStream(buffered).use { data ->
-                                        // A vendor system.img is one enormous XZ stream. When the
-                                        // stream and the declared length disagree, the decoder
-                                        // waits for input that never comes and the whole ROM sits
-                                        // at "61%, 2 MB" forever. Ninety seconds without a byte is
-                                        // a hang, not slowness: the stream is closed so this one
-                                        // partition fails cleanly and the rest still extract.
-                                        val mark = longArrayOf(written)
-                                        val stop = booleanArrayOf(false)
-                                        val dog = Thread {
-                                            while (!stop[0]) {
-                                                try { Thread.sleep(10_000) } catch (interrupted: InterruptedException) { return@Thread }
-                                                if (stop[0]) return@Thread
-                                                if (written == mark[0] && !abort.aborted) {
-                                                    abort.reason = "XZ 流停滞 90s，image 与声明长度不符"
-                                                    abort.aborted = true
-                                                    return@Thread
-                                                }
-                                                mark[0] = written
-                                            }
-                                        }.apply { isDaemon = true; name = "xz-watchdog"; start() }
-                                        try {
-                                            written += copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, expected, written, buffer, abort, onProgress, strict = false)
-                                        } finally {
-                                            stop[0] = true
-                                            dog.interrupt()
-                                        }
-                                    }
-                                }
-                            }
-                            6 -> {
-                                val zeroed = blocksOf(op.dst, manifest.blockSize, expected)
-                                written += zeroed
-                                // Nothing to write: the hole left by setLength is already zero.
-                                onProgress(written)
-                            }
-                            else -> unsupported = "操作类型 ${op.type} 需要旧分区数据，无法离线解包"
-                        }
-                        if (unsupported.isNotEmpty()) break
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            target.delete()
+        // 只认能离线还原的 op；其余的在动手写之前就判掉，别写一半再说。
+        part.ops.firstOrNull { it.type !in intArrayOf(0, 1, 6, 8) }?.let { bad ->
             val kinds = part.ops.groupingBy { it.type }.eachCount()
                 .entries.joinToString(", ") { "${it.key}×${it.value}" }
-            val why = e.message ?: e.javaClass.simpleName
             return Extracted(
                 part.name, null, expected, false,
-                "$why（分区 ${gb(expected)}，操作类型 $kinds）"
+                "操作类型 ${bad.type} 需要旧分区数据，无法离线解包（分区 ${gb(expected)}，操作类型 $kinds）"
             )
         }
+
+        val source = RandomAccessFile(payloadFile, "r")
+        register(source)
+        // 进度：所有 worker 共用一个计数器，界面看到的是「这个分区已写多少」。
+        val done3 = java.util.concurrent.atomic.AtomicLong(0)
+        val reported = java.util.concurrent.atomic.AtomicLong(0)
+        val firstError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val push: (Long) -> Unit = { delta ->
+            val now = done3.addAndGet(delta)
+            val last = reported.get()
+            // 每 4 MB 报一次就够界面用了；每块都回调会把主线程刷爆。
+            if (now - last >= (4L shl 20) && reported.compareAndSet(last, now)) onProgress(now)
         }
-        if (unsupported.isNotEmpty()) {
-            target.delete()
-            return Extracted(part.name, null, expected, false, unsupported)
+
+        source.use {
+            try {
+                RandomAccessFile(target, "rw").use { out ->
+                    out.setLength(expected)
+                    out.channel.use { sink ->
+                        val futures = ArrayList<java.util.concurrent.Future<*>>(part.ops.size)
+                        for ((opIdx, op) in part.ops.withIndex()) {
+                            if (!isActive()) throw IOException("已取消")
+                            if (abort.aborted) throw IOException(abort.reason)
+                            if (op.dataLength > 0 && manifest.dataStart + op.dataOffset + op.dataLength > bytes)
+                                throw IOException("payload 数据区不完整：" + part.name + " 的操作超出文件末尾")
+                            when (op.type) {
+                                6 -> push(blocksOf(op.dst, manifest.blockSize, expected))
+                                else -> {
+                                    val task = {
+                                        if (firstError.get() == null && isActive() && !abort.aborted) {
+                                            try {
+                                                runOp(source, sink, manifest, op, expected, threadBuffer.get(), abort, push)
+                                            } catch (t: Throwable) {
+                                                abort.opIndex = opIdx
+                                                abort.opType = op.type
+                                                abort.dataOff = op.dataOffset
+                                                abort.written = done3.get()
+                                                firstError.compareAndSet(null, t)
+                                                abort.reason = t.message ?: "解包失败"
+                                                abort.aborted = true
+                                            }
+                                        }
+                                    }
+                                    // 厂商包把一个分区切成几百上千个 1–2 MB 的 op，它们写的是
+                                    // 互不重叠的 extent：并行解才是把 13 GB 从四十分钟压到几分钟的
+                                    // 唯一办法。没有线程池（单测/兜底）就走顺序执行。
+                                    val executor = pool
+                                    if (executor == null) task() else futures += executor.submit(java.lang.Runnable(task))
+                                }
+                            }
+                        }
+                        futures.forEach { it.get() }
+                        firstError.get()?.let { throw IOException(it.message ?: "解包失败", it) }
+                    }
+                }
+                // 全部分区的数据都落地了才算数：少一块就是坏镜像，不能标成功。
+                if (done3.get() < expected)
+                    throw IOException("解包不足：写入 ${gb(done3.get())}，声明 ${gb(expected)}")
+            } catch (e: Exception) {
+                target.delete()
+                val kinds = part.ops.groupingBy { it.type }.eachCount()
+                    .entries.joinToString(", ") { "${it.key}×${it.value}" }
+                val why = e.message ?: e.javaClass.simpleName
+                return Extracted(
+                    part.name, null, expected, false,
+                    "$why（分区 ${gb(expected)}，操作类型 $kinds）"
+                )
+            }
         }
+        onProgress(expected)
         // A marker only after the whole partition is on disk: a retry then skips what is
         // already done instead of writing gigabytes again.
         done.writeText(expected.toString())
         return Extracted(part.name, target, target.length(), true, "已解出 raw 镜像")
     }
 
+    /** 一个 op 的解压 + 落盘。op 之间没有依赖，所以可以多线程同时跑。 */
+    private fun runOp(
+        source: RandomAccessFile,
+        sink: java.nio.channels.FileChannel,
+        manifest: Manifest,
+        op: Operation,
+        partitionSize: Long,
+        buffer: ByteArray,
+        abort: Abort,
+        onBytes: (Long) -> Unit
+    ) {
+        val start = base + manifest.dataStart + op.dataOffset
+        when (op.type) {
+            0 -> slice(source, start, op.dataLength).use { data ->
+                copyExtents(sink, op.dst, manifest.blockSize, data, op.dataLength, partitionSize, buffer, abort, onBytes, strict = true)
+            }
+            1 -> slice(source, start, op.dataLength).use { raw ->
+                java.io.BufferedInputStream(raw, 128 * 1024).use { buffered ->
+                    BZip2CompressorInputStream(buffered).use { data ->
+                        // BZ2 没有「解压后多长」这个字段，严格长度校验会在 extents 填满时
+                        // 抛「容量不足」，把整个分区判死。
+                        copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, partitionSize, buffer, abort, onBytes, strict = false)
+                    }
+                }
+            }
+            8 -> slice(source, start, op.dataLength).use { raw ->
+                java.io.BufferedInputStream(raw, 128 * 1024).use { buffered ->
+                    XZInputStream(buffered).use { data ->
+                        copyExtents(sink, op.dst, manifest.blockSize, data, Long.MAX_VALUE, partitionSize, buffer, abort, onBytes, strict = false)
+                    }
+                }
+            }
+            else -> throw IOException("不支持的 op 类型 ${op.type}")
+        }
+    }
+
     /**
-     * Copies `data` into the extents. A buffer of 4 MB and a channel write at an absolute
-     * position: no per-chunk seek, no per-chunk reopen. Progress fires at most every 64 MB.
+     * 把一个 op 的数据灌进它的 extents：绝对位置写、顺序读，每读完一块就把字节数报给
+     * 分区级计数器。缓冲区由调用线程持有，所以 500 个 op 只有一次分配。
      */
     private fun copyExtents(
         sink: java.nio.channels.FileChannel,
@@ -473,15 +529,13 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
         data: InputStream,
         length: Long,
         partitionSize: Long,
-        already: Long,
         buffer: ByteArray,
         abort: Abort,
-        onProgress: (Long) -> Unit,
+        onBytes: (Long) -> Unit,
         strict: Boolean = true
     ): Long {
         var remaining = length
         var total = 0L
-        var nextReport = 1024L * 1024
         val wrapped = java.nio.ByteBuffer.wrap(buffer)
         for (extent in dst) {
             var pos = extent.startBlock * blockSize
@@ -501,25 +555,16 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
                 capacity -= read
                 remaining -= read
                 total += read
-                abort.written = already + total
-                if (already + total >= nextReport) {
-                    nextReport = already + total + 1024L * 1024
-                    // 回调必须是「这个分区已经写了多少」，不是「这一次 op 写了多少」。
-                    // 厂商包把 system 拆成 500 多个 1–2 MB 的 op：只报单 op 的量，分子永远
-                    // 停在 2 MB，进度看着卡在 22%（= 14 + (12 + 0) × 72%）再也不动。
-                    onProgress(already + total)
-                }
+                onBytes(read.toLong())
             }
             if (remaining <= 0) break
         }
         // extents 装不下声明的数据量：多半是 op 的 dst 解析与 payload 实际不符。
-        // 以前这里静默返回，进度就停在"已写几 MB"再也不动，看上去像卡死。
         if (remaining > 0 && strict) {
             throw IOException(
                 "extent 容量不足：尚有 $remaining 字节无处写（op 声明 $length，extents 共 $total 字节）"
             )
         }
-        onProgress(already + total)
         return total
     }
 
@@ -656,7 +701,8 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
 
     private fun parse(): Manifest {
         RandomAccessFile(payload, "r").use { raf ->
-            if (raf.length() < 20) throw IOException("不是有效的 payload.bin（文件过短）")
+            if (bytes < 20) throw IOException("不是有效的 payload.bin（文件过短）")
+            raf.seek(base)
             val magic = ByteArray(4)
             raf.readFully(magic)
             if (String(magic, Charsets.ISO_8859_1) != "CrAU") throw IOException("不是有效的 payload.bin")
@@ -670,16 +716,16 @@ class PayloadExtractor(private val payload: File, private val outDir: File) {
             var headerSize = 20L
             var sigSize = 0L
             if (version >= 2) {
-                if (raf.length() < 24) throw IOException("payload v$version 头部不完整")
+                if (bytes < 24) throw IOException("payload v$version 头部不完整")
                 sigSize = raf.readInt().toLong() and 0xFFFFFFFFL
                 headerSize += 4
             }
-            if (headerSize + manifestSize > raf.length())
+            if (headerSize + manifestSize > bytes)
                 throw IOException("payload manifest 越界：声明 $manifestSize 字节，实际不足")
             val manifestBytes = ByteArray(manifestSize.toInt())
             raf.readFully(manifestBytes)
             val dataStart = headerSize + manifestSize + sigSize
-            if (dataStart > raf.length()) throw IOException("payload 数据区偏移越界（$dataStart）")
+            if (dataStart > bytes) throw IOException("payload 数据区偏移越界（$dataStart）")
             val partitions = mutableListOf<Partition>()
             val damaged = mutableListOf<Pair<String, String>>()
             var blockSize = 4096

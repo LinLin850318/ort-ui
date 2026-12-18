@@ -125,13 +125,27 @@ class RomUnpacker(private val context: Context) {
                 notes += "存储空间不足：" + StorageGuard.gb(payload.size + (512L shl 20)) +
                     " 需要，" + StorageGuard.gb(free) + " 可用，已跳过 payload.bin"
             } else if (payload != null) {
-                onProgress(12, "解出 payload.bin")
-                val payloadFile = File(workDir, "payload.bin")
-                zip.getInputStream(payload).use { input ->
-                    payloadFile.outputStream().use { input.copyTo(it, 1024 * 1024) }
+                // OPPO/小米的全量包把 payload.bin 以 stored 方式放在 zip 里：这时它是一段
+                // 连续字节，可以直接按偏移读，省掉「先复制 11 GB 再解」这一步——手机上也
+                // 少占十几 GB 空间。压缩存储的包仍走复制。
+                val stored = ZipPayload.storedOffset(file, payload.name)
+                val payloadFile = if (stored == null) File(workDir, "payload.bin") else null
+                if (stored != null) {
+                    onProgress(12, "就地读取 payload.bin（不复制）")
+                } else {
+                    onProgress(12, "解出 payload.bin")
+                    payloadFile!!.let { out ->
+                        zip.getInputStream(payload).use { input ->
+                            out.outputStream().use { input.copyTo(it, 1024 * 1024) }
+                        }
+                    }
                 }
                 val ctx = coroutineContext
-                val extractor = PayloadExtractor(payloadFile, workDir)
+                val extractor = if (stored != null) {
+                    PayloadExtractor(file, workDir, stored.first, stored.second)
+                } else {
+                    PayloadExtractor(payloadFile!!, workDir)
+                }
                 extractor.onDiag = { f -> notes += "解包停滞诊断已保存：${f.absolutePath}" }
                 try {
                     val extracted = extractor.extract(
@@ -152,7 +166,7 @@ class RomUnpacker(private val context: Context) {
                 } catch (e: java.io.IOException) {
                     notes += "payload.bin 解包中断：${e.message}"
                 } finally {
-                    payloadFile.delete()
+                    payloadFile?.delete()
                 }
             }
 

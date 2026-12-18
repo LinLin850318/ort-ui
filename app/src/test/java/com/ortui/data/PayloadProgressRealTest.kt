@@ -89,3 +89,32 @@ class PayloadProgressRealTest {
         assertTrue("总量应 > 13 GB，实际 $total", total > 13L * 1024 * 1024 * 1024)
     }
 }
+/**
+ * 卡刷包里的 payload.bin 是 stored 时，解包器要能直接在 zip 上按偏移读，
+ * 不生成 payload.bin 副本。用真实的 OPPO 全量包验证（ORTUI_ZIP=/path/fw.zip）。
+ */
+class ZipPayloadDirectTest {
+
+    @org.junit.Test
+    fun reads_payload_inside_zip_without_copying() {
+        val path = System.getenv("ORTUI_ZIP")
+        org.junit.Assume.assumeTrue("没有提供真实卡刷包，跳过", !path.isNullOrBlank())
+        val zip = java.io.File(path!!)
+        org.junit.Assume.assumeTrue("包不存在：$path", zip.isFile)
+
+        val offset = ZipPayload.storedOffset(zip, "payload.bin")
+        org.junit.Assert.assertNotNull("应识别出 stored 的 payload.bin", offset)
+
+        val out = java.io.File(System.getenv("ORTUI_OUT_DIRECT") ?: "/tmp/ortui-direct")
+        out.deleteRecursively(); out.mkdirs()
+        val started = System.currentTimeMillis()
+        val res = PayloadExtractor(zip, out, offset!!.first, offset.second)
+            .extract(only = setOf("system"), includeOptional = true)
+        val spent = (System.currentTimeMillis() - started) / 1000.0
+        val system = res.first { it.name == "system" }
+        println("direct: offset=${offset.first} len=${offset.second} supported=${system.supported} in ${"%.1f".format(spent)}s")
+        org.junit.Assert.assertTrue("应解包成功：${system.note}", system.supported)
+        org.junit.Assert.assertEquals(1_074_118_656L, java.io.File(out, "system.img").length())
+        org.junit.Assert.assertFalse("不应再产生 payload.bin 副本", java.io.File(out, "payload.bin").exists())
+    }
+}

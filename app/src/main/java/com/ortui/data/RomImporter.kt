@@ -62,14 +62,21 @@ class RomImporter(
         val temp = File(context.cacheDir, "ort-import-$id.${ext.ifBlank { "bin" }}")
         var decrypted: File? = null
 
-        onProgress(2, "读取 $display")
-        copyToTemp(uri, temp) { pct -> onProgress(2 + pct * 8 / 100, "复制到临时区 $pct%") }
+        // 用户选的是本机文件（SAF 能给回真实路径）时就不复制：11 GB 卡刷包整份拷贝
+        // 在手机上要一两分钟、还额外吃十几 GB 空间，而解包只需要顺序读。
+        val direct = directFile(uri)
+        if (direct != null) {
+            onProgress(4, "就地读取 $display（不复制）")
+        } else {
+            onProgress(2, "读取 $display")
+            copyToTemp(uri, temp) { pct -> onProgress(2 + pct * 8 / 100, "复制到临时区 $pct%") }
+        }
 
         try {
             coroutineContext.ensureActive()
             val inspector = PackageInspector(context)
             onProgress(11, "体检安装包")
-            var working = temp
+            var working = direct ?: temp
             var inspectName = display
             var pkg = inspector.inspect(working, inspectName, working.length())
             if (pkg.type == PackageType.OZIP) {
@@ -272,6 +279,41 @@ class RomImporter(
                 if (idx >= 0 && c.moveToFirst()) c.getString(idx) else fallback
             } ?: fallback
         }.getOrDefault(fallback)
+    }
+
+    /**
+     * 选中的文件如果能直接按路径读（scheme=file，或 MediaStore 给出 _data 且确实可读），
+     * 就返回它，调用方跳过整份复制。探测时读首尾各一字节，确认后续解包不会读到一半被拒；
+     * 名字/大小对不上或读不了都返回 null，退回复制路径，不影响功能。
+     */
+    private fun directFile(uri: Uri): File? {
+        val candidate = runCatching {
+            when (uri.scheme) {
+                "file" -> uri.path?.let(::File)
+                else -> context.contentResolver.query(
+                    uri, arrayOf(android.provider.MediaStore.MediaColumns.DATA), null, null, null
+                )?.use { c ->
+                    val idx = c.getColumnIndex(android.provider.MediaStore.MediaColumns.DATA)
+                    if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+                }?.let(::File)
+            }
+        }.getOrNull() ?: return null
+        if (!candidate.isFile) return null
+        val declared = runCatching {
+            context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                if (idx >= 0 && c.moveToFirst()) c.getLong(idx) else -1L
+            } ?: -1L
+        }.getOrDefault(-1L)
+        if (declared > 0 && declared != candidate.length()) return null
+        val readable = runCatching {
+            java.io.RandomAccessFile(candidate, "r").use { raf ->
+                raf.seek(0); raf.read()
+                raf.seek(raf.length() - 4); raf.read()
+            }
+            true
+        }.getOrDefault(false)
+        return if (readable) candidate else null
     }
 
     private fun copyToTemp(uri: Uri, target: File, onProgress: (Int) -> Unit) {
