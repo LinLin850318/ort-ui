@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+        <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+<uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- iDroid: the camera the guest sees (CameraLink) and iOS's haptics (HapticLink). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
+    <uses-feature
+        android:name="android.hardware.vulkan.version"
+        android:required="false" />
+
+    <queries>
+        <package android:name="com.termux" />
+    </queries>
+
+    <application
+        android:name=".OrtApp"
+        android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
+        android:extractNativeLibs="true"
+        android:usesCleartextTraffic="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.OrtUI">
+
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".qemu.QemuVncActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:theme="@style/Theme.OrtUI" />
+
+        <!-- iDroid: iOS user-space engine, merged into this APK. Its launcher entry is
+             removed; the iOS tab starts MainActivity explicitly. -->
+        <activity
+            android:name=".ui.DemoActivity"
+            android:exported="false"
+            android:theme="@style/Theme.OrtUI" />
+
+        <activity
+            android:name=".ui.BootActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:theme="@style/Theme.OrtUI" />
+
+        <activity
+            android:name="dev.idroid.panel.MainActivity"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:windowSoftInputMode="adjustNothing|stateHidden"
+            android:supportsPictureInPicture="true"
+            android:theme="@style/Panel"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation" />
+
+        <activity
+            android:name="dev.idroid.panel.SetupActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Idroid"
+            android:screenOrientation="portrait" />
+
+        <!-- iDroid's settings: render route, device, logs (SettingsActivity). -->
+        <activity
+            android:name="dev.idroid.panel.SettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_title"
+            android:theme="@style/Theme.Idroid"
+            android:taskAffinity="dev.idroid.panel.settings"
+            android:screenOrientation="portrait" />
+
+        <!-- iDroid's log archives, shared with the app they are sent to (LogShare). -->
+        <provider
+            android:name="dev.idroid.panel.LogProvider"
+            android:authorities="dev.idroid.panel.logs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <!-- 客机在后台继续跑（BackgroundService）：前台服务 specialUse -->
+        <service
+            android:name="dev.idroid.panel.BackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the user-started guest OS running while its display is in the background, until shutdown." />
+        </service>
+        <!-- 外部 App 分享文件进客机（SendActivity） -->
+        <activity
+            android:name="dev.idroid.panel.SendActivity"
+            android:exported="true"
+            android:label="@string/send_target"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+        <!-- 客机文件暴露给系统文件管理器（IosFiles） -->
+        <provider
+            android:name="dev.idroid.panel.IosFiles"
+            android:authorities="dev.idroid.panel.files"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+        <service
+            android:name="dev.idroid.panel.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Install IPA files shared to this app; iDroid's installer daemon handles them. -->
+        <activity
+            android:name="dev.idroid.panel.InstallActivity"
+            android:exported="true"
+            android:label="@string/ipa_target"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-ios-app" />
+                <data android:mimeType="application/x-itunes-ipa" />
+                <data android:mimeType="application/vnd.iphone" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-ios-app" />
+                <data android:mimeType="application/x-itunes-ipa" />
+                <data android:mimeType="application/vnd.iphone" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

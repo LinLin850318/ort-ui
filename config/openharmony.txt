@@ -1,0 +1,60 @@
+# ============================================================
+# ORT-UI 机型配置 · 开源鸿蒙 OpenHarmony
+# 数据来源：OpenHarmony 6.1 Release / 6.1 LTS 发布信息（2026-03、2026-07-31）、
+#           OpenHarmony 6.0 Release 发布说明、DAYU200（RK3568）开发板文档。
+# 检索日期：2026-12-08
+# 说明：OpenHarmony 不是 Android，android_api 写 *；
+#       标准系统镜像为 .img/.bin，需匹配的内核与设备树才能启动。
+# ============================================================
+
+[device]
+vendor = OpenHarmony
+brand = 开源鸿蒙
+series = OpenHarmony 标准系统
+model = OpenHarmony 6.1 LTS · RK3568 标准系统（DAYU200）
+codename = rk3568
+os = OpenHarmony
+os_version = 6.1*
+android_api = *
+soc = Rockchip RK3568
+fingerprint = OpenHarmony/*/*:*
+image_keywords = openharmony,ohos,rk3568,dayu200
+
+[device]
+vendor = OpenHarmony
+brand = 开源鸿蒙
+series = OpenHarmony 标准系统
+model = OpenHarmony 6.0 Release · RK3568 标准系统（DAYU200）
+codename = rk3568
+os = OpenHarmony
+os_version = 6.0*
+android_api = *
+soc = Rockchip RK3568
+fingerprint = OpenHarmony/*/*:*
+image_keywords = openharmony,ohos,rk3568,dayu200
+
+[device]
+vendor = OpenHarmony
+brand = 开源鸿蒙
+series = OpenHarmony 标准系统
+model = OpenHarmony 6.1 LTS · QEMU ARM 虚拟设备
+codename = qemu-arm
+os = OpenHarmony
+os_version = 6.1*
+android_api = *
+soc = QEMU ARM virt
+fingerprint = OpenHarmony/*/*:*
+image_keywords = openharmony,ohos,qemu
+
+[device]
+vendor = OpenHarmony
+brand = 开源鸿蒙
+series = OpenHarmony 轻量系统
+model = OpenHarmony 6.0 Release · HiHope HH-SCDAYU200
+codename = dayu200
+os = OpenHarmony
+os_version = 6.0*
+android_api = *
+soc = Rockchip RK3568
+fingerprint = OpenHarmony/*/*:*
+image_keywords = openharmony,ohos,dayu200
