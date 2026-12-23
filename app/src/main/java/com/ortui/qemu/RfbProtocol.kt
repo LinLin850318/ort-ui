@@ -130,6 +130,26 @@ object RfbProtocol {
         return buffer.toByteArray()
     }
 
+    /**
+     * ClientCutText：把宿主剪贴板推给客机。
+     *
+     * QEMU 的 VNC 服务端会把它交给客机里的剪贴板代理（Linux 的 qemu-guest-agent、
+     * Windows 的 qemu-ga 服务）；客机没装代理时这条消息会被静默丢弃，不会报错。
+     */
+    fun cutTextMessage(text: String): ByteArray {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val buffer = java.io.ByteArrayOutputStream()
+        DataOutputStream(buffer).use { out ->
+            out.writeByte(6)
+            out.writeByte(0)
+            out.writeByte(0)
+            out.writeByte(0)
+            out.writeInt(bytes.size)
+            out.write(bytes)
+        }
+        return buffer.toByteArray()
+    }
+
     fun keyMessage(keysym: Int, down: Boolean): ByteArray {
         val buffer = java.io.ByteArrayOutputStream()
         DataOutputStream(buffer).use { out ->

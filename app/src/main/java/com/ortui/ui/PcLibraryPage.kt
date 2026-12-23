@@ -216,6 +216,29 @@ private fun ImageCard(
                 }
             }
             Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("" to "跟随窗口", "1280x720" to "720P", "1920x1080" to "1080P").forEach { (value, label) ->
+                    SmallChip(label, image.resolution == value, Modifier.weight(1f)) {
+                        PcImporter(context, app.repo).tuneDisplay(image, value, image.forwards)
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("2222:22" to "SSH", "8080:80" to "Web", "3389:3389" to "RDP").forEach { (value, label) ->
+                    val on = image.forwards.split(',').any { it.trim() == value }
+                    SmallChip(
+                        if (on) "$label ✓" else label,
+                        on,
+                        Modifier.weight(1f)
+                    ) {
+                        val set = image.forwards.split(',').map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
+                        if (on) set.remove(value) else set.add(value)
+                        PcImporter(context, app.repo).tuneDisplay(image, image.resolution, set.joinToString(","))
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             BasicText(
                 image.note.ifBlank { if (image.media == com.ortui.model.MediaType.ISO) QemuConfig.WINDOWS_NOTE else "直接以磁盘方式挂载" },
                 style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp)

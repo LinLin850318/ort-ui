@@ -106,6 +106,10 @@ class PcImporter(private val context: Context, private val repo: ImageRepository
         image
     }
 
+    /** 只改显示分辨率与端口转发，不动文件。 */
+    fun tuneDisplay(image: SystemImage, resolution: String, forwards: String): SystemImage =
+        image.copy(resolution = resolution, forwards = forwards).also { repo.upsert(it) }
+
     /** 只改这台虚拟机的内存/CPU 分配，不动文件。 */
     fun retune(image: SystemImage, memoryMb: Int, cpus: Int): SystemImage =
         image.copy(memoryMb = memoryMb, cpus = cpus).also { repo.upsert(it) }

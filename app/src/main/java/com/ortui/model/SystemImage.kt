@@ -60,10 +60,32 @@ data class SystemImage(
     val media: MediaType = MediaType.UNKNOWN,
     val memoryMb: Int = 0,
     val cpus: Int = 0,
+    /** 端口转发，形如 `2222:22,8080:80`（宿主端口:客机端口）。 */
+    val forwards: String = "",
+    /** 显示分辨率，形如 `1280x720`；空表示跟随窗口。 */
+    val resolution: String = "",
     val lastBootAt: Long = 0,
     val bootCount: Int = 0
 ) {
     val isIso: Boolean get() = media == MediaType.ISO
+
+    /** `2222:22` 这类文本解析成 (宿主端口, 客机端口)。 */
+    fun forwardsList(): List<Pair<Int, Int>> = forwards.split(',')
+        .mapNotNull { part ->
+            val bits = part.trim().split(':')
+            if (bits.size != 2) return@mapNotNull null
+            val host = bits[0].trim().toIntOrNull() ?: return@mapNotNull null
+            val guest = bits[1].trim().toIntOrNull() ?: return@mapNotNull null
+            if (host in 1..65535 && guest in 1..65535) host to guest else null
+        }
+
+    fun resolutionPair(): Pair<Int, Int>? {
+        val bits = resolution.lowercase().split('x')
+        if (bits.size != 2) return null
+        val w = bits[0].trim().toIntOrNull() ?: return null
+        val h = bits[1].trim().toIntOrNull() ?: return null
+        return if (w in 320..3840 && h in 240..2160) w to h else null
+    }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -82,6 +104,8 @@ data class SystemImage(
         put("media", media.name)
         put("memoryMb", memoryMb)
         put("cpus", cpus)
+        put("forwards", forwards)
+        put("resolution", resolution)
         put("lastBootAt", lastBootAt)
         put("bootCount", bootCount)
     }
@@ -106,6 +130,8 @@ data class SystemImage(
             media = MediaType.of(o.optString("media")),
             memoryMb = o.optInt("memoryMb"),
             cpus = o.optInt("cpus"),
+            forwards = o.optString("forwards"),
+            resolution = o.optString("resolution"),
             lastBootAt = o.optLong("lastBootAt"),
             bootCount = o.optInt("bootCount")
         )

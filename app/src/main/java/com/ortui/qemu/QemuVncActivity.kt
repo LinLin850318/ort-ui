@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.ortui.qemu
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -54,6 +56,8 @@ class QemuVncActivity : ComponentActivity() {
         private const val EXTRA_IMAGE = "image"
         private const val NATIVE_TIMEOUT_MS = 30_000L
         private const val WEB_TIMEOUT_MS = 20_000L
+        /** 自动现场的名字：离开应用时存，下次进来"回到上次"读它。 */
+        const val AUTO_SNAPSHOT = "auto"
 
         fun open(context: Context, imageId: String) {
             context.startActivity(
@@ -92,6 +96,11 @@ class QemuVncActivity : ComponentActivity() {
     private val controlNote = mutableStateOf("")
     private val snapshots = mutableStateOf(emptyList<String>())
     private val handler = Handler(Looper.getMainLooper())
+    /** 剪贴板双向同步开关：默认开，客机里 Ctrl+V 能直接贴手机上复制的东西。 */
+    private val clipboardOn = mutableStateOf(true)
+    private var clipWatch: ClipboardManager.OnPrimaryClipChangedListener? = null
+    private var lastClipText: String = ""
+    private val forwardsNote = mutableStateOf("")
 
     private val webJs by lazy {
         VncJsInterface(
@@ -207,6 +216,15 @@ class QemuVncActivity : ComponentActivity() {
                             "宿主桥：${bridgeUrl.value}/v1/host（token 在「宿主」页）"
                         else "宿主桥未启动"
                     },
+                    clipboardOn = clipboardOn.value,
+                    onClipboard = {
+                        clipboardOn.value = !clipboardOn.value
+                        controlNote.value = if (clipboardOn.value) "剪贴板双向同步已开" else "剪贴板同步已关"
+                    },
+                    onFloat = { enterFloat() },
+                    onResumeLast = { flingLastSnapshot() },
+                    hasLast = snapshots.value.any { it == AUTO_SNAPSHOT },
+                    forwards = forwardsNote.value,
                     modifier = Modifier.align(Alignment.TopEnd).padding(top = 74.dp, end = 8.dp)
                 )
                 if (qmpReady.value) {
@@ -251,6 +269,17 @@ class QemuVncActivity : ComponentActivity() {
                 }
             }
         }
+
+        val clipManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipWatch = ClipboardManager.OnPrimaryClipChangedListener {
+            if (!clipboardOn.value) return@OnPrimaryClipChangedListener
+            val text = clipManager?.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            if (text.isBlank() || text == lastClipText) return@OnPrimaryClipChangedListener
+            lastClipText = text
+            client?.sendClipboard(text)
+            controlNote.value = "已把剪贴板推给客机（${text.length} 字）"
+        }.also { listener -> clipManager?.addPrimaryClipChangedListener(listener) }
 
         val imageId = intent.getStringExtra(EXTRA_IMAGE)
         val image = imageId?.let { app.repo.byId(it) }
@@ -350,6 +379,22 @@ class QemuVncActivity : ComponentActivity() {
                         if (qmp?.isConnected() == true) captureOn.value = true
                     }
                 }
+                QemuSessionService.start(this@QemuVncActivity, image.name)
+                runCatching { (application as OrtApp).repo.markBooted(image.id) }
+                forwardsNote.value = config.hostForwards
+                    .joinToString(" · ") { (host, guest) -> "127.0.0.1:$host→客机:$guest" }
+                // 上次的场景还在盘上就提示一声，让"回来接着跑"是一下点击的事。
+                qmp?.takeIf { it.isConnected() }?.let { control ->
+                    Thread {
+                        val list = runCatching { QmpSnapshots.parse(control.listsnapshots()) }.getOrDefault(emptyList())
+                        if (list.isNotEmpty()) runOnUiThread { snapshots.value = list }
+                        if (list.contains(AUTO_SNAPSHOT)) {
+                            runOnUiThread {
+                                controlNote.value = "上次的运行现场还在（$AUTO_SNAPSHOT），点「回到上次」秒开"
+                            }
+                        }
+                    }.start()
+                }
                 startNative(handle.port)
             } catch (t: Throwable) {
                 Log.e(TAG, "failed to start VM", t)
@@ -417,6 +462,18 @@ class QemuVncActivity : ComponentActivity() {
 
             override fun onStatus(text: String) {
                 runOnUiThread { status.value = text }
+            }
+
+            override fun onClipboard(text: String) {
+                if (!clipboardOn.value || text.isBlank() || text == lastClipText) return
+                lastClipText = text
+                runOnUiThread {
+                    runCatching {
+                        (getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                            ?.setPrimaryClip(ClipData.newPlainText("guest", text))
+                    }
+                    controlNote.value = "客机剪贴板已同步到手机（${text.length} 字）"
+                }
             }
         })
         handler.postDelayed(slowHint, 8_000L)
@@ -556,6 +613,54 @@ class QemuVncActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * 离开应用时把现场存一份到 `auto` 快照（只对 qcow2 有意义）。
+     *
+     * 这是 AndVM"暂停保存、回来接着跑"在 PC 上的等价物：下次启动点一下就回到桌面，
+     * 不用再等一遍开机。raw 盘已经有 qcow2 覆盖层，所以这里实际总能存。
+     */
+    override fun onStop() {
+        super.onStop()
+        val control = qmp ?: return
+        if (!control.isConnected() || paused.value) return
+        Thread {
+            runCatching { control.saveSnapshot(AUTO_SNAPSHOT) }
+            val list = runCatching { QmpSnapshots.parse(control.listsnapshots()) }.getOrDefault(emptyList())
+            runOnUiThread { if (list.isNotEmpty()) snapshots.value = list }
+        }.start()
+    }
+
+    /** 画中画：客机画面浮在当前应用之上，和 AndVM 的悬浮窗一个意思，不用弹窗权限。 */
+    private fun enterFloat() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) {
+            controlNote.value = "这台设备不支持画中画"
+            return
+        }
+        runCatching {
+            enterPictureInPictureMode(
+                android.app.PictureInPictureParams.Builder()
+                    .setAspectRatio(android.util.Rational(16, 9))
+                    .build()
+            )
+        }.onFailure { controlNote.value = "进入画中画失败：${it.message}" }
+    }
+
+    private fun flingLastSnapshot() {
+        val control = qmp ?: return
+        val name = snapshots.value.firstOrNull { it == AUTO_SNAPSHOT } ?: snapshots.value.lastOrNull() ?: return
+        Thread {
+            val result = control.loadSnapshot(name)
+            runOnUiThread {
+                if (result.isSuccess) {
+                    paused.value = false
+                    controlNote.value = "已回到 $name"
+                } else {
+                    controlNote.value = "恢复失败：${result.exceptionOrNull()?.message}"
+                }
+            }
+        }.start()
+    }
+
     override fun onDestroy() {
         capture?.stop()
         capture = null
@@ -564,7 +669,14 @@ class QemuVncActivity : ComponentActivity() {
         qmpReady.value = false
         qmpPath?.let { runCatching { java.io.File(it).delete() } }
         handler.removeCallbacksAndMessages(null)
-        runCatching { hostBridge?.stop() }
+        QemuSessionService.stop(this)
+        clipWatch?.let { listener ->
+            runCatching {
+                (getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                    ?.removePrimaryClipChangedListener(listener)
+            }
+        }
+        clipWatch = null
         hostBridge = null
         bridge?.stop()
         client?.stop()
@@ -588,6 +700,12 @@ private fun ControlStrip(
     onRestore: (String) -> Unit,
     snapshots: List<String>,
     onBridge: () -> Unit,
+    clipboardOn: Boolean,
+    onClipboard: () -> Unit,
+    onFloat: () -> Unit,
+    onResumeLast: () -> Unit,
+    hasLast: Boolean,
+    forwards: String,
     modifier: Modifier = Modifier
 ) {
     androidx.compose.foundation.layout.Column(
@@ -604,10 +722,26 @@ private fun ControlStrip(
             ControlChip("回滚", hasQmp, onSnapshots)
             androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
             ControlChip("宿主桥", true, onBridge)
+            androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+            ControlChip(if (clipboardOn) "剪贴板 开" else "剪贴板 关", true, onClipboard)
+            androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+            ControlChip("悬浮", true, onFloat)
+            androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+            ControlChip("回到上次", hasLast, onResumeLast)
         }
         snapshots.forEach { name ->
             androidx.compose.foundation.layout.Spacer(Modifier.size(4.dp))
             ControlChip("↺ $name", true) { onRestore(name) }
+        }
+        if (forwards.isNotBlank()) {
+            androidx.compose.foundation.layout.Spacer(Modifier.size(4.dp))
+            BasicText(
+                forwards,
+                style = TextStyle(color = Color.White, fontSize = 10.sp),
+                modifier = Modifier
+                    .background(Color(0xAA000000))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
         }
         if (note.isNotBlank()) {
             BasicText(

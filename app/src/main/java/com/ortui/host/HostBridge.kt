@@ -71,6 +71,16 @@ class HostBridge(private val context: Context) {
     private val pool = Executors.newFixedThreadPool(4) { r -> Thread(r, "host-bridge").apply { isDaemon = true } }
     private val main = Handler(Looper.getMainLooper())
 
+    /**
+     * 设备映射：`real` 用这台手机的真实数据，`virtual` 换成一套固定的假数据。
+     *
+     * AndVM 的九项映射在 PC 语境下同样有用：客机里跑装机、跑测试，希望电量和定位是
+     * 可重复的，不要每次开机都变；做演示时又希望看到真实电量。一个开关覆盖所有接口，
+     * 客机拿到的 JSON 结构完全一致，只是数值来源不同。
+     */
+    @Volatile
+    var virtualDevices: Boolean = false
+
     /** 传感器最新读数：客机每次来读都拿最近一次，不重放历史。 */
     private val sensorValues = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
     private var sensors: SensorManager? = null
@@ -155,6 +165,14 @@ class HostBridge(private val context: Context) {
                 path == "/v1/sensors" && method == "GET" -> sensors()
                 path == "/v1/location" && method == "GET" -> location()
                 path == "/v1/permissions" && method == "GET" -> permissions()
+                path == "/v1/mapping" && method == "GET" ->
+                    JSONObject().put("mode", if (virtualDevices) "virtual" else "real")
+                path == "/v1/mapping" && method == "POST" -> {
+                    val want = (if (body.isNotEmpty()) String(body, Charsets.UTF_8) else query["mode"].orEmpty()).trim()
+                    val virtual = want.contains("virtual", true) || want == "1" || want.contains("虚拟")
+                    virtualDevices = virtual
+                    JSONObject().put("mode", if (virtual) "virtual" else "real")
+                }
                 path == "/v1/clipboard" && method == "GET" -> JSONObject().put("text", clipboardGet())
                 path == "/v1/clipboard" && method == "POST" -> {
                     val text = if (body.isNotEmpty()) String(body, Charsets.UTF_8) else query["text"].orEmpty()
@@ -187,6 +205,7 @@ class HostBridge(private val context: Context) {
         put("endpoints", JSONArray(listOf(
             "GET  /v1/host", "GET  /v1/battery", "GET  /v1/network", "GET  /v1/sensors",
             "GET  /v1/location", "GET  /v1/permissions",
+            "GET|POST /v1/mapping  (real|virtual)",
             "GET|POST /v1/clipboard", "POST /v1/notify",
             "GET  /v1/files?path=inbox", "GET  /v1/file?path=inbox/a.txt",
             "PUT  /v1/file?path=inbox/a.txt"
@@ -211,7 +230,7 @@ class HostBridge(private val context: Context) {
             .put("density", context.resources.displayMetrics.densityDpi))
         put("ram", memoryJson())
         put("storage", storageJson(context.filesDir.parentFile ?: context.filesDir))
-        put("name", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+        put("name", if (virtualDevices) "YouGuest Virtual Phone" else "${Build.MANUFACTURER} ${Build.MODEL}".trim())
     }
 
     private fun memoryJson(): JSONObject {
@@ -233,6 +252,9 @@ class HostBridge(private val context: Context) {
     }.getOrDefault(JSONObject())
 
     private fun battery(): JSONObject {
+        if (virtualDevices) return JSONObject()
+            .put("level", 77).put("charging", true).put("temperature_c", 31.5)
+            .put("voltage_mv", 4200).put("health", "good").put("source", "virtual")
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         val level = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
         val charging = bm?.isCharging ?: false
@@ -254,6 +276,9 @@ class HostBridge(private val context: Context) {
     }
 
     private fun network(): JSONObject {
+        if (virtualDevices) return JSONObject()
+            .put("wifi", true).put("cellular", false).put("ethernet", false)
+            .put("vpn", false).put("metered", false).put("ip", "10.0.2.15").put("source", "virtual")
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
         val wifi = (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
@@ -272,7 +297,18 @@ class HostBridge(private val context: Context) {
         }
     }
 
-    private fun sensors(): JSONObject = JSONObject().apply {
+    private fun sensors(): JSONObject = if (virtualDevices) {
+        JSONObject()
+            .put("accelerometer", JSONObject().put("x", 0.0).put("y", 0.0).put("z", 9.81))
+            .put("gyroscope", JSONObject().put("x", 0.0).put("y", 0.0).put("z", 0.0))
+            .put("magnetometer", JSONObject().put("x", 0.0).put("y", 0.0).put("z", 48.0))
+            .put("light", 320.0)
+            .put("proximity", 5.0)
+            .put("step_counter", 0.0)
+            .put("pressure", 1013.25)
+            .put("gravity", JSONObject().put("x", 0.0).put("y", 0.0).put("z", 9.81))
+            .put("source", "virtual")
+    } else JSONObject().apply {
         put("note", "只有注册过的传感器才有读数；没授权也不需要授权")
         sensorValues.forEach { (name, values) ->
             put(name, JSONArray(values.map { (Math.round(it * 1000f) / 1000f).toDouble() }))
@@ -280,6 +316,9 @@ class HostBridge(private val context: Context) {
     }
 
     private fun location(): JSONObject {
+        if (virtualDevices) return JSONObject()
+            .put("provider", "virtual").put("latitude", 39.908722).put("longitude", 116.397499)
+            .put("accuracy_m", 5.0).put("time_ms", System.currentTimeMillis()).put("source", "virtual")
         val granted = granted("android.permission.ACCESS_FINE_LOCATION") ||
             granted("android.permission.ACCESS_COARSE_LOCATION")
         if (!granted) {

@@ -49,8 +49,20 @@
             android:name=".qemu.QemuVncActivity"
             android:exported="false"
             android:launchMode="singleTask"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
             android:theme="@style/Theme.OrtUI" />
+
+        <!-- 客机在后台继续跑：前台服务 + PARTIAL_WAKE_LOCK，切走不被系统冻住。 -->
+        <service
+            android:name=".qemu.QemuSessionService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the user-started PC system running while its display is in the background, until the user stops it." />
+        </service>
     </application>
 
 </manifest>

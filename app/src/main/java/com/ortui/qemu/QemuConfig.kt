@@ -42,6 +42,14 @@ data class QemuConfig(
     val gpuRoute: GpuRoute = GpuRoute.AUTO,
     /** virtio-9p 共享目录：客机挂载后能直接读写宿主这个文件夹。 */
     val shareDir: File? = null,
+    /** 端口转发：宿主端口 → 客机端口，把客机里的服务开到手机上。 */
+    val hostForwards: List<Pair<Int, Int>> = emptyList(),
+    /** 显示分辨率覆盖；空则跟随窗口。 */
+    val framebuffer: Pair<Int, Int>? = null,
+    /** 运行时探测到有 virgl：走 virtio-gpu-gl，客机自己合成画面，省掉一层拷贝。 */
+    val gl: Boolean = false,
+    /** 块层支持 io_uring 时用它，装系统时队列深度比 threads 高。 */
+    val ioUring: Boolean = false,
     val experimentalNote: String? = null
 ) {
     val isX86: Boolean get() = systemBinary.endsWith("x86_64")
@@ -82,7 +90,7 @@ data class QemuConfig(
             // aio=threads：块层读写各占线程，和 vCPU 线程并行，装系统时明显快。
             add(
                 "file=${it.absolutePath},if=$iface,format=$diskFormat," +
-                    "cache=writeback,aio=threads,discard=unmap"
+                    "cache=writeback,aio=${if (ioUring) "io_uring" else "threads"},discard=unmap"
             )
         }
         iso?.let {
@@ -95,13 +103,14 @@ data class QemuConfig(
                 add("-device"); add("scsi-cd,drive=cd0")
             }
         }
-        if (bootFromCd) {
-            // 先光驱后磁盘：安装盘重启一次就能进系统，不必手动按 F12。
-            add("-boot"); add("order=d,menu=off,reboot-timeout=0")
-        } else {
-            add("-boot"); add("order=c,menu=off")
+        // 默认"先硬盘后光驱"：空盘不可引导时固件自动落到安装盘，装完重启就直接进系统，
+        // 不会出现"每次开机又进安装程序"的死循环；要重装时再把 bootFromCd 打开。
+        add("-boot")
+        add(if (bootFromCd) "order=dc,menu=off,reboot-timeout=0" else "order=cd,menu=off,reboot-timeout=0")
+        val forward = hostForwards.joinToString("") { (host, guest) ->
+            ",hostfwd=tcp:127.0.0.1:$host-:$guest"
         }
-        add("-netdev"); add("user,id=net0")
+        add("-netdev"); add("user,id=net0$forward")
         add("-device"); add(if (isX86) "e1000,netdev=net0" else "virtio-net-pci,netdev=net0")
         // 绝对定位：VNC 上的触摸落到客机是点哪指哪，不是相对鼠标。
         add("-device"); add("qemu-xhci")
@@ -111,15 +120,19 @@ data class QemuConfig(
         add("-device"); add("virtio-rng-pci,rng=rng0")
         add("-rtc"); add(if (rtcLocalTime) "base=localtime,clock=host" else "base=utc,clock=host")
         if (isX86) {
-            add("-vga"); add("std")
-        } else {
-            var device = when (route) {
-                GpuRoute.VIRTIO_GPU -> "virtio-gpu-pci,ramfb=on"
-                GpuRoute.VIRTIO_VGA -> "virtio-vga"
-                GpuRoute.AUTO -> "virtio-gpu-pci,ramfb=on"
+            if (gl) {
+                add("-device"); add("virtio-vga-gl")
+            } else {
+                add("-vga"); add("std")
             }
-            if (device.startsWith("virtio-gpu")) {
-                val (w, h) = GpuRoutePref.framebuffer()
+        } else {
+            var device = when {
+                gl -> "virtio-gpu-gl-pci"
+                route == GpuRoute.VIRTIO_VGA -> "virtio-vga"
+                else -> "virtio-gpu-pci,ramfb=on"
+            }
+            if (!gl) {
+                val (w, h) = framebuffer ?: GpuRoutePref.framebuffer()
                 device += ",xres=$w,yres=$h"
             }
             add("-device"); add(device)
@@ -191,6 +204,7 @@ data class QemuConfig(
          * ISO 装机 + 稀疏 qcow2 目标盘；已有磁盘则按格式直接开或先转 qcow2。
          */
         fun fromImage(context: Context, image: SystemImage): QemuConfig {
+            val caps = QemuCapabilities.of(context)
             val dir = File(image.dir)
             val files = (dir.walkTopDown().filter { it.isFile }.toList())
                 .distinctBy { it.absolutePath }
@@ -262,9 +276,15 @@ data class QemuConfig(
                 iso = iso,
                 dataDir = null, // 调用方解包资源后填 QemuLocator.dataDir
                 serialLog = File(work, "serial.log"),
-                bootFromCd = iso != null && (image.bootCount == 0 || windows),
+                // 装了系统就从硬盘起：目标盘写进去超过 2 GB 就认为装过，
+                // 否则 Windows 会每次开机又进安装程序，装完的系统再也进不去。
+                bootFromCd = false,
                 rtcLocalTime = windows,
                 shareDir = File(context.filesDir, "share"),
+                hostForwards = image.forwardsList(),
+                framebuffer = image.resolutionPair(),
+                gl = caps.gl,
+                ioUring = caps.ioUring,
                 experimentalNote = when {
                     windows -> WINDOWS_NOTE
                     image.kind == ImageKind.LINUX -> LINUX_NOTE

@@ -29,6 +29,9 @@ class RfbClient(
 
         /** Local cursor shape; width or height 0 hides it. */
         fun onCursor(hotX: Int, hotY: Int, width: Int, height: Int, argb: IntArray) {}
+
+        /** 客机剪贴板变化（ServerCutText）。 */
+        fun onClipboard(text: String) {}
     }
 
     @Volatile
@@ -59,6 +62,12 @@ class RfbClient(
 
     fun sendPointer(x: Int, y: Int, buttons: Int) {
         write(RfbProtocol.pointerMessage(x, y, buttons))
+    }
+
+    /** 把宿主剪贴板推给客机（需要客机装了 guest agent 才会真的落到它的剪贴板）。 */
+    fun sendClipboard(text: String) {
+        if (text.isEmpty() || text.length > 1 shl 20) return
+        write(RfbProtocol.cutTextMessage(text))
     }
 
     fun sendKey(keysym: Int, down: Boolean) {
@@ -187,7 +196,7 @@ class RfbClient(
                 }
                 is RfbProtocol.ServerMessage.ColourMap -> Unit
                 RfbProtocol.ServerMessage.Bell -> Unit
-                is RfbProtocol.ServerMessage.CutText -> Unit
+                is RfbProtocol.ServerMessage.CutText -> listener.onClipboard(message.text)
             }
         }
     }

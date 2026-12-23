@@ -55,8 +55,13 @@ fun HostPage(app: OrtApp) {
     var files by remember { mutableStateOf<List<String>>(emptyList()) }
     var toast by remember { mutableStateOf<String?>(null) }
     var perms by remember { mutableStateOf(permissionSummary(context)) }
+    var virtual by remember { mutableStateOf(bridge.virtualDevices) }
+    var caps by remember { mutableStateOf<com.ortui.qemu.QemuCapabilities.Caps?>(null) }
 
     LaunchedEffect(Unit) {
+        caps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.ortui.qemu.QemuCapabilities.of(context)
+        }
         while (true) {
             status = bridge.status
             files = runCatching {
@@ -65,6 +70,7 @@ fun HostPage(app: OrtApp) {
                 } ?: emptyList()).sorted().take(12)
             }.getOrDefault(emptyList())
             perms = permissionSummary(context)
+            virtual = bridge.virtualDevices
             delay(1000)
         }
     }
@@ -148,6 +154,38 @@ fun HostPage(app: OrtApp) {
             }
         }
 
+        SectionLabel("设备映射", if (virtual) "VIRTUAL" else "REAL")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                BasicText(
+                    "客机读到的电量、定位、传感器、网络，是这台手机的真实状态，还是一套可重复的假数据。装机和测试时用虚拟，日常用真实。",
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallChip("宿主真实", !virtual, Modifier.weight(1f)) {
+                        bridge.virtualDevices = false; virtual = false
+                    }
+                    SmallChip("虚拟数据", virtual, Modifier.weight(1f)) {
+                        bridge.virtualDevices = true; virtual = true
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                TerminalLine("POST /v1/mapping?mode=virtual")
+            }
+        }
+
+        SectionLabel("运行时能力", "CAP")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                val c = caps
+                MetaRow("图形", c?.summary ?: "探测中…")
+                MetaRow("GL 直通", if (c?.gl == true) "可用：virtio-gpu-gl" else if (c == null) "探测中…" else "不可用：走 ramfb 软件合成")
+                MetaRow("块层", if (c?.ioUring == true) "io_uring" else "threads")
+                MetaRow("语义", "MTTCG · tb-size 1024 · 9p · xHCI 触摸")
+            }
+        }
+
         SectionLabel("能调什么", "API")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
@@ -160,6 +198,7 @@ fun HostPage(app: OrtApp) {
                     "/v1/permissions" to "哪些权限给了、哪些没给",
                     "/v1/clipboard" to "GET 读剪贴板，POST 写入（双向互通）",
                     "/v1/notify" to "往手机通知栏推一条（POST）",
+                    "/v1/mapping" to "切换设备映射：real 真实 / virtual 虚拟",
                     "/v1/files" to "列 bridge/inbox 与 outbox",
                     "/v1/file" to "GET 下载、PUT 上传，客机与手机直接传文件"
                 ).forEach { (path, desc) ->
