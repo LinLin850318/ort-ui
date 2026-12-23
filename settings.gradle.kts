@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ORT-UI"
+rootProject.name = "YouGuest"
 include(":app")

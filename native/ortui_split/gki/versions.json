@@ -1,8 +1,0 @@
-{
-  "14": {"kernel": "6.1", "branch": "android14-6.1", "lts": true},
-  "15": {"kernel": "6.6", "branch": "android15-6.6", "lts": true},
-  "16": {"kernel": "6.12", "branch": "android16-6.12", "lts": true},
-  "17": {"kernel": "6.12", "branch": "android17-6.12", "lts": false},
-  "18": {"kernel": "6.18", "branch": "android18-6.18", "lts": false, "beta": true},
-  "10": {"kernel": "4.19", "branch": "android10-4.19", "lts": true, "phase": 2}
-}
