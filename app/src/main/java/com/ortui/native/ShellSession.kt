@@ -15,7 +15,11 @@ import java.io.OutputStreamWriter
  * 退出码和当前目录：每条命令后面自动串一段 `printf`，读输出时把标记切掉。对用户来说
  * 和终端没区别，而且不需要自己实现一个完整终端模拟器。
  */
-class ShellSession(private val root: File, private val exe: File) {
+class ShellSession(
+    private val root: File,
+    private val exe: File,
+    private val shareDir: File? = null
+) {
 
     data class Line(val text: String, val kind: Kind = Kind.OUT)
 
@@ -40,7 +44,7 @@ class ShellSession(private val root: File, private val exe: File) {
     fun start() {
         if (_running.value) return
         val builder = ProcessBuilder(
-            listOf(exe.absolutePath) + ProotRuntime.command(root) + listOf("/bin/sh")
+            listOf(exe.absolutePath) + ProotRuntime.command(root, shareDir = shareDir) + listOf("/bin/sh")
         )
         builder.environment().putAll(ProotRuntime.environment())
         builder.redirectErrorStream(true)

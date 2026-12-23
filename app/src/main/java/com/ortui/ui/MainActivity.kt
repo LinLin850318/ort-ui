@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
                             ) { current ->
                                 Column(Modifier.fillMaxSize()) {
                                     when (current) {
+                                        AppTab.DESKTOP -> DesktopPage(app)
                                         AppTab.TERMINAL -> TerminalPage(app)
                                         AppTab.SYSTEMS -> RootfsPage(app)
                                         AppTab.HOST -> HostPage(app)

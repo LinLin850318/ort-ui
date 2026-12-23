@@ -46,7 +46,12 @@ object ProotRuntime {
      * 绑定的目录只有四个：/dev /proc /sys（客机里的工具要看它们）和 /dev/urandom→/dev/random
      * （Android 的 random 设备对非 root 有限制，直接用 urandom 更稳）。宿主其它路径一律不暴露。
      */
-    fun command(root: File, extraBinds: List<String> = emptyList(), workDir: String = "/root"): List<String> {
+    fun command(
+        root: File,
+        extraBinds: List<String> = emptyList(),
+        workDir: String = "/root",
+        shareDir: File? = null
+    ): List<String> {
         val base = mutableListOf(
             "-r", root.absolutePath,
             "-0",
@@ -58,6 +63,12 @@ object ProotRuntime {
             "-b", "/dev/null:/dev/null",
             "-w", workDir
         )
+        // 共享目录：手机的 files/share 绑到客机 /mnt/share，两边读写同一份文件。
+        shareDir?.let {
+            runCatching { it.mkdirs() }
+            File(root, "mnt/share").mkdirs()
+            base += listOf("-b", "${it.absolutePath}:/mnt/share")
+        }
         extraBinds.forEach { base += listOf("-b", it) }
         return base
     }

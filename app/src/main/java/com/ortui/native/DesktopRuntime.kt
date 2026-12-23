@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.ortui.native
+
+import com.ortui.OrtApp
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * 桌面连接的生命周期归应用所有，不归页面所有：切到别的页签、去后台再回来，
+ * 画面不该断。所以 RfbClient 挂在这里，页面只负责显示与输入。
+ */
+class DesktopRuntime(private val app: OrtApp) {
+
+    private val _client = MutableStateFlow<RfbClient?>(null)
+    val client: StateFlow<RfbClient?> = _client.asStateFlow()
+
+    /** 连到客机的 x11vnc。已连上就直接复用，正在连的也不重复建。 */
+    fun connect(port: Int = 5900): RfbClient {
+        val current = _client.value
+        if (current != null) {
+            when (current.state.value) {
+                is RfbClient.State.Live, RfbClient.State.Connecting -> return current
+                else -> current.close()
+            }
+        }
+        val fresh = RfbClient("127.0.0.1", port).also {
+            // 客机里复制了东西：顺手同步到手机剪贴板，粘到别的应用里就能用。
+            it.onServerCut = { text -> app.bridge.pushClipboard(text) }
+            it.connect()
+        }
+        _client.value = fresh
+        return fresh
+    }
+
+    fun disconnect() {
+        _client.value?.close()
+        _client.value = null
+    }
+}

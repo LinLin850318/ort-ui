@@ -2,6 +2,7 @@
 package com.ortui.native
 
 import android.content.Context
+import android.system.Os
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -170,6 +171,7 @@ class RootfsStore(private val context: Context) {
                 repos.writeText(text)
             }
         }
+        writeGuestScripts(dir)
         runCatching {
             val profile = File(dir, "etc/profile.d/youguest.sh")
             profile.parentFile?.mkdirs()
@@ -181,6 +183,35 @@ class RootfsStore(private val context: Context) {
                 cd /root 2>/dev/null || true
                 """.trimIndent() + "\n"
             )
+        }
+    }
+
+    /** 把 yg 与 yg-desktop 装进客机，权限 0755（PRoot 里不需要可执行位也能跑，但带上的更符合直觉）。 */
+    private fun writeGuestScripts(dir: File) {
+        runCatching {
+            val bin = File(dir, "usr/local/bin").apply { mkdirs() }
+            listOf(
+                "yg" to GuestScripts.cli,
+                "yg-desktop" to GuestScripts.desktop
+            ).forEach { (name, text) ->
+                val f = File(bin, name)
+                f.writeText(text)
+                runCatching { Os.chmod(f.absolutePath, 493) }   // 0755
+            }
+            val env = File(dir, "etc/youguest.env")
+            if (!env.isFile) {
+                env.writeText("# 桥启动后自动更新；也可以手动改\nYG_URL=http://127.0.0.1:7801\nYG_TOKEN=\n")
+            }
+        }
+    }
+
+    /** 桥每次启动（token 变化）后，把所有 rootfs 的 /etc/youguest.env 刷新一遍。 */
+    fun writeBridgeEnv(url: String, token: String) {
+        val text = GuestScripts.bridgeEnv(url, token)
+        _entries.value.forEach { entry ->
+            runCatching {
+                File(entry.dir, "etc/youguest.env").writeText(text)
+            }
         }
     }
 

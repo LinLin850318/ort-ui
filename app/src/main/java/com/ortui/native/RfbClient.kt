@@ -1,0 +1,484 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.ortui.native
+
+import android.graphics.Bitmap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.EOFException
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * 自研 RFB（VNC 协议）客户端：客机的画面从这里进到手机的屏幕上，手机的触摸和键盘从这里
+ * 回到客机。
+ *
+ * 为什么自己写：现成的 VNC 客户端要么带一整套我们不想要的 UI，要么是 AGPL/GPL 的整包，
+ * 要么只能看不能控。协议本身不复杂——握手、请求画面、收矩形、发指针与按键，够用就好，
+ * 所以这里只实现真正需要的部分：
+ *
+ * - 安全类型：None（x11vnc 以 `-nopw` 在 loopback 上跑，外面根本连不到）
+ * - 像素格式：32bpp / depth 24 / 小端，红在 16 位、绿 8 位、蓝 0 位，直接就是 ARGB_8888
+ * - 编码：Raw、Hextile（16×16 分块 + 背景/前景 + 子矩形）、CopyRect、DesktopSize
+ * - 双向剪贴板：ClientCutText / ServerCutText
+ *
+ * 服务端被要求只用这几种编码（启动脚本里 `-encodings "copyrect hextile raw"`），
+ * 所以不存在"收到不认识的编码然后花屏"这种情况。
+ */
+class RfbClient(
+    private val host: String = "127.0.0.1",
+    private val port: Int = 5900
+) {
+
+    sealed interface State {
+        data object Idle : State
+        data object Connecting : State
+        data class Live(val width: Int, val height: Int, val name: String) : State
+        data class Failed(val reason: String) : State
+    }
+
+    private val _state = MutableStateFlow<State>(State.Idle)
+    val state: StateFlow<State> = _state.asStateFlow()
+
+    /** 每画完一帧自增，界面拿它当重绘信号。 */
+    private val _frame = MutableStateFlow(0)
+    val frame: StateFlow<Int> = _frame.asStateFlow()
+
+    @Volatile
+    var bitmap: Bitmap? = null
+        private set
+
+    /** 客机剪贴板有内容时回调（在读取线程上，调用方自己切线程）。 */
+    @Volatile
+    var onServerCut: ((String) -> Unit)? = null
+
+    private var socket: Socket? = null
+    private var out: OutputStream? = null
+    private var reader: Thread? = null
+    private var pixels: IntArray = IntArray(0)
+    private var width = 0
+    private var height = 0
+    private var running = false
+
+    // 统计（界面上显示用，也方便判断到底卡在哪一步）
+    @Volatile var bytesIn: Long = 0L
+        private set
+    @Volatile var updates: Int = 0
+        private set
+
+    fun connect() {
+        if (running) return
+        running = true
+        _state.value = State.Connecting
+        reader = Thread({ runLoop() }, "rfb-reader").apply { isDaemon = true; start() }
+    }
+
+    fun close() {
+        running = false
+        runCatching { socket?.close() }
+        socket = null
+        out = null
+        _state.value = State.Idle
+    }
+
+    private fun runLoop() {
+        try {
+            val s = Socket()
+            s.tcpNoDelay = true
+            s.connect(InetSocketAddress(host, port), 4000)
+            socket = s
+            val input = DataInputStream(BufferedInputStream(s.getInputStream(), 64 * 1024))
+            val output = BufferedOutputStream(s.getOutputStream(), 16 * 1024)
+            out = output
+
+            handshake(input, output)
+
+            // 我们要的像素格式：32 位、三原色各 8 位、小端，落进 ARGB_8888 不用再转。
+            val pf = ByteArray(16)
+            pf[0] = 32                           // bits-per-pixel
+            pf[1] = 24                           // depth
+            pf[2] = 0                            // big-endian
+            pf[3] = 1                            // true-colour
+            pf[4] = 0; pf[5] = 0xFF.toByte()      // red-max   255（u16 大端）
+            pf[6] = 0; pf[7] = 0xFF.toByte()      // green-max 255
+            pf[8] = 0; pf[9] = 0xFF.toByte()      // blue-max  255
+            pf[10] = 16                          // red-shift
+            pf[11] = 8                           // green-shift
+            pf[12] = 0                           // blue-shift
+            synchronized(output) {
+                output.write(byteArrayOf(0, 0, 0, 0))   // SetPixelFormat
+                output.write(pf)
+                output.flush()
+                // SetEncodings：CopyRect(1)、Hextile(5)、Raw(0)、DesktopSize(-223)
+                output.write(byteArrayOf(2, 0, 0, 4))
+                listOf(1, 5, 0, -223).forEach { enc -> writeInt(output, enc) }
+                output.flush()
+            }
+            requestUpdate(false)
+
+            while (running) {
+                val type = input.readUnsignedByte()
+                when (type) {
+                    0 -> readFramebufferUpdate(input)
+                    1 -> readExactly(input, ByteArray(5))   // SetColourMapEntries
+                    2 -> Unit                              // Bell
+                    3 -> readServerCutText(input)
+                    else -> throw IllegalStateException("未知消息类型 $type")
+                }
+            }
+        } catch (e: EOFException) {
+            fail("服务端断开")
+        } catch (e: Throwable) {
+            if (running) fail(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun handshake(input: DataInputStream, output: OutputStream) {
+        val version = ByteArray(12)
+        readExactly(input, version)
+        val text = String(version, Charsets.US_ASCII).trim()
+        synchronized(output) {
+            // 无论对面报什么版本，都按 3.8 走：3.3 的服务器见到 3.8 会自己降。
+            output.write("RFB 003.008\n".toByteArray(Charsets.US_ASCII))
+            output.flush()
+        }
+        if (text.startsWith("RFB 003.003")) {
+            // 3.3：直接给一个 u32 安全类型。
+            val type = input.readInt()
+            if (type != 1) throw IllegalStateException("客机要求 VNC 密码（类型 $type），启动脚本应以 -nopw 运行")
+        } else {
+            val count = input.readUnsignedByte()
+            val types = IntArray(count) { input.readUnsignedByte() }
+            if (!types.contains(1)) {
+                throw IllegalStateException("客机不接受无密码连接（可选类型 ${types.joinToString()}），检查 x11vnc 是否带 -nopw")
+            }
+            synchronized(output) {
+                output.write(byteArrayOf(1))
+                output.flush()
+            }
+            // 3.8 里选 None 之后，多数服务端仍会回一个 SecurityResult；也有不回的。
+            // 用短超时探一下：读到就校验，读不到就当作老式行为继续，不能死等。
+            val previous = socket?.soTimeout ?: 0
+            runCatching { socket?.soTimeout = 1500 }
+            val result = runCatching { input.readInt() }.getOrNull()
+            runCatching { socket?.soTimeout = previous }
+            if (result != null && result != 0) {
+                throw IllegalStateException("安全握手被拒（$result）")
+            }
+        }
+        synchronized(output) {
+            output.write(byteArrayOf(1))   // ClientInit：shared = 1，不把别的查看者踢掉
+            output.flush()
+        }
+        val w = input.readUnsignedShort()
+        val h = input.readUnsignedShort()
+        val pfBytes = ByteArray(16)
+        readExactly(input, pfBytes)
+        val nameLen = input.readInt()
+        val nameBytes = ByteArray(nameLen.coerceIn(0, 1024))
+        if (nameBytes.isNotEmpty()) readExactly(input, nameBytes)
+        val name = String(nameBytes, Charsets.UTF_8)
+        resize(w, h)
+        _state.value = State.Live(w, h, name)
+    }
+
+    private fun resize(w: Int, h: Int) {
+        if (w <= 0 || h <= 0) return
+        if (w == width && h == height && bitmap != null) return
+        width = w
+        height = h
+        pixels = IntArray(w * h) { 0xFF101418.toInt() }
+        (_state.value as? State.Live)?.let { _state.value = it.copy(width = w, height = h) }
+        bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bitmap?.setPixels(pixels, 0, w, 0, 0, w, h)
+        _frame.value++
+    }
+
+    private fun requestUpdate(incremental: Boolean) {
+        val output = out ?: return
+        synchronized(output) {
+            output.write(byteArrayOf(3))                 // FramebufferUpdateRequest
+            output.write(byteArrayOf(if (incremental) 1 else 0))
+            writeShort(output, 0); writeShort(output, 0)
+            writeShort(output, width); writeShort(output, height)
+            output.flush()
+        }
+    }
+
+    private fun readFramebufferUpdate(input: DataInputStream) {
+        input.readUnsignedByte()                          // padding
+        val rects = input.readUnsignedShort()
+        var dx0 = width
+        var dy0 = height
+        var dx1 = -1
+        var dy1 = -1
+        repeat(rects) {
+            val x = input.readUnsignedShort()
+            val y = input.readUnsignedShort()
+            val w = input.readUnsignedShort()
+            val h = input.readUnsignedShort()
+            val encoding = input.readInt()
+            when (encoding) {
+                0 -> readRaw(input, x, y, w, h)
+                1 -> {
+                    val sx = input.readUnsignedShort()
+                    val sy = input.readUnsignedShort()
+                    copyRect(x, y, w, h, sx, sy)
+                }
+                5 -> readHextile(input, x, y, w, h)
+                -223 -> {
+                    if (w != width || h != height) {
+                        resize(w, h)
+                        requestUpdate(false)
+                        return
+                    }
+                }
+                else -> throw IllegalStateException("未请求的编码 $encoding")
+            }
+            if (w > 0 && h > 0) {
+                dx0 = min(dx0, x); dy0 = min(dy0, y)
+                dx1 = max(dx1, x + w - 1); dy1 = max(dy1, y + h - 1)
+            }
+        }
+        updates++
+        if (dx1 >= dx0 && dy1 >= dy0) {
+            val bw = dx1 - dx0 + 1
+            val bh = dy1 - dy0 + 1
+            bitmap?.setPixels(pixels, dy0 * width + dx0, width, dx0, dy0, bw, bh)
+        }
+        _frame.value++
+        requestUpdate(true)
+    }
+
+    private fun readRaw(input: DataInputStream, x: Int, y: Int, w: Int, h: Int) {
+        val buf = ByteArray(w * h * 4)
+        readExactly(input, buf)
+        var i = 0
+        for (row in 0 until h) {
+            var index = (y + row) * width + x
+            repeat(w) {
+                // 小端 32 位，红在 16 位：低三字节正好是 RGB。
+                val b0 = buf[i].toInt() and 0xFF
+                val b1 = buf[i + 1].toInt() and 0xFF
+                val b2 = buf[i + 2].toInt() and 0xFF
+                pixels[index++] = 0xFF000000.toInt() or (b2 shl 16) or (b1 shl 8) or b0
+                i += 4
+            }
+        }
+    }
+
+    private fun copyRect(x: Int, y: Int, w: Int, h: Int, sx: Int, sy: Int) {
+        val copy = IntArray(w * h)
+        for (row in 0 until h) {
+            System.arraycopy(pixels, (sy + row) * width + sx, copy, row * w, w)
+        }
+        for (row in 0 until h) {
+            System.arraycopy(copy, row * w, pixels, (y + row) * width + x, w)
+        }
+    }
+
+    /**
+     * Hextile：整块区域按 16×16 切，每块的 u8 子编码说明背景/前景/子矩形怎么来。
+     * 背景色与前景色在整块矩形内跨 tile 延续，这是协议里最容易写错的一处。
+     */
+    private fun readHextile(input: DataInputStream, x: Int, y: Int, w: Int, h: Int) {
+        var bg = 0xFFFFFFFF.toInt()
+        var fg = 0xFF000000.toInt()
+        var ty = 0
+        while (ty < h) {
+            val th = min(16, h - ty)
+            var tx = 0
+            while (tx < w) {
+                val tw = min(16, w - tx)
+                val sub = input.readUnsignedByte()
+                if (sub and 0x01 != 0) {
+                    // Raw tile
+                    val buf = ByteArray(tw * th * 4)
+                    readExactly(input, buf)
+                    var i = 0
+                    for (row in 0 until th) {
+                        var index = (y + ty + row) * width + (x + tx)
+                        repeat(tw) {
+                            val b0 = buf[i].toInt() and 0xFF
+                            val b1 = buf[i + 1].toInt() and 0xFF
+                            val b2 = buf[i + 2].toInt() and 0xFF
+                            pixels[index++] = 0xFF000000.toInt() or (b2 shl 16) or (b1 shl 8) or b0
+                            i += 4
+                        }
+                    }
+                } else {
+                    if (sub and 0x02 != 0) bg = readPixel(input)
+                    if (sub and 0x04 != 0) fg = readPixel(input)
+                    fillTile(x + tx, y + ty, tw, th, bg)
+                    if (sub and 0x08 != 0) {
+                        val count = input.readUnsignedByte()
+                        repeat(count) {
+                            val colour = if (sub and 0x10 != 0) readPixel(input) else fg
+                            val xy = input.readUnsignedByte()
+                            val wh = input.readUnsignedByte()
+                            val rx = xy shr 4
+                            val ry = xy and 0x0F
+                            val rw = (wh shr 4) + 1
+                            val rh = (wh and 0x0F) + 1
+                            fillTile(x + tx + rx, y + ty + ry, rw, rh, colour)
+                        }
+                    }
+                }
+                tx += 16
+            }
+            ty += 16
+        }
+    }
+
+    private fun fillTile(x: Int, y: Int, w: Int, h: Int, colour: Int) {
+        for (row in 0 until h) {
+            val base = (y + row) * width + x
+            if (base < 0 || base + w > pixels.size) continue
+            java.util.Arrays.fill(pixels, base, base + w, colour)
+        }
+    }
+
+    private fun readPixel(input: DataInputStream): Int {
+        val b0 = input.readUnsignedByte()
+        val b1 = input.readUnsignedByte()
+        val b2 = input.readUnsignedByte()
+        input.readUnsignedByte()
+        return 0xFF000000.toInt() or (b2 shl 16) or (b1 shl 8) or b0
+    }
+
+    private fun readServerCutText(input: DataInputStream) {
+        readExactly(input, ByteArray(3))
+        val length = input.readInt()
+        if (length <= 0 || length > 1_000_000) return
+        val bytes = ByteArray(length)
+        readExactly(input, bytes)
+        val text = String(bytes, Charsets.UTF_8)
+        if (text.isNotEmpty()) onServerCut?.invoke(text)
+    }
+
+    // ---------------------------------------------------------------- 发送
+
+    /** buttonMask 位：1 左、2 中、4 右；滚轮用 4→8(上) / 5→16(下)。 */
+    fun pointer(x: Int, y: Int, buttonMask: Int) {
+        val output = out ?: return
+        synchronized(output) {
+            runCatching {
+                output.write(byteArrayOf(5, buttonMask.toByte()))
+                writeShort(output, x.coerceIn(0, max(0, width - 1)))
+                writeShort(output, y.coerceIn(0, max(0, height - 1)))
+                output.flush()
+            }
+        }
+    }
+
+    /** X keysym；ASCII 直接用码点，特殊键用固定值（见 [Keys]）。 */
+    fun key(keysym: Int, down: Boolean) {
+        val output = out ?: return
+        synchronized(output) {
+            runCatching {
+                output.write(byteArrayOf(4, if (down) 1 else 0, 0, 0))
+                writeInt(output, keysym)
+                output.flush()
+            }
+        }
+    }
+
+    fun keyTap(keysym: Int) { key(keysym, true); key(keysym, false) }
+
+    fun cutText(text: String) {
+        val output = out ?: return
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        synchronized(output) {
+            runCatching {
+                output.write(byteArrayOf(6, 0, 0, 0))
+                writeInt(output, bytes.size)
+                output.write(bytes)
+                output.flush()
+            }
+        }
+    }
+
+    private fun fail(reason: String) {
+        running = false
+        _state.value = State.Failed(reason)
+        runCatching { socket?.close() }
+    }
+
+    private fun readExactly(input: DataInputStream, buffer: ByteArray) {
+        var read = 0
+        while (read < buffer.size) {
+            val n = input.read(buffer, read, buffer.size - read)
+            if (n <= 0) throw EOFException()
+            read += n
+            bytesIn += n
+        }
+    }
+
+    private fun writeShort(out: OutputStream, value: Int) {
+        out.write((value ushr 8) and 0xFF); out.write(value and 0xFF)
+    }
+
+    private fun writeInt(out: OutputStream, value: Int) {
+        out.write((value ushr 24) and 0xFF); out.write((value ushr 16) and 0xFF)
+        out.write((value ushr 8) and 0xFF); out.write(value and 0xFF)
+    }
+
+    /** 常用 X keysym，避免 Android 键值到处换算。 */
+    object Keys {
+        const val BACKSPACE = 0xFF08
+        const val TAB = 0xFF09
+        const val RETURN = 0xFF0D
+        const val ESCAPE = 0xFF1B
+        const val DELETE = 0xFFFF
+        const val HOME = 0xFF50
+        const val LEFT = 0xFF51
+        const val UP = 0xFF52
+        const val RIGHT = 0xFF53
+        const val DOWN = 0xFF54
+        const val PAGE_UP = 0xFF55
+        const val PAGE_DOWN = 0xFF56
+        const val END = 0xFF57
+        const val INSERT = 0xFF63
+        const val SPACE = 0x0020
+        const val CTRL_L = 0xFFE3
+        const val SHIFT_L = 0xFFE1
+        const val ALT_L = 0xFFE9
+        const val SUPER_L = 0xFFEB
+        const val F1 = 0xFFBE
+
+        /** Android KeyEvent → X keysym；返回 0 表示不认识。 */
+        fun fromAndroid(keyCode: Int, unicodeChar: Int): Int {
+            return when (keyCode) {
+                android.view.KeyEvent.KEYCODE_DEL -> BACKSPACE
+                android.view.KeyEvent.KEYCODE_FORWARD_DEL -> DELETE
+                android.view.KeyEvent.KEYCODE_TAB -> TAB
+                android.view.KeyEvent.KEYCODE_ENTER -> RETURN
+                android.view.KeyEvent.KEYCODE_ESCAPE, android.view.KeyEvent.KEYCODE_BACK -> ESCAPE
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> LEFT
+                android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> RIGHT
+                android.view.KeyEvent.KEYCODE_DPAD_UP -> UP
+                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> DOWN
+                android.view.KeyEvent.KEYCODE_MOVE_HOME -> HOME
+                android.view.KeyEvent.KEYCODE_MOVE_END -> END
+                android.view.KeyEvent.KEYCODE_PAGE_UP -> PAGE_UP
+                android.view.KeyEvent.KEYCODE_PAGE_DOWN -> PAGE_DOWN
+                android.view.KeyEvent.KEYCODE_INSERT -> INSERT
+                android.view.KeyEvent.KEYCODE_CTRL_LEFT -> CTRL_L
+                android.view.KeyEvent.KEYCODE_CTRL_RIGHT -> CTRL_L
+                android.view.KeyEvent.KEYCODE_SHIFT_LEFT -> SHIFT_L
+                android.view.KeyEvent.KEYCODE_SHIFT_RIGHT -> SHIFT_L
+                android.view.KeyEvent.KEYCODE_ALT_LEFT -> ALT_L
+                android.view.KeyEvent.KEYCODE_ALT_RIGHT -> ALT_L
+                android.view.KeyEvent.KEYCODE_META_LEFT -> SUPER_L
+                android.view.KeyEvent.KEYCODE_META_RIGHT -> SUPER_L
+                else -> if (unicodeChar > 0) unicodeChar else 0
+            }
+        }
+    }
+}

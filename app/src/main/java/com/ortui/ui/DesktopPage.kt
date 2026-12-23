@@ -1,0 +1,624 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.ortui.ui
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ortui.OrtApp
+import com.ortui.native.RfbClient
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.min
+
+/**
+ * 桌面页：客机的图形界面。
+ *
+ * 画面来自我们自己写的 RFB 客户端（[RfbClient]）——客机里 Xvfb 出画面、x11vnc 按
+ * copyrect/hextile/raw 编码发过来，这里解成 Bitmap 直接画；手指的移动、点击、滚轮、
+ * 键盘按键再按同一套协议发回去。
+ *
+ * 这一页不做"假装连上了"：连不上就说连不上，并给出客机里那三行日志的位置。
+ */
+@Composable
+fun DesktopPage(app: OrtApp) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val entries by app.rootfs.entries.collectAsState()
+    val session by app.session.collectAsState()
+    val client by app.desktop.client.collectAsState()
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    var phase by remember { mutableStateOf(Phase.NONE) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var geometry by remember { mutableStateOf("1280x720") }
+    var profile by remember { mutableStateOf("light") }
+    var showKeys by remember { mutableStateOf(false) }
+    var rightClick by remember { mutableStateOf(false) }
+    var typed by remember { mutableStateOf(TextFieldValue("")) }
+    val focus = remember { FocusRequester() }
+
+    // 有 rootfs 才谈得上桌面；有会话才知道装没装。
+    LaunchedEffect(entries.size) {
+        if (entries.isEmpty()) {
+            phase = Phase.NONE
+            return@LaunchedEffect
+        }
+        phase = Phase.CHECKING
+        if (app.session.value == null) {
+            entries.firstOrNull()?.let { app.startGuest(java.io.File(it.dir)) }
+        }
+    }
+
+    // 用一条命令问客机：桌面装了没有。装了就读出配置，没装就报一个哨兵。
+    LaunchedEffect(session) {
+        val s = session ?: return@LaunchedEffect
+        delay(1200)
+        s.send("cat /etc/yg-desktop.conf 2>/dev/null | tr '\\n' ' '; echo; test -f /etc/yg-desktop.conf && echo __YG_DESKTOP_YES__ || echo __YG_DESKTOP_NO__")
+    }
+
+    // 会话输出的标记驱动状态机，不猜。
+    val lines = session?.lines?.collectAsState()?.value.orEmpty()
+    LaunchedEffect(lines.lastOrNull()?.text, lines.size) {
+        val tail = lines.takeLast(3).joinToString("\n") { it.text }
+        when {
+            tail.contains("__YG_DESKTOP_NO__") -> if (phase == Phase.CHECKING || phase == Phase.NONE) phase = Phase.NEED_INSTALL
+            tail.contains("__YG_DESKTOP_YES__") -> if (phase != Phase.INSTALLING && phase != Phase.STARTING) phase = Phase.INSTALLED
+            tail.contains("[yg-desktop] 装好了") -> phase = Phase.INSTALLED
+            else -> Unit
+        }
+    }
+
+    val state = client?.state?.collectAsState()?.value ?: RfbClient.State.Idle
+
+    // 连接成功后就进入 LIVE；失败时把原因摆出来，别让人对着黑屏猜。
+    LaunchedEffect(state) {
+        when (state) {
+            is RfbClient.State.Live -> {
+                phase = Phase.LIVE
+                note = null
+            }
+            is RfbClient.State.Failed -> {
+                if (phase == Phase.STARTING) note = state.reason
+            }
+            else -> Unit
+        }
+    }
+
+    fun runInGuest(command: String) {
+        val s = app.session.value ?: app.startGuest(
+            entries.firstOrNull()?.let { java.io.File(it.dir) } ?: return
+        ) ?: return
+        s.send(command)
+    }
+
+    fun startDesktop() {
+        if (entries.isEmpty()) return
+        phase = Phase.STARTING
+        note = "在客机里起 Xvfb 与 x11vnc…"
+        runInGuest("/usr/local/bin/yg-desktop start $geometry; echo __YG_START_DONE__")
+        scope.launch {
+            // x11vnc 起来要一两秒，连不上就重试，最多 30 秒。
+            repeat(30) { attempt ->
+                val c = app.desktop.connect()
+                delay(1000)
+                if (c.state.value is RfbClient.State.Live) return@launch
+                if (attempt == 29) {
+                    note = (c.state.value as? RfbClient.State.Failed)?.reason
+                        ?: "连不上 127.0.0.1:5900，看客机里 /var/log/yg-x11vnc.log"
+                    phase = Phase.FAILED
+                }
+            }
+        }
+    }
+
+    // 装过就直接连，和开机自动进桌面一样；没装才让人看到安装引导。
+    LaunchedEffect(phase, session) {
+        if (phase == Phase.INSTALLED && app.desktop.client.value == null) {
+            delay(300)
+            startDesktop()
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Color(0xFF05080C))) {
+        // 外接键盘：直接按 Android 键值转发，方向键、Tab、Ctrl 都能用。
+        if (phase == Phase.LIVE && client != null) {
+            androidx.compose.foundation.layout.Box(
+                Modifier
+                    .fillMaxSize()
+                    .focusRequester(focus)
+                    .focusable()
+                    .onPreviewKeyEvent { event ->
+                        val native = event.nativeKeyEvent
+                        val keysym = RfbClient.Keys.fromAndroid(native.keyCode, native.unicodeChar)
+                        if (keysym == 0) return@onPreviewKeyEvent false
+                        when (event.type) {
+                            androidx.compose.ui.input.key.KeyEventType.KeyDown -> client!!.key(keysym, true)
+                            androidx.compose.ui.input.key.KeyEventType.KeyUp -> client!!.key(keysym, false)
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        true
+                    }
+            )
+        }
+
+        when {
+            phase == Phase.NONE -> SetupCard(
+                title = "先装一套 Linux",
+                body = "桌面需要一个 Linux 用户空间。到「系统」页装内置 Alpine（4 MB），回来就能开桌面。"
+            )
+            phase == Phase.LIVE && client != null -> DesktopSurface(
+                client = client!!,
+                rightButton = rightClick
+            )
+            else -> SetupCard(
+                title = when (phase) {
+                    Phase.STARTING -> "正在启动桌面"
+                    Phase.FAILED -> "没起来"
+                    Phase.INSTALLING -> "正在安装桌面"
+                    else -> "装桌面"
+                },
+                body = when (phase) {
+                    Phase.CHECKING -> "看一下客机里装没装桌面…"
+                    Phase.INSTALLING -> note ?: "apk 正在下载安装，进度在「终端」页能看到。"
+                    Phase.STARTING -> note ?: "等一下…"
+                    Phase.FAILED -> note ?: "看客机里 /var/log/yg-x11vnc.log"
+                    else -> "客机里有 Alpine 了，但还没有 X 服务器与窗口管理器。装一次就够，之后每次进来都是秒开。"
+                },
+                action = if (phase == Phase.FAILED) "重试" else null,
+                onAction = { startDesktop() },
+                extra = {
+                    if (phase != Phase.STARTING && phase != Phase.INSTALLING && phase != Phase.CHECKING) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SmallPill("轻量 IceWM", profile == "light") { profile = "light" }
+                            SmallPill("Xfce4 全套", profile == "full") { profile = "full" }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf("1024x768", "1280x720", "1600x900", "1920x1080").forEach { g ->
+                                SmallPill(g, geometry == g) { geometry = g }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        ActionButton("安装桌面环境", Modifier.fillMaxWidth(), primary = true) {
+                            phase = Phase.INSTALLING
+                            note = "apk 正在下载并安装，慢的话几分钟；进度在「终端」页能看到。"
+                            runInGuest("/usr/local/bin/yg-desktop install $profile; echo __YG_INSTALL_DONE__")
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        ActionButton("已经装过，直接启动", Modifier.fillMaxWidth(), primary = false) {
+                            startDesktop()
+                        }
+                    } else {
+                        ActionButton("取消等待", Modifier.fillMaxWidth(), primary = false) {
+                            app.desktop.disconnect()
+                            phase = Phase.INSTALLED
+                            note = null
+                        }
+                    }
+                }
+            )
+        }
+
+        // 顶部工具条：只在有画面时才铺，免得挡住安装引导。
+        if (phase == Phase.LIVE && client != null) {
+            DesktopToolbar(
+                client = client!!,
+                showKeys = showKeys,
+                rightClick = rightClick,
+                onKeyboard = {
+                    showKeys = !showKeys
+                    if (showKeys) {
+                        focus.requestFocus()
+                        keyboard?.show()
+                    } else {
+                        keyboard?.hide()
+                    }
+                },
+                onRightClick = { rightClick = !rightClick },
+                onPaste = {
+                    val text = app.bridge.clipboardText()
+                    if (text.isNotEmpty()) {
+                        client!!.cutText(text)
+                        note = "已把手机的剪贴板送进客机（客机里 Ctrl+V 粘贴）"
+                    } else {
+                        note = "手机剪贴板是空的"
+                    }
+                },
+                onCopy = {
+                    note = "客机里 Ctrl+C 的内容会自动写进手机剪贴板；直接用手机的粘贴即可"
+                },
+                onClose = {
+                    app.desktop.disconnect()
+                    runInGuest("/usr/local/bin/yg-desktop stop")
+                    phase = Phase.INSTALLED
+                }
+            )
+        }
+
+        // 软键盘的中转：IME 打的字逐字转成 keysym 发进客机。
+        if (phase == Phase.LIVE && client != null && showKeys) {
+            BasicTextField(
+                value = typed,
+                onValueChange = { value ->
+                    val old = typed.text
+                    val new = value.text
+                    if (new.length > old.length) {
+                        new.removePrefix(old).forEach { ch ->
+                            val cp = ch.code
+                            if (cp > 0) {
+                                // Latin-1 直接用码点；中文等用 X11 的 Unicode keysym 形式。
+                                val keysym = if (cp <= 0xFF) cp else 0x01000000 or cp
+                                client!!.keyTap(keysym)
+                            }
+                        }
+                    } else if (new.length < old.length) {
+                        repeat(old.length - new.length) { client!!.keyTap(RfbClient.Keys.BACKSPACE) }
+                    }
+                    typed = TextFieldValue("")
+                },
+                modifier = Modifier
+                    .size(1.dp, 1.dp)
+                    .focusRequester(focus),
+                textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
+                cursorBrush = SolidColor(Color.Transparent)
+            )
+            SpecialKeysBar(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                onKey = { down, keysym -> client!!.key(keysym, down) },
+                onTap = { keysym -> client!!.keyTap(keysym) }
+            )
+        }
+
+        note?.let { text ->
+            BasicText(
+                text,
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 96.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xE60B1117))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+            )
+        }
+    }
+}
+
+private enum class Phase { NONE, CHECKING, NEED_INSTALL, INSTALLED, INSTALLING, STARTING, LIVE, FAILED }
+
+/** 画面本体：位图 + 手势。 */
+@Composable
+private fun DesktopSurface(client: RfbClient, rightButton: Boolean) {
+    val frame by client.frame.collectAsState()
+    val state by client.state.collectAsState()
+    val live = state as? RfbClient.State.Live ?: return
+    val bitmap: Bitmap? = client.bitmap
+    val rightMode = rightButton
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val boxW = constraints.maxWidth.toFloat()
+        val boxH = constraints.maxHeight.toFloat()
+        val scale = min(boxW / live.width, boxH / live.height)
+        val drawW = live.width * scale
+        val drawH = live.height * scale
+        val dx = (boxW - drawW) / 2f
+        val dy = (boxH - drawH) / 2f
+
+        fun toFb(pos: Offset): Pair<Int, Int> {
+            val x = ((pos.x - dx) / scale).toInt().coerceIn(0, live.width - 1)
+            val y = ((pos.y - dy) / scale).toInt().coerceIn(0, live.height - 1)
+            return x to y
+        }
+
+        // tick 参与 key，让每帧都重新包一次 ImageBitmap（Bitmap 本身不重建）。
+        val image = remember(frame) { bitmap?.asImageBitmap() }
+
+        Canvas(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(live.width, live.height, rightMode) {
+                    awaitEachGesture {
+                        val first = awaitFirstDown(requireUnconsumed = false)
+                        var lastPos = first.position
+                        var moved = false
+                        var twoFinger = false
+                        var lastScrollY = 0f
+                        // 按下即按下左键（或右键模式下的右键），拖拽就是拖拽。
+                        client.pointer(toFb(first.position).first, toFb(first.position).second, if (rightMode) 4 else 1)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size >= 2) {
+                                twoFinger = true
+                                val avgY = pressed.map { it.position.y }.average().toFloat()
+                                if (lastScrollY == 0f) {
+                                    lastScrollY = avgY
+                                } else {
+                                    val dyScroll = avgY - lastScrollY
+                                    if (abs(dyScroll) > 12f) {
+                                        val button = if (dyScroll > 0) 16 else 8   // 下滚 / 上滚
+                                        client.pointer(toFb(lastPos).first, toFb(lastPos).second, button)
+                                        client.pointer(toFb(lastPos).first, toFb(lastPos).second, 0)
+                                        lastScrollY = avgY
+                                    }
+                                }
+                                event.changes.forEach { it.consume() }
+                                continue
+                            }
+                            if (pressed.isEmpty()) break
+                            val change = pressed.first()
+                            if ((change.position - lastPos).getDistance() > 2f) {
+                                moved = true
+                                lastPos = change.position
+                                val (x, y) = toFb(change.position)
+                                client.pointer(x, y, if (rightMode) 4 else 1)
+                                change.consume()
+                            }
+                        }
+                        val (x, y) = toFb(lastPos)
+                        client.pointer(x, y, 0)
+                        if (twoFinger) {
+                            // 双指只是滚轮，不点。
+                        } else if (!moved && !rightMode) {
+                            // 台面上点一下：按下已经发过了，这里补一次干净的单击。
+                            client.pointer(x, y, 1)
+                            client.pointer(x, y, 0)
+                        }
+                    }
+                }
+        ) {
+            if (image != null) {
+                drawImage(
+                    image = image,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(live.width, live.height),
+                    dstOffset = IntOffset(dx.toInt(), dy.toInt()),
+                    dstSize = IntSize(drawW.toInt(), drawH.toInt()),
+                    filterQuality = FilterQuality.Low
+                )
+            }
+        }
+
+        // 画面外的留白画成深色，避免和桌面内容混在一起。
+        // （用两个细边条而不是整块遮罩，省一层重绘。）
+    }
+}
+
+@Composable
+private fun SetupCard(
+    title: String,
+    body: String,
+    action: String? = null,
+    onAction: () -> Unit = {},
+    extra: @Composable () -> Unit = {}
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        GlassPanel(Modifier.fillMaxWidth(), accent = Jade) {
+            Column(Modifier.fillMaxWidth()) {
+                BasicText(
+                    title,
+                    style = TextStyle(color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                )
+                Spacer(Modifier.height(8.dp))
+                BasicText(
+                    body,
+                    style = TextStyle(color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+                )
+                if (action != null) {
+                    Spacer(Modifier.height(12.dp))
+                    ActionButton(action, Modifier.fillMaxWidth(), primary = true, onClick = onAction)
+                }
+                Spacer(Modifier.height(12.dp))
+                extra()
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopToolbar(
+    client: RfbClient,
+    showKeys: Boolean,
+    rightClick: Boolean,
+    onKeyboard: () -> Unit,
+    onRightClick: () -> Unit,
+    onPaste: () -> Unit,
+    onCopy: () -> Unit,
+    onClose: () -> Unit
+) {
+    val state by client.state.collectAsState()
+    val live = state as? RfbClient.State.Live
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xCC0B1117))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        StatusChip(
+            text = live?.let { "${it.width}×${it.height}" } ?: "连接中",
+            active = live != null,
+            warn = live == null
+        )
+        Spacer(Modifier.width(6.dp))
+        ToolChip("键盘", showKeys, onKeyboard)
+        ToolChip("右键", rightClick, onRightClick)
+        ToolChip("粘贴", false, onPaste)
+        ToolChip("复制", false, onCopy)
+        Spacer(Modifier.weight(1f))
+        BasicText(
+            "${client.updates} 帧",
+            style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+        )
+        Spacer(Modifier.width(8.dp))
+        ToolChip("断开", false, onClose)
+    }
+}
+
+@Composable
+private fun ToolChip(label: String, active: Boolean, onClick: () -> Unit) {
+    BasicText(
+        label,
+        Modifier
+            .padding(horizontal = 2.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) Jade.copy(alpha = 0.2f) else Color(0x14FFFFFF))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        style = TextStyle(color = if (active) Jade else TextMain, fontSize = 11.sp)
+    )
+}
+
+@Composable
+private fun SmallPill(label: String, active: Boolean, onClick: () -> Unit) {
+    BasicText(
+        label,
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) Jade.copy(alpha = 0.18f) else InkRaised)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        style = TextStyle(color = if (active) Jade else TextMuted, fontSize = 10.sp)
+    )
+}
+
+/** 特殊键行：手机键盘上没有 Esc/Tab/Ctrl/方向键，这一行补上。 */
+@Composable
+private fun SpecialKeysBar(
+    modifier: Modifier = Modifier,
+    onKey: (Boolean, Int) -> Unit,
+    onTap: (Int) -> Unit
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .padding(8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xE60B1117))
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        listOf(
+            "Esc" to RfbClient.Keys.ESCAPE,
+            "Tab" to RfbClient.Keys.TAB,
+            "Ctrl" to RfbClient.Keys.CTRL_L,
+            "Alt" to RfbClient.Keys.ALT_L,
+            "←" to RfbClient.Keys.LEFT,
+            "↑" to RfbClient.Keys.UP,
+            "↓" to RfbClient.Keys.DOWN,
+            "→" to RfbClient.Keys.RIGHT,
+            "Enter" to RfbClient.Keys.RETURN,
+            "⌫" to RfbClient.Keys.BACKSPACE,
+            "Win" to RfbClient.Keys.SUPER_L
+        ).forEach { (label, keysym) ->
+            if (label == "Ctrl" || label == "Alt" || label == "Win") {
+                // 修饰键要按下-抬起分开，才能和后面的字母组合。
+                ModifierKey(label) { down -> onKey(down, keysym) }
+            } else {
+                BasicText(
+                    label,
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x14FFFFFF))
+                        .clickable { onTap(keysym) }
+                        .padding(horizontal = 9.dp, vertical = 8.dp),
+                    style = TextStyle(color = TextMain, fontSize = 11.sp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModifierKey(label: String, onChange: (Boolean) -> Unit) {
+    var down by remember { mutableStateOf(false) }
+    BasicText(
+        label,
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (down) Jade.copy(alpha = 0.25f) else Color(0x14FFFFFF))
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    down = true
+                    onChange(true)
+                    // 等到手指抬起，期间不改状态。
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type == PointerEventType.Release || event.changes.none { it.pressed }) break
+                        event.changes.forEach { it.consume() }
+                    }
+                    down = false
+                    onChange(false)
+                }
+            }
+            .padding(horizontal = 9.dp, vertical = 8.dp),
+        style = TextStyle(color = if (down) Jade else TextMain, fontSize = 11.sp)
+    )
+}

@@ -67,6 +67,10 @@ class HostBridge(private val context: Context) {
     var status: Status = Status()
         private set
 
+    /** 桥起来（有了新 token / 端口）后通知外面，用来刷新客机里的 /etc/youguest.env。 */
+    @Volatile
+    var onStarted: ((Status) -> Unit)? = null
+
     private var server: ServerSocket? = null
     private var acceptThread: Thread? = null
     private val pool = Executors.newFixedThreadPool(4) { r -> Thread(r, "host-bridge").apply { isDaemon = true } }
@@ -116,6 +120,7 @@ class HostBridge(private val context: Context) {
                 pool.execute { runCatching { serve(client) } }
             }
         }, "host-bridge-accept").apply { isDaemon = true; start() }
+        runCatching { onStarted?.invoke(status) }
         return status
     }
 
@@ -181,6 +186,24 @@ class HostBridge(private val context: Context) {
                     JSONObject().put("ok", true).put("length", text.length)
                 }
                 path == "/v1/notify" && method == "POST" -> notify(body)
+                path == "/v1/apps" && method == "GET" -> apps()
+                path == "/v1/wifi" && method == "GET" -> wifi()
+                path == "/v1/volume" && method == "GET" -> JSONObject().put("music", volume())
+                path == "/v1/volume" && method == "POST" -> {
+                    val raw = if (body.isNotEmpty()) String(body, Charsets.UTF_8) else query["level"].orEmpty()
+                    val level = raw.trim().trim('"').filter { it.isDigit() }.toIntOrNull()
+                        ?: throw IllegalArgumentException("level 要是 0-100 的整数")
+                    JSONObject().put("ok", true).put("music", setVolume(level))
+                }
+                path == "/v1/open" && (method == "GET" || method == "POST") -> open(
+                    (if (body.isNotEmpty()) String(body, Charsets.UTF_8) else query["url"].orEmpty()).trim()
+                )
+                path == "/v1/toast" && method == "POST" ->
+                    toast(if (body.isNotEmpty()) String(body, Charsets.UTF_8) else query["text"].orEmpty())
+                path == "/v1/vibrate" && method == "POST" -> {
+                    val raw = if (body.isNotEmpty()) String(body, Charsets.UTF_8) else query["ms"].orEmpty()
+                    vibrate(raw.trim().trim('"').filter { it.isDigit() }.toIntOrNull() ?: 120)
+                }
                 path == "/v1/files" && method == "GET" -> listFiles(query["path"])
                 path == "/v1/file" && method == "GET" -> return@runCatching download(s, query)
                 path == "/v1/file" && (method == "PUT" || method == "POST") ->
@@ -201,7 +224,7 @@ class HostBridge(private val context: Context) {
     private fun index(): JSONObject = JSONObject().apply {
         put("app", "YouGuest")
         put("bridge", "v1")
-        put("note", "PC 客机用 http://10.0.2.2:<port> 访问；请求带 ?token=")
+        put("note", "客机与 App 同一网络栈：客机里直接 curl 127.0.0.1:<port>，请求带 ?token=")
         put("token_hint", "在应用「宿主」页复制带 token 的完整地址")
         put("endpoints", JSONArray(listOf(
             "GET  /v1/host", "GET  /v1/battery", "GET  /v1/network", "GET  /v1/sensors",
@@ -209,9 +232,12 @@ class HostBridge(private val context: Context) {
             "GET|POST /v1/mapping  (real|virtual)",
             "GET|POST /v1/clipboard", "POST /v1/notify",
             "GET  /v1/files?path=inbox", "GET  /v1/file?path=inbox/a.txt",
-            "PUT  /v1/file?path=inbox/a.txt"
+            "PUT  /v1/file?path=inbox/a.txt",
+            "GET  /v1/apps", "GET  /v1/wifi", "GET|POST /v1/volume",
+            "GET|POST /v1/open?url=", "POST /v1/toast", "POST /v1/vibrate"
         )))
-        put("share", "9p 目录：mount -t 9p -o trans=virtio youguest /mnt（Linux）")
+        put("share", "共享目录 files/share 已绑到客机 /mnt/share")
+        put("cli", "客机里装了 yg 命令：yg battery / yg clip 文本 / yg notify 标题 内容")
     }
 
     private fun hostInfo(): JSONObject = JSONObject().apply {
@@ -294,7 +320,7 @@ class HostBridge(private val context: Context) {
                 val v = ip.toLong() and 0xFFFFFFFFL
                 put("ip", "%d.%d.%d.%d".format(v and 0xFF, (v shr 8) and 0xFF, (v shr 16) and 0xFF, (v shr 24) and 0xFF))
             } }
-            put("gateway_hint", "客机默认网关 10.0.2.2 就是本机")
+            put("hint", "客机与 App 共用网络栈，本机就是 127.0.0.1")
         }
     }
 
@@ -367,6 +393,11 @@ class HostBridge(private val context: Context) {
         return cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString() ?: ""
     }
 
+    /** 客机里的复制动作 → 手机剪贴板（桌面页的 ServerCutText 走这里）。 */
+    fun pushClipboard(text: String) = clipboardSet(text)
+
+    fun clipboardText(): String = clipboardGet()
+
     private fun clipboardSet(text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         if (Looper.myLooper() == Looper.getMainLooper()) cm.setPrimaryClip(ClipData.newPlainText("YouGuest", text))
@@ -394,6 +425,94 @@ class HostBridge(private val context: Context) {
             .build()
         nm.notify((System.currentTimeMillis() % 100000).toInt(), n)
         return JSONObject().put("ok", true)
+    }
+
+    // ------------------------------------------------------- 直接接管手机
+
+    /** 已安装的桌面应用（有 launcher 图标的），客机里可以据此做跳转或统计。 */
+    private fun apps(): JSONObject {
+        if (virtualDevices) {
+            return JSONObject()
+                .put("apps", JSONArray().put(JSONObject().put("label", "示例应用").put("package", "com.example.app")))
+                .put("source", "virtual")
+        }
+        val pm = context.packageManager
+        val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+            .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+        val resolved = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
+        val arr = JSONArray()
+        resolved.map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
+            .distinctBy { it.second }
+            .sortedBy { it.first }
+            .forEach { (label, pkg) -> arr.put(JSONObject().put("label", label).put("package", pkg)) }
+        return JSONObject().put("count", arr.length()).put("apps", arr)
+    }
+
+    /** Wi-Fi 名字与链路速率；读 SSID 需要定位权限，没有就明说。 */
+    private fun wifi(): JSONObject {
+        if (virtualDevices) return JSONObject().put("ssid", "YouGuest-Virtual").put("source", "virtual")
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            ?: return JSONObject().put("available", false).put("reason", "没有 Wi-Fi 服务")
+        val info = runCatching { wm.connectionInfo }.getOrNull()
+            ?: return JSONObject().put("available", false).put("reason", "读不到连接信息")
+        val ssid = info.ssid?.trim('"').orEmpty()
+        val needsLocation = ssid.isBlank() || ssid == "<unknown ssid>"
+        return JSONObject()
+            .put("available", !needsLocation)
+            .put("ssid", if (needsLocation) "" else ssid)
+            .put("bssid", info.bssid.orEmpty())
+            .put("rssi", info.rssi)
+            .put("link_mbps", info.linkSpeed)
+            .put("freq_mhz", info.frequency)
+            .apply { if (needsLocation) put("reason", "SSID 需要定位权限；到「宿主」页授权后重试") }
+    }
+
+    private fun volume(): Int {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return -1
+        val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100 / max
+    }
+
+    private fun setVolume(percent: Int): Int {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return -1
+        val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val target = (percent.coerceIn(0, 100) * max / 100)
+        am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, 0)
+        return target * 100 / max
+    }
+
+    /** 在手机上打开一个网址：客机里点链接，直接交给手机的浏览器。 */
+    private fun open(url: String): JSONObject {
+        if (url.isBlank()) throw IllegalArgumentException("缺少 url")
+        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        return JSONObject().put("ok", true).put("opened", url)
+    }
+
+    private fun toast(text: String): JSONObject {
+        val message = text.ifBlank { "来自客机" }
+        main.post {
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
+        return JSONObject().put("ok", true)
+    }
+
+    private fun vibrate(ms: Int): JSONObject {
+        val duration = ms.coerceIn(20, 2000).toLong()
+        val ok = runCatching {
+            if (Build.VERSION.SDK_INT >= 31) {
+                val vm = context.getSystemService(android.os.VibratorManager::class.java)
+                vm?.defaultVibrator?.vibrate(android.os.VibrationEffect.createOneShot(duration, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+                @Suppress("DEPRECATION")
+                v?.vibrate(duration)
+            }
+            true
+        }.getOrDefault(false)
+        return JSONObject().put("ok", ok).put("ms", duration)
     }
 
     private fun listFiles(path: String?): JSONObject {

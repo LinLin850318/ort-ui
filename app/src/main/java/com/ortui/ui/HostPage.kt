@@ -200,7 +200,13 @@ fun HostPage(app: OrtApp) {
                     "/v1/notify" to "往手机通知栏推一条（POST）",
                     "/v1/mapping" to "切换设备映射：real 真实 / virtual 虚拟",
                     "/v1/files" to "列 bridge/inbox 与 outbox",
-                    "/v1/file" to "GET 下载、PUT 上传，客机与手机直接传文件"
+                    "/v1/file" to "GET 下载、PUT 上传，客机与手机直接传文件",
+                    "/v1/apps" to "手机上装了哪些应用（名称 + 包名）",
+                    "/v1/wifi" to "Wi‑Fi 名字、信号、链路速率（SSID 需定位授权）",
+                    "/v1/volume" to "GET 读媒体音量，POST 设（0-100）",
+                    "/v1/open" to "用手机浏览器打开一个网址",
+                    "/v1/toast" to "在手机上弹一条提示",
+                    "/v1/vibrate" to "让手机震一下（毫秒）"
                 ).forEach { (path, desc) ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                         BasicText(
@@ -224,6 +230,8 @@ fun HostPage(app: OrtApp) {
             Column(Modifier.fillMaxWidth()) {
                 val base = status.guestUrl.ifBlank { "http://127.0.0.1:7801" }
                 val token = status.token.ifBlank { "<token>" }
+                TerminalLine("$ yg battery        # 客机里直接敲")
+                TerminalLine("$ yg clip 你好      # 写进手机剪贴板")
                 TerminalLine("$ curl '$base/v1/host?token=$token'")
                 TerminalLine("$ curl '$base/v1/battery?token=$token'")
                 TerminalLine("$ curl -X POST -d 'text=hi' \\")
