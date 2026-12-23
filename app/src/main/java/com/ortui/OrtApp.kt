@@ -2,11 +2,14 @@
 package com.ortui
 
 import android.app.Application
+import android.content.pm.ApplicationInfo
+import com.ortui.data.CrashGuard
 import com.ortui.data.DeviceCapabilities
 import com.ortui.data.StorageGuard
 import com.ortui.host.HostBridge
-import com.ortui.native.ProotRuntime
 import com.ortui.native.DesktopRuntime
+import com.ortui.native.GuestSessionService
+import com.ortui.native.ProotRuntime
 import com.ortui.native.RootfsStore
 import com.ortui.native.ShellSession
 import kotlinx.coroutines.CoroutineScope
@@ -20,7 +23,7 @@ import java.io.File
 /**
  * YouGuest：把一套 Linux 用户空间跑在手机里。
  *
- * 执行层不再是 QEMU：同构的 arm64 rootfs 由 PRoot 直接映射执行，指令不翻译。
+ * 执行层不是 QEMU：同构的 arm64 rootfs 由 PRoot 直接映射执行，指令不翻译。
  * 应用只守三样东西：rootfs 库、宿主桥、一条常驻 shell。
  */
 class OrtApp : Application() {
@@ -43,8 +46,16 @@ class OrtApp : Application() {
     private val _session = MutableStateFlow<ShellSession?>(null)
     val session = _session.asStateFlow()
 
+    /** 上次用的那套系统，下次打开自动接上。 */
+    private val prefs by lazy { getSharedPreferences("ort-ui", MODE_PRIVATE) }
+
     override fun onCreate() {
         super.onCreate()
+
+        // 有临时目录才起得来：PRoot 默认往 $TMPDIR 落临时文件，Android 上没有可写的 /tmp。
+        ProotRuntime.tmpDir = File(cacheDir, "proot-tmp").apply { mkdirs() }
+        CrashGuard.install(this)
+
         rootfs = RootfsStore(this)
         caps = DeviceCapabilities(this)
         bridge = HostBridge(this)
@@ -52,26 +63,59 @@ class OrtApp : Application() {
         // 桥一启动就把地址与 token 写进客机的 /etc/youguest.env，客机里的 yg 立刻可用。
         bridge.onStarted = { status ->
             runCatching { rootfs.writeBridgeEnv(status.guestUrl, status.token) }
+                .onFailure { CrashGuard.note(this, "bridge", "写 env 失败：${it.message}") }
         }
+        // 端口被占时 start() 会自己退到随机端口；这里再兜一次底，别让桥彻底没起。
         runCatching { bridge.start(HostBridge.PORT) }
+            .onFailure {
+                CrashGuard.note(this, "bridge", "启动失败：${it.message}")
+                runCatching { bridge.start(0) }
+            }
         rootfs.reload()
         // reload 之前 entries 还是空的，所以这里再补一次，确保每套 rootfs 都有最新 token。
         runCatching { rootfs.writeBridgeEnv(bridge.status.guestUrl, bridge.status.token) }
+
         appScope.launch { runCatching { StorageGuard.sweep(this@OrtApp) } }
+
+        // 上次正在用哪套系统？自动接上，点开就是提示符。
+        val last = prefs.getString("last-rootfs", null)
+        val entry = rootfs.entries.value.firstOrNull { it.id == last }
+            ?: rootfs.entries.value.firstOrNull()
+        if (entry != null) {
+            runCatching { startGuest(File(entry.dir)) }
+        }
     }
 
     /** 起一条客机 shell；已经有一条在跑时先停掉旧的，避免两条抢同一个 rootfs。 */
     fun startGuest(dir: File): ShellSession? {
-        val exe = ProotRuntime.binary(this) ?: return null
+        val exe = ProotRuntime.binary(this) ?: run {
+            CrashGuard.note(this, "guest", "找不到 libproot.so，无法启动")
+            return null
+        }
         _session.value?.stop()
         val share = File(filesDir, "share").apply { mkdirs() }
-        val fresh = ShellSession(dir, exe, share).also { it.start() }
+        val fresh = ShellSession(dir, exe, share)
+        fresh.onEnd = {
+            // 会话自己结束（被系统杀、或者 exit）时，前台服务必须跟着收，否则通知会赖着不走。
+            runCatching { GuestSessionService.stop(this) }
+            CrashGuard.note(this, "guest", "会话结束：${dir.name}")
+        }
+        fresh.start()
         _session.value = fresh
+        prefs.edit().putString("last-rootfs", dir.name).apply()
+        // 前台服务跟着会话活：屏幕关掉、切到微信，编译也不会被冻住。
+        runCatching { GuestSessionService.start(this, dir.name) }
+        CrashGuard.note(this, "guest", "会话启动：${dir.name}")
         return fresh
     }
 
     fun stopGuest() {
         _session.value?.stop()
         _session.value = null
+        runCatching { GuestSessionService.stop(this) }
     }
+
+    /** 调试期一个开关：是否允许在非 debuggable 包上跑（保留给后续灰度）。 */
+    fun debuggable(): Boolean =
+        (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 }

@@ -48,19 +48,36 @@ object StorageGuard {
         }
     }
 
-    /** 删掉可证明的废料：超期的 .part/.tmp、空目录。 */
+    /**
+     * 删掉可证明的废料：只动三类东西——半截安装目录、上次残留的 .trash、缓存里的过期临时文件。
+     *
+     * 早先按"空目录 + 6 小时"扫全树，会顺手删掉客机里的空目录（/mnt/share、/root），
+     * 下次启动 PRoot 就报 -w 目录不存在。rootfs 内部一律不碰。
+     */
     fun sweep(context: Context): List<String> {
         val removed = mutableListOf<String>()
-        val roots = listOf(File(context.filesDir, "guest"), context.cacheDir)
         val now = System.currentTimeMillis()
-        roots.filter { it.exists() }.forEach { root ->
-            root.walkTopDown().toList().forEach { file ->
-                val stale = now - file.lastModified() > 6 * 3600_000L
-                if (file.isFile && stale && (file.name.endsWith(".part") || file.name.endsWith(".tmp"))) {
-                    if (file.delete()) removed += file.name
-                }
-                if (file.isDirectory && stale && file.list()?.isEmpty() == true && file != root) {
-                    if (file.delete()) removed += "${file.name}/"
+        val guest = File(context.filesDir, "guest")
+        guest.listFiles()?.forEach { f ->
+            val stale = now - f.lastModified() > 6 * 3600_000L
+            if (stale && f.isDirectory &&
+                (f.name.startsWith(".staging-") || f.name.startsWith(".trash-"))
+            ) {
+                if (f.deleteRecursively()) removed += "${f.name}/"
+            }
+        }
+        context.cacheDir.listFiles()?.forEach { f ->
+            val stale = now - f.lastModified() > 6 * 3600_000L
+            if (f.isFile && stale && (f.name.endsWith(".part") || f.name.endsWith(".tmp"))) {
+                if (f.delete()) removed += f.name
+            }
+            if (f.isDirectory && f.name.startsWith("proot-tmp")) {
+                // PRoot 的临时目录只在没有进程用它时才清：写一个探针文件确认。
+                val probe = File(f, ".alive")
+                if (runCatching { probe.writeText("x"); probe.delete() }.isSuccess && stale) {
+                    f.listFiles()?.forEach { child ->
+                        if (now - child.lastModified() > 30 * 60_000L) runCatching { child.deleteRecursively() }
+                    }
                 }
             }
         }

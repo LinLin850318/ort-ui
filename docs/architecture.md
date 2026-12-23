@@ -75,3 +75,46 @@ filesDir/
 ## 客机内部件（不进 APK）
 
 「桌面」页的一键安装会在客机里执行 `yg-desktop install`，用 `apk` 装 `xorg-server-xvfb`、`x11vnc`、`xterm`、以及窗口管理器（IceWM 轻量 / Xfce4 全套，失败自动降级 fluxbox → jwm → 只有 xterm）。这些是客机里的软件，许可各自独立（x11vnc GPL-2.0、X.Org MIT、IceWM LGPL、Xfce GPL/LGPL），不随 APK 分发。
+
+## vc140：把「能跑」变成「稳定能跑」
+
+### 执行层的四个硬约束
+
+1. **临时目录**：Android 应用进程没有可写的 `/tmp`。PRoot 落临时文件失败时的表现是"进程立刻退出、stdout 空"——看起来像崩溃，其实是环境没给。`PROOT_TMP_DIR` 必须显式指到 `cacheDir/proot-tmp`。
+2. **路径翻译的边界**：`-b /dev -b /proc -b /sys -b /dev/shm`，加上 `/dev/urandom→/dev/random`。`/dev/shm` 是 X 服务器与共享内存的前提，漏了只会看到 Xvfb 起不来。
+3. **内核版本**：`--kernel-release` 只影响客机里 `uname` 的返回值，但它会让一批软件走不同分支。报 5.x 会被当成"很老的 Linux"。
+4. **残留进程**：PRoot 退出不保证子进程一起走。按 `/proc/*/cmdline` 里是否含 rootfs 路径来判定，逐个 SIGKILL，否则下一次启动会出现两个 shell 抢同一套 rootfs。
+
+### 安装的事务性
+
+```
+guest/
+  alpine/                 # 可用的系统
+  .staging-alpine-<ts>/   # 正在解包
+  .trash-alpine-<ts>/     # 换下来的旧系统，换成功后删
+  index.json
+```
+
+只有 `.staging-*` 通过了"有 /bin/sh、有 /etc、文件数合理"三项检查，才会 `rename` 到目标位置；旧目录先进 `.trash-*`。失败路径只删 staging——用户的软件、配置、下载的文件一个都不会丢。
+
+### 诊断为什么值得单独一层
+
+这套结构里能坏的地方分布在四个进程边界上（App ↔ PRoot ↔ 客机 shell ↔ X 服务器），任何一处坏了，界面上的表现都是同一个：黑屏或没反应。所以诊断不是"打个日志看看"，而是**在客机里跑一条脚本，把每个边界的真值取回来**：
+
+| 检查 | 说明 |
+| --- | --- |
+| `uname -m` | 必须是 aarch64；armhf 会直接判失败（PRoot 不翻译指令） |
+| `/tmp` 可写 | PRoot 绑定是否真的生效 |
+| `apk --version` | rootfs 是不是真的 Alpine 系 |
+| DNS / apk 源 | 装软件能不能出网 |
+| `curl 127.0.0.1:7801/v1/health` | 宿主桥的整条往返（客机发起、桥应答） |
+| `command -v Xvfb/x11vnc/WM` | 桌面三件套 |
+
+每项失败都带下一步动作，用户不需要理解 PRoot 也能照着做。
+
+### RFB 客户端的两处协议错位
+
+- `SetColourMapEntries`：`pad(1) + first(2) + count(2) + count×6`。少读色表，后面每条消息都错位——表现是花屏后断线。
+- `ServerCutText`：长度异常时也必须把数据读掉，否则同样错位。
+
+这两处都不是"画面不对"，而是"流位置错了"，所以排查时一定要先怀疑消息长度，而不是先怀疑编码。

@@ -88,6 +88,10 @@ fun DesktopPage(app: OrtApp) {
     var showKeys by remember { mutableStateOf(false) }
     var rightClick by remember { mutableStateOf(false) }
     var typed by remember { mutableStateOf(TextFieldValue("")) }
+    // 自动连接只做一次：用户主动断开后不该被"贴心"地又连回去。
+    var autoTried by remember { mutableStateOf(false) }
+    // 全屏：把工具条收起来，画面铺满；点右上角的小块退出。
+    var immersive by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
 
     // 有 rootfs 才谈得上桌面；有会话才知道装没装。
@@ -166,9 +170,43 @@ fun DesktopPage(app: OrtApp) {
 
     // 装过就直接连，和开机自动进桌面一样；没装才让人看到安装引导。
     LaunchedEffect(phase, session) {
-        if (phase == Phase.INSTALLED && app.desktop.client.value == null) {
+        if (phase == Phase.INSTALLED && app.desktop.client.value == null && !autoTried) {
+            autoTried = true
             delay(300)
             startDesktop()
+        }
+    }
+
+    // 掉线（x11vnc 崩了、切后台被杀）自动接两次，仍不成才把原因摊出来。
+    LaunchedEffect(phase, state) {
+        if (phase == Phase.LIVE && state is RfbClient.State.Failed) {
+            note = "画面断了，正在重连…"
+            repeat(2) { round ->
+                delay(1200L * (round + 1))
+                val c = app.desktop.connect()
+                delay(900)
+                if (c.state.value is RfbClient.State.Live) {
+                    note = null
+                    return@LaunchedEffect
+                }
+            }
+            phase = Phase.FAILED
+            note = (app.desktop.client.value?.state?.value as? RfbClient.State.Failed)?.reason
+                ?: "重连失败：看「终端」页里 yg-desktop status 的输出"
+        }
+    }
+
+    // 桌面在跑就别让屏幕自己灭：看着编译输出、等安装，屏幕一黑体验就断了。
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(phase) {
+        val window = (view.context as? android.app.Activity)?.window
+        if (phase == Phase.LIVE) {
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
@@ -249,6 +287,7 @@ fun DesktopPage(app: OrtApp) {
                         }
                     } else {
                         ActionButton("取消等待", Modifier.fillMaxWidth(), primary = false) {
+                            autoTried = true
                             app.desktop.disconnect()
                             phase = Phase.INSTALLED
                             note = null
@@ -259,7 +298,7 @@ fun DesktopPage(app: OrtApp) {
         }
 
         // 顶部工具条：只在有画面时才铺，免得挡住安装引导。
-        if (phase == Phase.LIVE && client != null) {
+        if (phase == Phase.LIVE && client != null && !immersive) {
             DesktopToolbar(
                 client = client!!,
                 showKeys = showKeys,
@@ -286,10 +325,30 @@ fun DesktopPage(app: OrtApp) {
                 onCopy = {
                     note = "客机里 Ctrl+C 的内容会自动写进手机剪贴板；直接用手机的粘贴即可"
                 },
+                onStatus = {
+                    runInGuest("/usr/local/bin/yg-desktop status; echo __YG_STATUS_DONE__")
+                    note = "诊断输出已打到「终端」页：Xvfb、x11vnc、窗口管理器、日志尾都在里面"
+                },
+                onLogs = {
+                    runInGuest("/usr/local/bin/yg-desktop logs 12; echo __YG_LOGS_DONE__")
+                    note = "最近日志已打到「终端」页"
+                },
+                onReconnect = {
+                    note = "重连中…"
+                    scope.launch {
+                        val c = app.desktop.connect()
+                        delay(1200)
+                        if (c.state.value is RfbClient.State.Live) note = null
+                        else note = (c.state.value as? RfbClient.State.Failed)?.reason ?: "还是连不上"
+                    }
+                },
+                onImmersive = { immersive = true },
                 onClose = {
+                    autoTried = true
                     app.desktop.disconnect()
                     runInGuest("/usr/local/bin/yg-desktop stop")
                     phase = Phase.INSTALLED
+                    note = "已断开；点「已经装过，直接启动」可以再接回来"
                 }
             )
         }
@@ -325,6 +384,20 @@ fun DesktopPage(app: OrtApp) {
                 modifier = Modifier.align(Alignment.BottomCenter),
                 onKey = { down, keysym -> client!!.key(keysym, down) },
                 onTap = { keysym -> client!!.keyTap(keysym) }
+            )
+        }
+
+        if (phase == Phase.LIVE && immersive) {
+            BasicText(
+                "退出全屏",
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0x99000000))
+                    .clickable { immersive = false }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                style = TextStyle(color = Color(0xFFCFE3EC), fontSize = 10.sp)
             )
         }
 
@@ -395,7 +468,8 @@ private fun DesktopSurface(client: RfbClient, rightButton: Boolean) {
                                 } else {
                                     val dyScroll = avgY - lastScrollY
                                     if (abs(dyScroll) > 12f) {
-                                        val button = if (dyScroll > 0) 16 else 8   // 下滚 / 上滚
+                                        // RFB 滚轮：mask 8 = 上滚，16 = 下滚。手指往下拖=内容回看=上滚。
+                                        val button = if (dyScroll > 0) 8 else 16
                                         client.pointer(toFb(lastPos).first, toFb(lastPos).second, button)
                                         client.pointer(toFb(lastPos).first, toFb(lastPos).second, 0)
                                         lastScrollY = avgY
@@ -488,6 +562,10 @@ private fun DesktopToolbar(
     onRightClick: () -> Unit,
     onPaste: () -> Unit,
     onCopy: () -> Unit,
+    onStatus: () -> Unit,
+    onLogs: () -> Unit,
+    onReconnect: () -> Unit,
+    onImmersive: () -> Unit,
     onClose: () -> Unit
 ) {
     val state by client.state.collectAsState()
@@ -510,7 +588,10 @@ private fun DesktopToolbar(
         ToolChip("键盘", showKeys, onKeyboard)
         ToolChip("右键", rightClick, onRightClick)
         ToolChip("粘贴", false, onPaste)
-        ToolChip("复制", false, onCopy)
+        ToolChip("状态", false, onStatus)
+        ToolChip("日志", false, onLogs)
+        ToolChip("重连", false, onReconnect)
+        ToolChip("全屏", false, onImmersive)
         Spacer(Modifier.weight(1f))
         BasicText(
             "${client.updates} 帧",

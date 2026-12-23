@@ -126,7 +126,7 @@ class RfbClient(
                 val type = input.readUnsignedByte()
                 when (type) {
                     0 -> readFramebufferUpdate(input)
-                    1 -> readExactly(input, ByteArray(5))   // SetColourMapEntries
+                    1 -> readColourMap(input)                // SetColourMapEntries
                     2 -> Unit                              // Bell
                     3 -> readServerCutText(input)
                     else -> throw IllegalStateException("未知消息类型 $type")
@@ -211,6 +211,17 @@ class RfbClient(
         }
     }
 
+    /**
+     * SetColourMapEntries：1 字节 pad、2 字节首色号、2 字节数量，然后每色 6 字节。
+     * 早先只读了前 5 字节，剩下的色表会留在流里，后面每条消息都错位——典型的"花屏+断线"。
+     */
+    private fun readColourMap(input: DataInputStream) {
+        input.readUnsignedByte()
+        input.readUnsignedShort()
+        val count = input.readUnsignedShort()
+        if (count > 0) readExactly(input, ByteArray(count * 6))
+    }
+
     private fun readFramebufferUpdate(input: DataInputStream) {
         input.readUnsignedByte()                          // padding
         val rects = input.readUnsignedShort()
@@ -224,6 +235,12 @@ class RfbClient(
             val w = input.readUnsignedShort()
             val h = input.readUnsignedShort()
             val encoding = input.readInt()
+            // 服务端在窗口改尺寸的一瞬间可能还按旧尺寸发矩形，越界就跳过而不是崩掉。
+            val inside = x < width && y < height && w > 0 && h > 0
+            if (!inside && encoding != -223) {
+                skipRect(input, encoding, x, y, w, h)
+                return@repeat
+            }
             when (encoding) {
                 0 -> readRaw(input, x, y, w, h)
                 1 -> {
@@ -256,24 +273,65 @@ class RfbClient(
         requestUpdate(true)
     }
 
+    /** 越界矩形的数据也要读掉，不然流就错位了；这些像素直接丢弃。 */
+    private fun skipRect(input: DataInputStream, encoding: Int, x: Int, y: Int, w: Int, h: Int) {
+        when (encoding) {
+            0 -> readExactly(input, ByteArray(w * h * 4))
+            1 -> readExactly(input, ByteArray(4))
+            5 -> skipHextile(input, w, h)
+            else -> throw IllegalStateException("越界且不认识的编码 $encoding")
+        }
+    }
+
+    private fun skipHextile(input: DataInputStream, w: Int, h: Int) {
+        var ty = 0
+        while (ty < h) {
+            val th = min(16, h - ty)
+            var tx = 0
+            while (tx < w) {
+                val tw = min(16, w - tx)
+                val sub = input.readUnsignedByte()
+                if (sub and 0x01 != 0) {
+                    readExactly(input, ByteArray(tw * th * 4))
+                } else {
+                    if (sub and 0x02 != 0) readExactly(input, ByteArray(4))
+                    if (sub and 0x04 != 0) readExactly(input, ByteArray(4))
+                    if (sub and 0x08 != 0) {
+                        val count = input.readUnsignedByte()
+                        val per = if (sub and 0x10 != 0) 6 else 2
+                        readExactly(input, ByteArray(count * per))
+                    }
+                }
+                tx += 16
+            }
+            ty += 16
+        }
+    }
+
     private fun readRaw(input: DataInputStream, x: Int, y: Int, w: Int, h: Int) {
         val buf = ByteArray(w * h * 4)
         readExactly(input, buf)
         var i = 0
         for (row in 0 until h) {
-            var index = (y + row) * width + x
+            val py = y + row
+            var index = py * width + x
             repeat(w) {
                 // 小端 32 位，红在 16 位：低三字节正好是 RGB。
                 val b0 = buf[i].toInt() and 0xFF
                 val b1 = buf[i + 1].toInt() and 0xFF
                 val b2 = buf[i + 2].toInt() and 0xFF
-                pixels[index++] = 0xFF000000.toInt() or (b2 shl 16) or (b1 shl 8) or b0
+                if (py < height && index >= 0 && index < pixels.size) {
+                    pixels[index] = 0xFF000000.toInt() or (b2 shl 16) or (b1 shl 8) or b0
+                }
+                index++
                 i += 4
             }
         }
     }
 
     private fun copyRect(x: Int, y: Int, w: Int, h: Int, sx: Int, sy: Int) {
+        if (sx < 0 || sy < 0 || sx + w > width || sy + h > height) return
+        if (x < 0 || y < 0 || x + w > width || y + h > height) return
         val copy = IntArray(w * h)
         for (row in 0 until h) {
             System.arraycopy(pixels, (sy + row) * width + sx, copy, row * w, w)
@@ -355,7 +413,18 @@ class RfbClient(
     private fun readServerCutText(input: DataInputStream) {
         readExactly(input, ByteArray(3))
         val length = input.readInt()
-        if (length <= 0 || length > 1_000_000) return
+        if (length <= 0) return
+        if (length > 4_000_000) {
+            // 异常长度：读掉并丢弃，绝不能留在流里。
+            var left = length
+            val junk = ByteArray(8192)
+            while (left > 0) {
+                val n = min(left, junk.size)
+                readExactly(input, ByteArray(n))
+                left -= n
+            }
+            return
+        }
         val bytes = ByteArray(length)
         readExactly(input, bytes)
         val text = String(bytes, Charsets.UTF_8)

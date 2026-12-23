@@ -39,7 +39,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ortui.OrtApp
-import com.ortui.native.GuestSessionService
 import com.ortui.native.ShellSession
 import kotlinx.coroutines.launch
 
@@ -57,7 +56,8 @@ fun TerminalPage(app: OrtApp) {
     var input by remember { mutableStateOf("") }
 
     val active = session
-    val ready = active != null && active.running.collectAsState().value
+    val running = active?.running?.collectAsState()?.value == true
+    val ready = running && (active?.ready?.collectAsState()?.value == true)
     val lines = active?.lines?.collectAsState()?.value.orEmpty()
     val cwd = active?.cwd?.collectAsState()?.value ?: "/root"
     val scroll = rememberScrollState()
@@ -82,7 +82,6 @@ fun TerminalPage(app: OrtApp) {
                                 app.rootfs.installBuiltin()
                                 entries.firstOrNull()?.let { entry ->
                                     app.startGuest(java.io.File(entry.dir))
-                                    GuestSessionService.start(context, entry.name)
                                 }
                             }
                         }
@@ -155,6 +154,7 @@ fun TerminalPage(app: OrtApp) {
             ).forEach { (cmd, label) ->
                 QuickChip(label) { if (ready) active?.send(cmd) }
             }
+            QuickChip("中断") { active?.interrupt() }
             QuickChip("清屏") { active?.clear() }
             QuickChip("重启 shell") {
                 app.stopGuest()
@@ -171,7 +171,8 @@ fun TerminalPage(app: OrtApp) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             BasicText(
-                cwd.takeLast(14),
+                (active?.lastExit?.collectAsState()?.value?.let { if (it == 0) "✓" else "✗$it" } ?: "") +
+                    " " + cwd.takeLast(12),
                 style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             )
             Spacer(Modifier.width(8.dp))
@@ -184,7 +185,11 @@ fun TerminalPage(app: OrtApp) {
             ) {
                 if (input.isEmpty()) {
                     BasicText(
-                        if (ready) "输入命令，回车执行" else "会话未启动",
+                        when {
+                            ready -> "输入命令，回车执行"
+                            running -> "shell 正在起来…"
+                            else -> "会话未启动，点右边启动"
+                        },
                         style = TextStyle(color = TextMuted, fontSize = 12.sp)
                     )
                 }
@@ -201,16 +206,19 @@ fun TerminalPage(app: OrtApp) {
             }
             Spacer(Modifier.width(8.dp))
             ActionButton(
-                text = if (ready) "执行" else "启动",
+                text = when {
+                    ready -> "执行"
+                    running -> "启动中"
+                    else -> "启动"
+                },
                 modifier = Modifier.height(42.dp),
                 primary = true
             ) {
-                if (!ready) {
+                if (!running) {
                     entries.firstOrNull()?.let { entry ->
                         app.startGuest(java.io.File(entry.dir))
-                        GuestSessionService.start(context, entry.name)
                     }
-                } else if (input.isNotBlank()) {
+                } else if (ready && input.isNotBlank()) {
                     active?.send(input)
                     input = ""
                 }

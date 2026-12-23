@@ -60,7 +60,18 @@ class GuestSessionService : Service() {
             return START_NOT_STICKY
         }
         title = intent?.getStringExtra(EXTRA_TITLE) ?: title
-        startForeground(ID, notification(title))
+        val n = notification(title)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            // Android 14 起必须显式给类型，否则 startForeground 直接抛。
+            runCatching {
+                startForeground(
+                    ID, n,
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            }.onFailure { runCatching { startForeground(ID, n) } }
+        } else {
+            startForeground(ID, n)
+        }
         if (wake == null) {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
             wake = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "youguest:shell")?.apply {
@@ -105,6 +116,7 @@ class GuestSessionService : Service() {
             .setSilent(true)
             .setContentIntent(open)
             .addAction(0, "停止", stop)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
 

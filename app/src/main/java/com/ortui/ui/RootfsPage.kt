@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -34,7 +35,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ortui.OrtApp
 import com.ortui.data.StorageGuard
-import com.ortui.native.GuestSessionService
 import com.ortui.native.ProotRuntime
 import kotlinx.coroutines.launch
 import java.io.File
@@ -107,7 +107,12 @@ fun RootfsPage(app: OrtApp) {
                             style = TextStyle(color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         )
                         Spacer(Modifier.weight(1f))
-                        StatusChip(StorageGuard.gb(entry.bytes), true)
+                        val health = app.rootfs.healthOf(entry)
+                        StatusChip(
+                            if (health.ok) StorageGuard.gb(entry.bytes) else "需修复",
+                            health.ok,
+                            !health.ok
+                        )
                     }
                     Spacer(Modifier.height(3.dp))
                     BasicText(
@@ -119,16 +124,23 @@ fun RootfsPage(app: OrtApp) {
                         "装于 ${app.rootfs.installedAtText(entry.installedAt)} · ${entry.dir}",
                         style = TextStyle(color = TextMuted.copy(alpha = 0.7f), fontSize = 9.sp, lineHeight = 13.sp)
                     )
+                    val health = app.rootfs.healthOf(entry)
+                    if (!health.ok) {
+                        Spacer(Modifier.height(4.dp))
+                        BasicText(
+                            health.issues.joinToString(" · "),
+                            style = TextStyle(color = Color(0xFFE0B060), fontSize = 10.sp, lineHeight = 14.sp)
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ActionButton("进入终端", Modifier.weight(1.2f), primary = true) {
-                            app.startGuest(File(entry.dir))
-                            GuestSessionService.start(context, entry.name)
-                            note = "会话已启动（在终端页）"
+                            val s = app.startGuest(File(entry.dir))
+                            note = if (s == null) "起不来：安装包里缺 libproot.so" else "会话已启动，切到「终端」页"
                         }
                         ActionButton(
                             if (confirmId == entry.id) "确认删除" else "删除",
-                            Modifier.weight(1f),
+                            Modifier.weight(0.9f),
                             primary = confirmId == entry.id
                         ) {
                             if (confirmId == entry.id) {
@@ -140,6 +152,11 @@ fun RootfsPage(app: OrtApp) {
                                 confirmId = entry.id
                             }
                         }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    ActionButton("修复这套系统", Modifier.fillMaxWidth(), primary = false) {
+                        val done = app.rootfs.repair(entry)
+                        note = if (done.isEmpty()) "没找到能修的地方" else "已修复：${done.joinToString("、")}"
                     }
                 }
             }

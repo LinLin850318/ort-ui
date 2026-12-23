@@ -42,7 +42,11 @@ object TarExtractor {
                 skipPadding(stream, size)
                 continue
             }
+            // 防路径穿越：绝对路径剥掉前导斜杠，带 .. 的条目直接跳过。
             val clean = name.trimStart('.', '/')
+            if (clean.split('/').any { it == ".." }) {
+                skipExactly(stream, size); skipPadding(stream, size); continue
+            }
             if (clean.isNotEmpty()) {
                 val dest = File(target, clean)
                 when (type) {
@@ -69,7 +73,7 @@ object TarExtractor {
                         val mode = readOctal(header, 100, 8).toInt() and 0x1FF
                         if (mode > 0) runCatching { Os.chmod(dest.absolutePath, mode) }
                         count++
-                        if (count % 40 == 0) onProgress(count)
+                        if (count % 25 == 0) onProgress(count)
                         skipPadding(stream, size)
                         continue
                     }

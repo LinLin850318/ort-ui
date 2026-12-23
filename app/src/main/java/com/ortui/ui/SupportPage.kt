@@ -3,6 +3,7 @@ package com.ortui.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,13 +19,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -33,54 +34,42 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ortui.BuildConfig
 import com.ortui.OrtApp
+import com.ortui.data.CrashGuard
 import com.ortui.data.StorageGuard
 import com.ortui.data.UpdateService
-import com.ortui.native.ProotRuntime
-import com.ortui.native.ShellSession
+import com.ortui.native.GuestDiagnostics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /**
- * 兼容页：这套执行层到底通不通，出问题先看这里。
+ * 兼容页：这套东西到底通不通，出问题先看这里。
  *
- * 不用 QEMU 之后，能坏的地方只剩三处：PRoot 二进制、rootfs 目录、内核是否允许 ptrace。
- * 这三样都能现场验证，所以这一页给的是实测结果，不是"应该没问题"。
+ * 不给"应该没问题"，给的是进客机里真跑一遍的结果：指令集、/tmp 可写性、apk、DNS、
+ * 宿主桥的 HTTP 往返、桌面三件套。每一项都带"下一步做什么"，日志能一键导到下载目录。
  */
 @Composable
 fun SupportPage(app: OrtApp) {
     val context = LocalContext.current
     val entries by app.rootfs.entries.collectAsState()
     val scope = rememberCoroutineScope()
-    val checks = remember { mutableStateListOf<Pair<String, String>>() }
+    var report by remember { mutableStateOf<GuestDiagnostics.Report?>(null) }
     var storage by remember { mutableStateOf<StorageGuard.Report?>(null) }
     var release by remember { mutableStateOf<UpdateService.Release?>(null) }
+    var logFiles by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var note by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
     var swept by remember { mutableStateOf<String?>(null) }
 
     suspend fun runChecks() {
-        checks.clear()
-        val exe = ProotRuntime.binary(context)
-        checks += "PRoot 二进制" to (exe?.absolutePath ?: "缺失")
-        checks += "可执行" to if (ProotRuntime.isAvailable(context)) "是" else "否（安装包可能不完整）"
-        checks += "版本" to ProotRuntime.version(context)
-        checks += "rootfs 数量" to "${entries.size}"
-        val root = entries.firstOrNull()?.let { File(it.dir) }
-        if (root != null) {
-            val (ok, detail) = ShellSession.selfCheck(root, exe ?: File("/nonexistent"))
-            checks += "跑一条命令" to if (ok) "通过：$detail" else "失败：$detail"
-            checks += "uname" to runCatching {
-                ProotRuntime.runOnce(context, root, "uname -a", 10_000).getOrDefault("")
-            }.getOrDefault("")
-            checks += "网络" to runCatching {
-                ProotRuntime.runOnce(context, root, "cat /etc/resolv.conf | head -2", 8_000).getOrDefault("")
-            }.getOrDefault("")
-        } else {
-            checks += "跑一条命令" to "跳过（还没装 rootfs）"
+        checking = true
+        val entry = entries.firstOrNull()
+        report = withContext(Dispatchers.IO) {
+            runCatching { GuestDiagnostics.run(context, entry, app.bridge) }.getOrNull()
         }
         storage = withContext(Dispatchers.IO) { runCatching { StorageGuard.report(context) }.getOrNull() }
+        logFiles = withContext(Dispatchers.IO) { runCatching { CrashGuard.recent(context, 4) }.getOrDefault(emptyList()) }
+        checking = false
     }
 
     LaunchedEffect(entries.size) { runChecks() }
@@ -92,7 +81,7 @@ fun SupportPage(app: OrtApp) {
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .padding(bottom = 18.dp)
     ) {
-        SectionLabel("自检", "CHECK")
+        SectionLabel("全链路体检", "CHECK")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -101,26 +90,161 @@ fun SupportPage(app: OrtApp) {
                         style = TextStyle(color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     )
                     Spacer(Modifier.weight(1f))
-                    val ok = checks.any { it.first == "可执行" && it.second == "是" }
-                    StatusChip(if (ok) "可用" else "待查", ok, !ok)
+                    val r = report
+                    StatusChip(
+                        when {
+                            checking -> "检查中"
+                            r == null -> "待查"
+                            else -> r.headline
+                        },
+                        active = r?.ok == true,
+                        warn = r != null && !r.ok
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
-                checks.forEach { (label, value) ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                        BasicText(
-                            label,
-                            Modifier.width(78.dp),
-                            style = TextStyle(color = TextMuted, fontSize = 11.sp)
-                        )
-                        BasicText(
-                            value.ifBlank { "—" },
-                            style = TextStyle(color = TextMain, fontSize = 11.sp, fontFamily = FontFamily.Monospace, lineHeight = 15.sp)
-                        )
+                val r = report
+                if (r == null) {
+                    BasicText("检查中…", style = TextStyle(color = TextMuted, fontSize = 12.sp))
+                } else {
+                    r.checks.forEach { c ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                            BasicText(
+                                when (c.level) {
+                                    GuestDiagnostics.Level.PASS -> "✓"
+                                    GuestDiagnostics.Level.WARN -> "!"
+                                    GuestDiagnostics.Level.FAIL -> "✗"
+                                    GuestDiagnostics.Level.SKIP -> "·"
+                                },
+                                Modifier.width(14.dp),
+                                style = TextStyle(
+                                    color = when (c.level) {
+                                        GuestDiagnostics.Level.PASS -> Jade
+                                        GuestDiagnostics.Level.WARN -> Color(0xFFE0B060)
+                                        GuestDiagnostics.Level.FAIL -> Color(0xFFE06A6A)
+                                        GuestDiagnostics.Level.SKIP -> TextMuted
+                                    },
+                                    fontSize = 11.sp, fontFamily = FontFamily.Monospace
+                                )
+                            )
+                            BasicText(
+                                c.label,
+                                Modifier.width(84.dp),
+                                style = TextStyle(color = TextMain, fontSize = 11.sp)
+                            )
+                            Column(Modifier.weight(1f)) {
+                                BasicText(
+                                    c.detail.ifBlank { "—" },
+                                    style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 14.sp)
+                                )
+                                c.fix?.let {
+                                    BasicText(
+                                        "→ $it",
+                                        style = TextStyle(color = Jade.copy(alpha = 0.85f), fontSize = 10.sp, lineHeight = 14.sp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                ActionButton("重新自检", Modifier.fillMaxWidth(), primary = false) {
-                    scope.launch { runChecks() }
+                ActionButton(
+                    if (checking) "检查中…" else "重新体检",
+                    Modifier.fillMaxWidth(),
+                    primary = false,
+                    enabled = !checking
+                ) { scope.launch { runChecks() } }
+                val broken = report?.checks?.firstOrNull { it.level == GuestDiagnostics.Level.FAIL }
+                if (broken != null && entries.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    ActionButton("按体检结果修一遍", Modifier.fillMaxWidth(), primary = true) {
+                        val entry = entries.first()
+                        val done = app.rootfs.repair(entry)
+                        note = if (done.isEmpty()) "没有可自动修复的项：${broken.fix ?: broken.detail}"
+                        else "已修：${done.joinToString("、")}；再体检一次看看"
+                        scope.launch { runChecks() }
+                    }
+                }
+            }
+        }
+
+        SectionLabel("运行日志", "LOG")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                if (logFiles.isEmpty()) {
+                    BasicText(
+                        "没有崩溃记录。桌面起不来时，客机里的日志在 /var/log/yg-*.log。",
+                        style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                    )
+                } else {
+                    logFiles.forEach { (name, text) ->
+                        BasicText(
+                            name,
+                            style = TextStyle(color = TextMain, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                        )
+                        BasicText(
+                            text.lines().takeLast(3).joinToString("\n"),
+                            style = TextStyle(color = TextMuted, fontSize = 9.sp, lineHeight = 13.sp)
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                ActionButton("导出全部日志到「下载」", Modifier.fillMaxWidth(), primary = false) {
+                    CrashGuard.export(context)
+                        .onSuccess {
+                            note = "已导出到 下载/YouGuest/"
+                            Toast.makeText(context, "日志已导出到下载目录", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { note = "导出失败：${it.message}" }
+                }
+                Spacer(Modifier.height(8.dp))
+                ActionButton("清空日志", Modifier.fillMaxWidth(), primary = false) {
+                    CrashGuard.clear(context)
+                    logFiles = emptyList()
+                    note = "日志已清空"
+                }
+                note?.let {
+                    Spacer(Modifier.height(6.dp))
+                    BasicText(it, style = TextStyle(color = Jade, fontSize = 11.sp, lineHeight = 16.sp))
+                }
+            }
+        }
+
+        SectionLabel("后台与通知", "ALIVE")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                BasicText(
+                    "客机在后台跑编译、跑服务时，靠一条前台服务 + 一把 PARTIAL_WAKE_LOCK 撑着。" +
+                        "系统省电策略仍然可能把它掐掉，下面两项能显著降低概率。",
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                )
+                Spacer(Modifier.height(8.dp))
+                ActionButton("允许发通知", Modifier.fillMaxWidth(), primary = false) {
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        val intent = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        runCatching { context.startActivity(intent) }
+                            .onFailure { note = "打不开通知设置：${it.message}" }
+                    } else {
+                        note = "这个系统版本不需要单独授权通知"
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                ActionButton("把本应用移出省电限制", Modifier.fillMaxWidth(), primary = false) {
+                    val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                        .setData(Uri.parse("package:${context.packageName}"))
+                    runCatching { context.startActivity(intent) }
+                        .onFailure { note = "这个系统不支持直接跳转，手动到 设置-电池 里找本应用" }
+                }
+                Spacer(Modifier.height(8.dp))
+                ActionButton("打开应用详情（看权限）", Modifier.fillMaxWidth(), primary = false) {
+                    val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(Uri.parse("package:${context.packageName}"))
+                    runCatching { context.startActivity(intent) }
+                }
+                note?.let {
+                    Spacer(Modifier.height(6.dp))
+                    BasicText(it, style = TextStyle(color = Jade, fontSize = 11.sp, lineHeight = 16.sp))
                 }
             }
         }
@@ -195,22 +319,22 @@ fun SupportPage(app: OrtApp) {
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                     }
                 }
-                note?.let {
-                    Spacer(Modifier.height(6.dp))
-                    BasicText(it, style = TextStyle(color = Jade, fontSize = 11.sp))
-                }
             }
         }
 
-        SectionLabel("为什么不用 QEMU", "WHY")
+        SectionLabel("这套东西怎么工作", "WHY")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
                 BasicText(
-                    "手机没有 KVM，QEMU 只能走 TCG：每条客机指令都要先翻译成宿主指令，Windows 开机几分钟、" +
-                        "画面还要经 VNC 编码再解回来，中间任何一环出问题就是黑屏或卡死。\n\n" +
-                        "这里的做法是换掉整条执行层：rootfs 与手机同为 arm64，PRoot 只重定向路径，" +
-                        "指令由本机 CPU 直接执行，没有翻译、没有虚拟显卡、没有开机自检。代价是不能再跑 x86 的 " +
-                        "Windows 整机——那需要另一条路（box64 + Wine 跑单应用），不属于这一版。",
+                    "执行：arm64 rootfs + PRoot。指令由本机 CPU 直接执行，PRoot 只接管路径与权限，" +
+                        "没有指令翻译，也没有虚拟显卡。\n\n" +
+                        "画面：客机里 Xvfb 出画面，x11vnc 编成 RFB 流；手机上的客户端是自研实现" +
+                        "（握手、像素格式、Hextile/Raw/CopyRect 解码、指针与键盘上报全自己写），" +
+                        "不套浏览器、不引第三方整包。\n\n" +
+                        "设备：宿主桥把电量、网络、传感器、定位、剪贴板、音量、震动、通知开成一条" +
+                        "本地 HTTP，客机里的 yg 一条命令就能用。\n\n" +
+                        "为什么不用 QEMU：手机没有 KVM，QEMU 只能走 TCG，每条指令都要先翻译，" +
+                        "开机几分钟、画面再经 VNC 编码解码，任何一环出问题就是黑屏或卡死。",
                     style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 18.sp)
                 )
             }
@@ -223,11 +347,12 @@ fun SupportPage(app: OrtApp) {
                     "YouGuest 主体：AGPL-3.0-or-later。\n" +
                         "PRoot：GPL-2.0-or-later（静态构建来自 proot-me / ysdragon/proot-static，源码同源可查）。\n" +
                         "Alpine Linux：各软件包各自的许可（多为 MIT / GPL / BSD），详见镜像内 /usr/share/licenses。\n" +
+                        "客机内的 Xvfb / x11vnc 由 apk 在用户设备上安装，不随 APK 分发。\n" +
                         "源码：gitee.com/Xie-2010/ort-ui 与 github.com/LinLin850318/ort-ui。",
                     style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 17.sp)
                 )
                 Spacer(Modifier.height(6.dp))
-                TerminalLine("YouGuest ${BuildConfig.VERSION_NAME} · PRoot · 无指令翻译")
+                TerminalLine("YouGuest ${BuildConfig.VERSION_NAME} · PRoot · 自研画面链")
             }
         }
     }

@@ -71,6 +71,8 @@ class HostBridge(private val context: Context) {
     @Volatile
     var onStarted: ((Status) -> Unit)? = null
 
+    @Volatile
+    private var startedAt: Long = 0
     private var server: ServerSocket? = null
     private var acceptThread: Thread? = null
     private val pool = Executors.newFixedThreadPool(4) { r -> Thread(r, "host-bridge").apply { isDaemon = true } }
@@ -108,6 +110,7 @@ class HostBridge(private val context: Context) {
         }
         socket.soTimeout = 0
         server = socket
+        startedAt = System.currentTimeMillis()
         status = Status(running = true, port = socket.localPort, token = token)
         startSensors()
         acceptThread = Thread({
@@ -165,6 +168,14 @@ class HostBridge(private val context: Context) {
 
         val result = runCatching {
             when {
+                // 客机里的 yg ping 打这个：只要它能回 JSON，就说明"客机 → 桥"这条链路是通的。
+                path == "/v1/health" && method == "GET" -> JSONObject()
+                    .put("ok", true)
+                    .put("app", "YouGuest")
+                    .put("version", com.ortui.BuildConfig.VERSION_NAME)
+                    .put("versionCode", com.ortui.BuildConfig.VERSION_CODE)
+                    .put("port", status.port)
+                    .put("uptime", (System.currentTimeMillis() - startedAt) / 1000)
                 path == "/v1/host" && method == "GET" -> hostInfo()
                 path == "/v1/battery" && method == "GET" -> battery()
                 path == "/v1/network" && method == "GET" -> network()

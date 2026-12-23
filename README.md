@@ -22,17 +22,20 @@ Android 上的 **Linux 用户空间**：同构 arm64，本机 CPU 直接执行�
 | 根文件系统 | `assets/native/alpine-minirootfs.tgz` | Alpine 3.20.3 minirootfs，3.9 MB，首次安装时解包 |
 | 解包 | `native/TarExtractor` | 自写 ustar / GNU 长名解析 + GZIP；符号链接真建（`/bin/sh → busybox` 必须）、权限位照搬、硬链接延后补 |
 | 运行时 | `native/ProotRuntime` | `-r root -0 --link2symlink -b /dev -b /proc -b /sys -w /root`，`PROOT_NO_SECCOMP=1` 防国产内核 SIGSYS |
-| 会话 | `native/ShellSession` | 常驻 `/bin/sh`，每条命令后回传退出码与 cwd，输出按行着色 |
+| 会话 | `native/ShellSession` | 常驻 `/bin/sh`；就绪握手后才灌命令，多行命令包成块，每条回传退出码与 cwd，支持中断/重启 |
 | 保活 | `native/GuestSessionService` | specialUse 前台服务 + `PARTIAL_WAKE_LOCK`，切走不被系统冻住 |
 | 宿主直通 | `host/HostBridge` | 本地 HTTP（只监听 `127.0.0.1`），客机里 `yg` 或 `curl` 直接读电量、定位、传感器、剪贴板、装了什么应用、调音量、发通知、震动、开网址 |
 | 画面 | `native/RfbClient` | 自研 RFB 3.8 客户端：None 认证、32bpp ARGB、Raw/Hextile/CopyRect/DesktopSize、双向剪贴板、指针与键盘注入 |
-| 桌面 | `native/GuestScripts` → 客机 `/usr/local/bin/yg-desktop` | `install [light\|full]` 装 Xvfb + x11vnc + 窗口管理器；`start 1280x720` 起桌面；`status` 看进程 |
+| 桌面 | `native/GuestScripts` → 客机 `/usr/local/bin/yg-desktop` | `install [light\|full]` 装 Xvfb + x11vnc + 窗口管理器；`start 1280x720` 起桌面；`status` / `logs` 看进程与日志 |
+| 安装 | `native/RootfsStore` | 事务式：解到 `.staging-*`，验过 `/bin/sh` 才原子换上；失败只删半成品，原系统不动 |
+| 体检 | `native/GuestDiagnostics` | 进客机跑一条脚本，16 项真值（指令集、/tmp 可写、apk、DNS、桥往返、桌面三件套）并给修复动作 |
+| 日志 | `data/CrashGuard` | 未捕获异常落盘；事件日志；一键导出到系统「下载」目录 |
 
 客机与 App 共用同一网络栈，所以 `127.0.0.1:7801` 在两边是同一个地方——不需要网关地址、不需要 9p、不需要装驱动。
 
 ## 宿主能给的
 
-`/v1/host`、`/v1/battery`、`/v1/network`、`/v1/sensors`、`/v1/location`、`/v1/permissions`、`/v1/mapping`、`/v1/clipboard`、`/v1/notify`、`/v1/files`、`/v1/file`。每条都要带 `?token=`，token 每次启动重新生成，显示在"宿主"页。
+`/v1/health`（客机里的 `yg ping` 打这个，回 JSON 就说明整条链路通了）、`/v1/host`、`/v1/battery`、`/v1/network`、`/v1/sensors`、`/v1/location`、`/v1/permissions`、`/v1/mapping`、`/v1/clipboard`、`/v1/notify`、`/v1/files`、`/v1/file`。每条都要带 `?token=`，token 每次启动重新生成，显示在"宿主"页。
 
 客机里预装了 `yg`，不用记 token：
 
@@ -77,3 +80,42 @@ curl -T ./a.txt 'http://127.0.0.1:7801/v1/file?path=inbox/a.txt&token=<token>'
 - 第三方组件与来源披露：`NOTICE.md`
 
 公开仓库：<https://github.com/LinLin850318/ort-ui> ｜ <https://gitee.com/Xie-2010/ort-ui>
+
+## 0.0.1 (vc140) 这一轮修了什么
+
+这一版不是加功能，是把"能不能稳定跑起来"这条线一个环一个环按死。
+
+**执行层**
+- `PROOT_TMP_DIR` 指到应用缓存目录。Android 上没有可写的 `/tmp`，PRoot 默认往那儿落临时文件，落不下去就静默退出——这是"一启动就没了、没有任何输出"的真正原因。
+- `--kernel-release=6.8.0-youguest`：客机里 `uname -r` 不再露出 Android 的 5.x，少一堆没必要的兼容分支。
+- 额外绑 `/dev/shm`，`/tmp` 与 `/tmp/.X11-unix` 由安装器直接建成 1777。
+- 退出时清残留：按 `/proc/*/cmdline` 找还指着这套 rootfs 的进程，逐个送 SIGKILL，换系统不会再抢目录。
+
+**安装层**
+- 事务式安装：`.staging-*` → 校验 `/bin/sh`、`/etc`、文件数 → 原子改名；失败只删半成品。原来的系统一个字节都不动。
+- 装之前查剩余空间，不够就直接说"还差多少 MB"，不装到一半炸。
+- 索引文件保留，目录被删掉的条目自动剔除；上次崩在半路的 staging/trash 一小时后自动清。
+
+**诊断层**
+- 「兼容」页不再是一堆"应该没问题"，而是 16 项真值：aarch64、`/tmp` 可写、apk、DNS、apk 源、yg、宿主桥 HTTP 往返、Xvfb/x11vnc/WM、剩余空间。每项失败都给下一步动作。
+- 崩溃与事件日志落盘，可一键导出到系统「下载/YouGuest/」。
+
+**画面层（自研 RFB 客户端）**
+- 修 `SetColourMapEntries` 少读 5 字节导致的整条流错位（表现为花屏后断线）。
+- 修 `ServerCutText` 异常长度不读数据导致的错位。
+- 矩形越界（改窗口尺寸的瞬间）不再崩，改为把数据读掉并丢弃。
+- 滚轮方向按 RFB 语义纠正（mask 8 上滚 / 16 下滚）。
+- 掉线自动重连两次；工具条加「状态」「日志」「重连」「全屏」；桌面在跑时屏幕常亮。
+- 用户主动断开后不会被"贴心"地自动连回去（自动连接只做一次）。
+
+**包名核对**
+Xvfb 在 Alpine v3.20 aarch64 的真实包名是 `xvfb`（community，725 KB，xorg-server 源），不是 `xorg-server-xvfb`；字体是 `font-dejavu`、`font-wqy-zenhei`（9 MB）、`font-noto-cjk`（75 MB，仅全套模式）。脚本按真实索引改过，装桌面不再赌运气。
+
+**宿主桥**
+- 新增 `/v1/health`；`yg ping` 一条命令判断"客机 → 桥"通不通。
+- 桥写入 `/etc/youguest.env` 的时机修了两处：reload 前后各写一次，启动即可用。
+
+**保活**
+- Android 14 起 `startForeground` 必须显式给类型，specialUse 已显式传入，否则直接抛。
+- 会话结束时前台服务自动收掉；通知不会赖着不走。
+- 「兼容」页加了"允许发通知""移出省电限制"两个直达入口。
