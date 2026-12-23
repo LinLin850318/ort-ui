@@ -9,7 +9,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -30,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -56,12 +61,8 @@ fun HostPage(app: OrtApp) {
     var toast by remember { mutableStateOf<String?>(null) }
     var perms by remember { mutableStateOf(permissionSummary(context)) }
     var virtual by remember { mutableStateOf(bridge.virtualDevices) }
-    var caps by remember { mutableStateOf<com.ortui.qemu.QemuCapabilities.Caps?>(null) }
 
     LaunchedEffect(Unit) {
-        caps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            com.ortui.qemu.QemuCapabilities.of(context)
-        }
         while (true) {
             status = bridge.status
             files = runCatching {
@@ -103,7 +104,7 @@ fun HostPage(app: OrtApp) {
                 }
                 Spacer(Modifier.height(4.dp))
                 BasicText(
-                    "只监听 127.0.0.1，客机经 QEMU 的 10.0.2.2 网关进来。每条请求都要带 token。",
+                    "只监听 127.0.0.1。客机与 App 共用网络栈，直接 curl 本机即可；每条请求都要带 token。",
                     style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
                 )
                 Spacer(Modifier.height(10.dp))
@@ -178,11 +179,10 @@ fun HostPage(app: OrtApp) {
         SectionLabel("运行时能力", "CAP")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
-                val c = caps
-                MetaRow("图形", c?.summary ?: "探测中…")
-                MetaRow("GL 直通", if (c?.gl == true) "可用：virtio-gpu-gl" else if (c == null) "探测中…" else "不可用：走 ramfb 软件合成")
-                MetaRow("块层", if (c?.ioUring == true) "io_uring" else "threads")
-                MetaRow("语义", "MTTCG · tb-size 1024 · 9p · xHCI 触摸")
+                MetaRow("执行", "PRoot + 本机 arm64，无指令翻译")
+                MetaRow("隔离", "文件系统视图隔离，进程与网络与 App 共用")
+                MetaRow("可写层", "rootfs 目录直接可写，改完即生效")
+                MetaRow("挂载", "/dev /proc /sys 与宿主共享，另加 /mnt/share 共享目录")
             }
         }
 
@@ -222,7 +222,7 @@ fun HostPage(app: OrtApp) {
         SectionLabel("客机里这样用", "CURL")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
-                val base = status.guestUrl.ifBlank { "http://10.0.2.2:7801" }
+                val base = status.guestUrl.ifBlank { "http://127.0.0.1:7801" }
                 val token = status.token.ifBlank { "<token>" }
                 TerminalLine("$ curl '$base/v1/host?token=$token'")
                 TerminalLine("$ curl '$base/v1/battery?token=$token'")
@@ -232,7 +232,7 @@ fun HostPage(app: OrtApp) {
                 TerminalLine("    '$base/v1/file?path=inbox/a.txt&token=$token'")
                 Spacer(Modifier.height(8.dp))
                 BasicText(
-                    "Windows 客机第一次启动先跑：qemu-ga 不需要，直接用 PowerShell 的 Invoke-RestMethod；Linux 客机自带 curl。",
+                    "客机里没有 curl 就先 apk add curl（Alpine）或 apt install curl（Debian/Ubuntu）。",
                     style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp)
                 )
                 Spacer(Modifier.height(8.dp))
@@ -246,18 +246,19 @@ fun HostPage(app: OrtApp) {
             }
         }
 
-        SectionLabel("共享目录", "9P")
+        SectionLabel("共享目录", "BIND")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
                 BasicText(
-                    "虚拟机启动时带 -virtfs local,path=files/share,mount_tag=youguest，客机里：",
+                    "rootfs 启动时用 -b 把手机的共享目录绑进客机，不需要 9p、不需要驱动，路径直接可读写：",
                     style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
                 )
                 Spacer(Modifier.height(6.dp))
-                TerminalLine("mount -t 9p -o trans=virtio youguest /mnt")
+                TerminalLine("ls /mnt/share")
+                TerminalLine("cp /mnt/share/a.txt /root/")
                 Spacer(Modifier.height(6.dp))
                 BasicText(
-                    "Windows 客机要装 virtio-9p 驱动；不想装驱动就用 /v1/file 传。",
+                    "共享目录在 App 私有目录 files/share，从系统文件管理看不到，用 /v1/file 或这一页的收发箱进出。",
                     style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp)
                 )
             }
@@ -321,4 +322,26 @@ private fun permissionSummary(context: Context): Pair<List<String>, List<String>
         if (context.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED) granted += label else missing += label
     }
     return granted to missing
+}
+
+
+@Composable
+private fun SmallChip(text: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) Jade.copy(alpha = 0.16f) else InkRaised)
+            .clickable(onClick = onClick)
+            .padding(vertical = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        BasicText(
+            text,
+            style = TextStyle(
+                color = if (active) Jade else TextMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            )
+        )
+    }
 }

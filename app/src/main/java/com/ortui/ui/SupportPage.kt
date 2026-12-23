@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,31 +35,55 @@ import com.ortui.BuildConfig
 import com.ortui.OrtApp
 import com.ortui.data.StorageGuard
 import com.ortui.data.UpdateService
-import com.ortui.qemu.QemuSelfCheck
+import com.ortui.native.ProotRuntime
+import com.ortui.native.ShellSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
- * 兼容页：运行时到底行不行，出问题先看这里。
+ * 兼容页：这套执行层到底通不通，出问题先看这里。
  *
- * 手机 ROM 五花八门——ELF 对齐、16KB 页、SELinux——出问题多半不是客机，是包没被
- * 系统正常映射。这一页把能自检的全列出来，报错能直接拿去查。
+ * 不用 QEMU 之后，能坏的地方只剩三处：PRoot 二进制、rootfs 目录、内核是否允许 ptrace。
+ * 这三样都能现场验证，所以这一页给的是实测结果，不是"应该没问题"。
  */
 @Composable
 fun SupportPage(app: OrtApp) {
     val context = LocalContext.current
-    val report by QemuSelfCheck.report.collectAsState()
+    val entries by app.rootfs.entries.collectAsState()
     val scope = rememberCoroutineScope()
+    val checks = remember { mutableStateListOf<Pair<String, String>>() }
     var storage by remember { mutableStateOf<StorageGuard.Report?>(null) }
     var release by remember { mutableStateOf<UpdateService.Release?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
-    var sweeping by remember { mutableStateOf(false) }
+    var swept by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
+    suspend fun runChecks() {
+        checks.clear()
+        val exe = ProotRuntime.binary(context)
+        checks += "PRoot 二进制" to (exe?.absolutePath ?: "缺失")
+        checks += "可执行" to if (ProotRuntime.isAvailable(context)) "是" else "否（安装包可能不完整）"
+        checks += "版本" to ProotRuntime.version(context)
+        checks += "rootfs 数量" to "${entries.size}"
+        val root = entries.firstOrNull()?.let { File(it.dir) }
+        if (root != null) {
+            val (ok, detail) = ShellSession.selfCheck(root, exe ?: File("/nonexistent"))
+            checks += "跑一条命令" to if (ok) "通过：$detail" else "失败：$detail"
+            checks += "uname" to runCatching {
+                ProotRuntime.runOnce(context, root, "uname -a", 10_000).getOrDefault("")
+            }.getOrDefault("")
+            checks += "网络" to runCatching {
+                ProotRuntime.runOnce(context, root, "cat /etc/resolv.conf | head -2", 8_000).getOrDefault("")
+            }.getOrDefault("")
+        } else {
+            checks += "跑一条命令" to "跳过（还没装 rootfs）"
+        }
         storage = withContext(Dispatchers.IO) { runCatching { StorageGuard.report(context) }.getOrNull() }
     }
+
+    LaunchedEffect(entries.size) { runChecks() }
 
     Column(
         Modifier
@@ -67,43 +92,36 @@ fun SupportPage(app: OrtApp) {
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .padding(bottom = 18.dp)
     ) {
-        SectionLabel("运行时", "QEMU")
+        SectionLabel("自检", "CHECK")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     BasicText(
-                        if (report?.ok == true) "可以跑" else "检查中…",
-                        style = TextStyle(color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        "执行层",
+                        style = TextStyle(color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     )
                     Spacer(Modifier.weight(1f))
-                    StatusChip(
-                        text = report?.abi ?: "——",
-                        active = report?.ok == true,
-                        warn = report != null && report?.ok == false
-                    )
+                    val ok = checks.any { it.first == "可执行" && it.second == "是" }
+                    StatusChip(if (ok) "可用" else "待查", ok, !ok)
                 }
                 Spacer(Modifier.height(8.dp))
-                report?.let { r ->
-                    MetaRow("概况", r.summary.ifBlank { "—" })
-                    MetaRow("固件", "${r.firmware.files} 个文件 · ${StorageGuard.gb(r.firmware.bytes)}")
-                    MetaRow("依赖库", "${r.libraryFiles} 个")
-                    MetaRow("页大小", r.pageSizeSummary.ifBlank { "${r.pageSizeBytes / 1024} KB" })
-                    r.binaries.forEach { b ->
-                        val text = b.version ?: b.error ?: "已打包"
-                        MetaRow(b.name, if (text.length > 44) text.take(44) + "…" else text)
-                    }
-                    if (r.detail.isNotBlank()) {
-                        Spacer(Modifier.height(6.dp))
-                        r.detail.lineSequence().filter { it.isNotBlank() }.take(8).forEach {
-                            TerminalLine(it, TextMuted)
-                        }
+                checks.forEach { (label, value) ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                        BasicText(
+                            label,
+                            Modifier.width(78.dp),
+                            style = TextStyle(color = TextMuted, fontSize = 11.sp)
+                        )
+                        BasicText(
+                            value.ifBlank { "—" },
+                            style = TextStyle(color = TextMain, fontSize = 11.sp, fontFamily = FontFamily.Monospace, lineHeight = 15.sp)
+                        )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                BasicText(
-                    "自检在应用启动时就跑完，这里读结果。编译进来的 QEMU 是 TCG 用户态，不需要 root、不需要 KVM。",
-                    style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
-                )
+                ActionButton("重新自检", Modifier.fillMaxWidth(), primary = false) {
+                    scope.launch { runChecks() }
+                }
             }
         }
 
@@ -119,40 +137,24 @@ fun SupportPage(app: OrtApp) {
                         style = TextStyle(color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     )
                     Spacer(Modifier.height(6.dp))
-                    val max = s.entries.maxOfOrNull { it.bytes }?.coerceAtLeast(1L) ?: 1L
                     s.entries.forEach { e ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            BasicText(
-                                if (e.path.length > 22) "…" + e.path.takeLast(21) else e.path,
-                                Modifier.width(150.dp),
-                                style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                            )
-                            BasicText(
-                                StorageGuard.gb(e.bytes),
-                                style = TextStyle(color = TextMain, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                            )
-                        }
-                        OrtProgressBar(((e.bytes * 100) / max).toInt(), Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(6.dp))
+                        MetaRow(e.path, StorageGuard.gb(e.bytes))
                     }
-                    Spacer(Modifier.height(4.dp))
-                    ActionButton(
-                        if (sweeping) "清理中…" else "清理缓存与残留",
-                        Modifier.fillMaxWidth(),
-                        primary = false,
-                        enabled = !sweeping
-                    ) {
+                    Spacer(Modifier.height(8.dp))
+                    ActionButton("清理残留", Modifier.fillMaxWidth(), primary = false) {
                         scope.launch {
-                            sweeping = true
                             val removed = withContext(Dispatchers.IO) {
                                 runCatching { StorageGuard.sweep(context) }.getOrDefault(emptyList())
                             }
+                            swept = if (removed.isEmpty()) "没有可清理的残留" else "已清理 ${removed.size} 项"
                             storage = withContext(Dispatchers.IO) {
                                 runCatching { StorageGuard.report(context) }.getOrNull()
                             }
-                            sweeping = false
-                            note = if (removed.isEmpty()) "没有可清理的残留" else "已清理 ${removed.size} 项"
                         }
+                    }
+                    swept?.let {
+                        Spacer(Modifier.height(6.dp))
+                        BasicText(it, style = TextStyle(color = Jade, fontSize = 11.sp))
                     }
                 }
             }
@@ -187,12 +189,6 @@ fun SupportPage(app: OrtApp) {
                 release?.let { rel ->
                     Spacer(Modifier.height(8.dp))
                     MetaRow("新版本", "${rel.versionName} · ${StorageGuard.gb(rel.size)}")
-                    if (rel.notes.isNotBlank()) {
-                        BasicText(
-                            rel.notes.take(240),
-                            style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
-                        )
-                    }
                     Spacer(Modifier.height(8.dp))
                     ActionButton("打开下载页", Modifier.fillMaxWidth(), primary = false) {
                         val url = rel.releasePage.ifBlank { rel.downloadUrl }
@@ -206,16 +202,32 @@ fun SupportPage(app: OrtApp) {
             }
         }
 
+        SectionLabel("为什么不用 QEMU", "WHY")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                BasicText(
+                    "手机没有 KVM，QEMU 只能走 TCG：每条客机指令都要先翻译成宿主指令，Windows 开机几分钟、" +
+                        "画面还要经 VNC 编码再解回来，中间任何一环出问题就是黑屏或卡死。\n\n" +
+                        "这里的做法是换掉整条执行层：rootfs 与手机同为 arm64，PRoot 只重定向路径，" +
+                        "指令由本机 CPU 直接执行，没有翻译、没有虚拟显卡、没有开机自检。代价是不能再跑 x86 的 " +
+                        "Windows 整机——那需要另一条路（box64 + Wine 跑单应用），不属于这一版。",
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 18.sp)
+                )
+            }
+        }
+
         SectionLabel("许可", "LICENSE")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
                 BasicText(
-                    "YouGuest 以 AGPL-3.0-or-later 发布；打包的 QEMU 与固件按 GPL-3.0 / LGPL-3.0 分发，" +
-                        "源码在 gitee.com/Xie-2010/ort-ui 与 github.com/LinLin850318/ort-ui 同步公开。",
+                    "YouGuest 主体：AGPL-3.0-or-later。\n" +
+                        "PRoot：GPL-2.0-or-later（静态构建来自 proot-me / ysdragon/proot-static，源码同源可查）。\n" +
+                        "Alpine Linux：各软件包各自的许可（多为 MIT / GPL / BSD），详见镜像内 /usr/share/licenses。\n" +
+                        "源码：gitee.com/Xie-2010/ort-ui 与 github.com/LinLin850318/ort-ui。",
                     style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 17.sp)
                 )
                 Spacer(Modifier.height(6.dp))
-                TerminalLine("YouGuest ${BuildConfig.VERSION_NAME} · 纯 TCG 用户态 · 无 root")
+                TerminalLine("YouGuest ${BuildConfig.VERSION_NAME} · PRoot · 无指令翻译")
             }
         }
     }

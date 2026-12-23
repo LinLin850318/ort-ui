@@ -5,7 +5,7 @@ import android.content.Context
 import java.io.File
 
 /**
- * 空间账本：PC 虚拟机吃几十 GB，装到一半的转换文件、旧覆盖层、半截下载都要能看见、
+ * 空间账本：一套 rootfs 几百 MB、装软件后几个 GB，装崩的残留、半截下载都要能看见、
  * 能回收。只删能证明是废料的东西（超期的 `.part` / `.tmp`、空目录）。
  */
 object StorageGuard {
@@ -38,11 +38,10 @@ object StorageGuard {
 
     private fun dirs(context: Context): List<Entry> {
         val candidates = listOf(
-            "镜像库" to File(context.filesDir, "library"),
-            "虚拟机运行区" to File(context.filesDir, "qemu-vm"),
+            "用户空间" to File(context.filesDir, "guest"),
             "宿主桥收发" to File(context.filesDir, "bridge"),
             "分享目录" to File(context.filesDir, "share"),
-            "临时区" to File(context.cacheDir, "qemu")
+            "临时区" to File(context.cacheDir, "guest")
         )
         return candidates.filter { it.second.exists() }.map { (name, file) ->
             Entry(name, sizeOf(file), true)
@@ -52,7 +51,7 @@ object StorageGuard {
     /** 删掉可证明的废料：超期的 .part/.tmp、空目录。 */
     fun sweep(context: Context): List<String> {
         val removed = mutableListOf<String>()
-        val roots = listOf(File(context.filesDir, "library"), File(context.filesDir, "qemu-vm"), context.cacheDir)
+        val roots = listOf(File(context.filesDir, "guest"), context.cacheDir)
         val now = System.currentTimeMillis()
         roots.filter { it.exists() }.forEach { root ->
             root.walkTopDown().toList().forEach { file ->

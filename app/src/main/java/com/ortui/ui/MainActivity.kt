@@ -36,7 +36,7 @@ fun themeOf(mode: Int): Boolean? = when (mode) {
 
 /**
  * 四个页签，一屏一件事：
- * 跑（宿主底子 + 分配 + 装系统）、库（装了什么）、宿主（客机能拿到手机什么）、兼容（跑不动时看这里）。
+ * 终端（客机 shell）、系统（rootfs 管理）、宿主（设备直通）、兼容（自检与许可）。
  */
 class MainActivity : ComponentActivity() {
 
@@ -91,8 +91,8 @@ class MainActivity : ComponentActivity() {
                             ) { current ->
                                 Column(Modifier.fillMaxSize()) {
                                     when (current) {
-                                        AppTab.PC -> PcPage(app)
-                                        AppTab.LIBRARY -> PcLibraryPage(app)
+                                        AppTab.TERMINAL -> TerminalPage(app)
+                                        AppTab.SYSTEMS -> RootfsPage(app)
                                         AppTab.HOST -> HostPage(app)
                                         AppTab.SUPPORT -> SupportPage(app)
                                     }
@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // 从虚拟机窗口回来，镜像库可能多了一条，重新读一次索引（很便宜）。
-        (application as OrtApp).repo.reload()
+        // 从别处回来，rootfs 可能多了一套，重新读一次索引（很便宜）。
+        (application as OrtApp).rootfs.reload()
     }
 }

@@ -42,8 +42,8 @@ import java.util.concurrent.TimeUnit
 /**
  * 宿主桥：把手机的设备能力直接开给客机里的 PC 系统。
  *
- * 客机经 QEMU 的 user 网络访问 `http://10.0.2.2:<port>/v1/...`（10.0.2.2 是 QEMU 指向
- * 宿主 loopback 的网关地址），不需要装驱动、不需要共享文件夹、也不需要 root。
+ * 客机里的 Linux 与 App 共用同一网络栈，所以访问 `http://127.0.0.1:<port>/v1/...` 就是
+ * 访问这台手机；不需要装驱动、不需要共享文件夹、也不需要 root。
  *
  * 每条请求都要带 token（`?token=` 或 `X-YouGuest-Token` 头），因为同一台手机上别的应用
  * 也能连 127.0.0.1；token 每次启动重新生成，显示在应用的"宿主"页。
@@ -58,7 +58,8 @@ class HostBridge(private val context: Context) {
         val lastPath: String = ""
     ) {
         /** 客机里应该访问的地址。 */
-        val guestUrl: String get() = if (running) "http://10.0.2.2:$port" else ""
+        // PRoot 与宿主共用同一网络命名空间，客机里 127.0.0.1 就是本机，不需要网关地址。
+        val guestUrl: String get() = if (running) "http://127.0.0.1:$port" else ""
         val hostUrl: String get() = if (running) "http://127.0.0.1:$port" else ""
     }
 

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 客机（PC 系统）需要网络：user 模式 netdev 与宿主桥都走这一条。 -->
+    <!-- 客机（Linux 用户空间）与宿主桥都走宿主网络栈。 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -12,13 +12,11 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- 虚拟机前台运行：屏幕关掉后 TCG 线程不被挂起。 -->
+    <!-- 客机会话保活：屏幕关掉后 shell 与长任务不被系统冻住。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-
-    <uses-feature android:name="android.hardware.vulkan.version" android:required="false" />
 
     <application
         android:name=".OrtApp"
@@ -44,24 +42,14 @@
             </intent-filter>
         </activity>
 
-        <!-- 虚拟机窗口：VNC 画面 + 键盘 + 控制条，客机就在这个 Activity 的生命周期里跑。 -->
-        <activity
-            android:name=".qemu.QemuVncActivity"
-            android:exported="false"
-            android:launchMode="singleTask"
-            android:supportsPictureInPicture="true"
-            android:resizeableActivity="true"
-            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
-            android:theme="@style/Theme.OrtUI" />
-
-        <!-- 客机在后台继续跑：前台服务 + PARTIAL_WAKE_LOCK，切走不被系统冻住。 -->
+        <!-- 客机会话保活：前台服务 + PARTIAL_WAKE_LOCK，切走不被系统冻住。 -->
         <service
-            android:name=".qemu.QemuSessionService"
+            android:name=".native.GuestSessionService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keep the user-started PC system running while its display is in the background, until the user stops it." />
+                android:value="Keep the user-started Linux user space and its long-running commands alive in the background until the user stops it." />
         </service>
     </application>
 

@@ -55,20 +55,30 @@ import com.itos.coui.text.Text
 import com.itos.coui.theme.CouiTheme
 
 enum class AppTab(val label: String, val code: String, val subtitle: String) {
-    PC("PC", "RUN", "Windows · Linux · DOS"),
-    LIBRARY("系统", "LIB", "安装盘与磁盘"),
+    TERMINAL("终端", "SHELL", "本机 arm64 直接执行"),
+    SYSTEMS("系统", "ROOTFS", "Linux 用户空间"),
     HOST("宿主", "LINK", "设备能力直通"),
-    SUPPORT("兼容", "CAP", "运行时与授权")
+    SUPPORT("兼容", "CHECK", "运行时自检")
 }
 
-/** 底栏图标：自己画的一条 24dp 网格线稿，和 PC 这套语义对得上，也不额外吃图标库。 */
+/** 底栏图标：自己画的线稿，24dp 网格，和这套语义对得上。 */
 @Composable
 fun AppTab.icon(): ImageVector = when (this) {
-    AppTab.PC -> monitorIcon()
-    AppTab.LIBRARY -> discIcon()
+    AppTab.TERMINAL -> terminalIcon()
+    AppTab.SYSTEMS -> boxIcon()
     AppTab.HOST -> linkIcon()
     AppTab.SUPPORT -> shieldIcon()
 }
+
+private fun terminalIcon(): ImageVector = lineIcon(
+    "terminal",
+    "M3,4 L21,4 L21,20 L3,20 Z M7,9 L10,12 L7,15 M12,15 L17,15"
+)
+
+private fun boxIcon(): ImageVector = lineIcon(
+    "box",
+    "M12,3 L20,7 L20,17 L12,21 L4,17 L4,7 Z M4,7 L12,11 L20,7 M12,11 L12,21"
+)
 
 private fun lineIcon(name: String, svg: String): ImageVector =
     ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
