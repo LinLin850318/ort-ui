@@ -87,7 +87,7 @@ class QemuProcess(private val context: Context) {
             ?: throw QemuRuntimeException(
                 "APK 缺少 ${config.systemBinary}（ABI ${QemuRuntime.primaryAbi}）"
             )
-        if (!config.isX86 && config.kernel == null &&
+        if (!config.isX86 &&
             config.dataDir?.resolve("edk2-aarch64-code.fd")?.isFile != true
         ) {
             throw QemuRuntimeException(

@@ -29,7 +29,7 @@ object QemuDiagnostics {
             appendLine("binary=${bin?.absolutePath ?: "缺失"} exists=${bin?.isFile} exec=${bin?.canExecute()}")
             appendLine("firmware=${firmware?.absolutePath ?: "缺失"} exists=${firmware?.isFile}")
             appendLine("disk=${config.disk?.absolutePath ?: "无"} exists=${config.disk?.isFile} size=${config.disk?.length()}")
-            appendLine("iso=${config.iso?.absolutePath ?: "无"} kernel=${config.kernel?.absolutePath ?: "无"}")
+            appendLine("iso=${config.iso?.absolutePath ?: "无"} boot=${if (config.bootFromCd) "cd" else "disk"}")
             appendLine("port=${handle.port} running=${handle.running} exit=${handle.exitCode()}")
             appendLine("--- command ---")
             appendLine(config.commandLine())

@@ -40,7 +40,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
@@ -48,27 +50,59 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.itos.coui.icons.CouiIcons
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
 import com.itos.coui.theme.CouiTheme
 
 enum class AppTab(val label: String, val code: String, val subtitle: String) {
-    DEVICE("设备", "SYS", "本机与启动"),
-    IOS("Apple", "IOS", "iPhone 14 · iPad Pro 2026"),
-    LIBRARY("系统", "LIB", "镜像与磁盘"),
-    IMPORT("导入", "ADD", "包与分区"),
-    SUPPORT("兼容", "CAP", "平台能力")
+    PC("PC", "RUN", "Windows · Linux · DOS"),
+    LIBRARY("系统", "LIB", "安装盘与磁盘"),
+    HOST("宿主", "LINK", "设备能力直通"),
+    SUPPORT("兼容", "CAP", "运行时与授权")
 }
 
+/** 底栏图标：自己画的一条 24dp 网格线稿，和 PC 这套语义对得上，也不额外吃图标库。 */
 @Composable
 fun AppTab.icon(): ImageVector = when (this) {
-    AppTab.DEVICE -> CouiIcons.Filled.MultiPhone
-    AppTab.IOS -> CouiIcons.Filled.PhoneStack
-    AppTab.LIBRARY -> CouiIcons.Filled.Album
-    AppTab.IMPORT -> CouiIcons.Filled.AddCircle
-    AppTab.SUPPORT -> CouiIcons.Filled.ShieldCheck
+    AppTab.PC -> monitorIcon()
+    AppTab.LIBRARY -> discIcon()
+    AppTab.HOST -> linkIcon()
+    AppTab.SUPPORT -> shieldIcon()
 }
+
+private fun lineIcon(name: String, svg: String): ImageVector =
+    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+        .addPath(
+            pathData = addPathNodes(svg),
+            fill = null,
+            stroke = SolidColor(Color(0xFF111111)),
+            strokeLineWidth = 1.7f
+        )
+        .build()
+
+private fun monitorIcon(): ImageVector = lineIcon(
+    "monitor",
+    "M3,4 L21,4 L21,15 L3,15 Z M9,20 L15,20 M12,15 L12,20"
+)
+
+private fun discIcon(): ImageVector = lineIcon(
+    "disc",
+    "M4,6 C4,4.3 7.6,3 12,3 C16.4,3 20,4.3 20,6 C20,7.7 16.4,9 12,9 C7.6,9 4,7.7 4,6 Z " +
+        "M4,6 L4,18 C4,19.7 7.6,21 12,21 C16.4,21 20,19.7 20,18 L20,6"
+)
+
+private fun linkIcon(): ImageVector = lineIcon(
+    "link",
+    "M10,14 C11.6,15.6 14.2,15.6 15.8,14 L18.6,11.2 C20.2,9.6 20.2,7 18.6,5.4 " +
+        "C17,3.8 14.4,3.8 12.8,5.4 L11.4,6.8 " +
+        "M14,10 C12.4,8.4 9.8,8.4 8.2,10 L5.4,12.8 C3.8,14.4 3.8,17 5.4,18.6 " +
+        "C7,20.2 9.6,20.2 11.2,18.6 L12.6,17.2"
+)
+
+private fun shieldIcon(): ImageVector = lineIcon(
+    "shield",
+    "M12,3 L20,6 L20,11 C20,15.6 16.8,19.2 12,21 C7.2,19.2 4,15.6 4,11 L4,6 Z"
+)
 
 @Composable
 fun SectionLabel(text: String, trailing: String? = null) {

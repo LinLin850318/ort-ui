@@ -4,43 +4,45 @@ package com.ortui.model
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class ImageKind(val label: String, val badge: String, val runnable: Boolean) {
-    ANDROID("Android 镜像", "A", true),
-    ANDROID_GSI("Android GSI", "A", true),
-    ANDROID_OTA("Android OTA 包", "O", false),
-    IOS("iOS 镜像", "i", false),
-    OPENHARMONY("开源鸿蒙 OpenHarmony", "H", false),
-    VENDOR("厂商 ROM 包", "V", true),
-    LINUX("Linux 镜像", "L", true),
-    WINDOWS("Windows PC 系统", "W", true),
-    PC("PC 系统镜像", "P", true),
-    DEMO("演示镜像", "D", true),
-    UNKNOWN("未识别", "?", false);
+/**
+ * 这台应用只跑 PC 系统：Windows、Linux、DOS 之类的整机镜像。
+ * 以前那套 Android 分区 / iOS 固件 / 鸿蒙的类型一并去掉，界面上不再出现。
+ */
+enum class ImageKind(val label: String, val badge: String) {
+    WINDOWS("Windows 系统", "W"),
+    LINUX("Linux 系统", "L"),
+    DOS("DOS 系统", "D"),
+    PC("PC 系统镜像", "P"),
+    UNKNOWN("未识别", "?");
 
     companion object {
         fun of(key: String): ImageKind = when (key) {
-            "HARMONY" -> OPENHARMONY
+            "WINDOWS" -> WINDOWS
+            "LINUX" -> LINUX
+            "FREEDOS" -> DOS
+            "DOS" -> DOS
+            "PC" -> PC
+            "OTHER" -> PC
             else -> entries.firstOrNull { it.name == key } ?: UNKNOWN
         }
     }
 }
 
-enum class PackageType(val label: String) {
-    RECOVERY_ZIP("卡刷包"),
-    FASTBOOT_PACKAGE("线刷包"),
-    PAYLOAD_OTA("A/B OTA 包（payload.bin）"),
-    RAW_IMAGE("单文件镜像"),
-    VENDOR_ROM("厂商 ROM 包"),
-    OZIP("OPPO 加密包 .ozip"),
-    IPSW("iOS 固件 .ipsw"),
-    APK("APK 安装包"),
-    UNKNOWN("未知安装包");
+/** 介质类型：安装盘（ISO）还是可写磁盘。 */
+enum class MediaType(val label: String) {
+    ISO("安装盘 ISO"),
+    DISK("磁盘镜像"),
+    UNKNOWN("未知介质");
 
     companion object {
-        fun of(key: String): PackageType = entries.firstOrNull { it.name == key } ?: UNKNOWN
+        fun of(key: String): MediaType = entries.firstOrNull { it.name == key } ?: UNKNOWN
     }
 }
 
+/**
+ * 一个可启动的 PC 镜像。字段沿用旧的 JSON 结构，老索引还能读出来；
+ * 新增 [memoryMb] / [cpus] / [media] 三个字段描述这台虚拟机自己的配置。
+ */
 data class SystemImage(
     val id: String,
     val name: String,
@@ -55,11 +57,14 @@ data class SystemImage(
     val files: List<String>,
     val bootable: Boolean,
     val note: String,
-    val packageType: String = "",
-    val matchedDevice: String = "",
-    val verifySummary: String = "",
-    val unpacked: Boolean = false
+    val media: MediaType = MediaType.UNKNOWN,
+    val memoryMb: Int = 0,
+    val cpus: Int = 0,
+    val lastBootAt: Long = 0,
+    val bootCount: Int = 0
 ) {
+    val isIso: Boolean get() = media == MediaType.ISO
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("name", name)
@@ -74,10 +79,11 @@ data class SystemImage(
         put("files", JSONArray(files))
         put("bootable", bootable)
         put("note", note)
-        put("packageType", packageType)
-        put("matchedDevice", matchedDevice)
-        put("verifySummary", verifySummary)
-        put("unpacked", unpacked)
+        put("media", media.name)
+        put("memoryMb", memoryMb)
+        put("cpus", cpus)
+        put("lastBootAt", lastBootAt)
+        put("bootCount", bootCount)
     }
 
     companion object {
@@ -85,8 +91,8 @@ data class SystemImage(
             id = o.optString("id"),
             name = o.optString("name"),
             kind = ImageKind.of(o.optString("kind")),
-            arch = o.optString("arch", "arm64-v8a"),
-            format = o.optString("format", "zip"),
+            arch = o.optString("arch", "x86_64"),
+            format = o.optString("format", "qcow2"),
             sizeBytes = o.optLong("size"),
             sha256 = o.optString("sha256"),
             importedAt = o.optLong("importedAt"),
@@ -97,10 +103,11 @@ data class SystemImage(
             } ?: emptyList(),
             bootable = o.optBoolean("bootable"),
             note = o.optString("note"),
-            packageType = o.optString("packageType"),
-            matchedDevice = o.optString("matchedDevice"),
-            verifySummary = o.optString("verifySummary"),
-            unpacked = o.optBoolean("unpacked")
+            media = MediaType.of(o.optString("media")),
+            memoryMb = o.optInt("memoryMb"),
+            cpus = o.optInt("cpus"),
+            lastBootAt = o.optLong("lastBootAt"),
+            bootCount = o.optInt("bootCount")
         )
     }
 }

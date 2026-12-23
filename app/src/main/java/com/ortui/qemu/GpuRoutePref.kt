@@ -32,4 +32,20 @@ object GpuRoutePref {
     fun set(route: GpuRoute) {
         current = route
     }
+
+    /** virtio-gpu 的固定 EDID 尺寸：按手机屏幕长宽比取一档常见 PC 分辨率。 */
+    fun framebuffer(): Pair<Int, Int> {
+        val saved = framebufferSize ?: return 1280 to 800
+        return saved
+    }
+
+    @Volatile
+    var framebufferSize: Pair<Int, Int>? = null
+        private set
+
+    fun saveFramebuffer(width: Int, height: Int) {
+        if (width >= 640 && height >= 480 && width <= 3840 && height <= 2400) {
+            framebufferSize = width to height
+        }
+    }
 }

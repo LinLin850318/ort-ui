@@ -214,7 +214,7 @@
     <string-array name="exit_categories"><item>unknown</item><item>guest breakpoint</item><item>panic</item><item>abort</item><item>exit</item></string-array>
 
     <!-- ORT-UI host keys (the app label and its tabs). -->
-    <string name="app_name">OR-T UI</string>
+    <string name="app_name">YouGuest</string>
     <string name="tab_device">设备</string>
     <string name="tab_library">系统库</string>
     <string name="tab_import">导入</string>

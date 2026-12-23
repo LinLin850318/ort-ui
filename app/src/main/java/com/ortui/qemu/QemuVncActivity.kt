@@ -52,8 +52,6 @@ class QemuVncActivity : ComponentActivity() {
     companion object {
         private const val TAG = "QemuVnc"
         private const val EXTRA_IMAGE = "image"
-        private const val ADB_HOST_PORT = 5555
-        private const val ADB_HINT = "ADB：在电脑上执行 adb forward tcp:5555 tcp:5555，再 adb connect 127.0.0.1:5555"
         private const val NATIVE_TIMEOUT_MS = 30_000L
         private const val WEB_TIMEOUT_MS = 20_000L
 
@@ -78,8 +76,9 @@ class QemuVncActivity : ComponentActivity() {
     private var fullscreen = false
     private var nativeFrameSeen = false
     private var qmp: QmpClient? = null
-    private var halBridge: com.ortui.hal.HalBridge? = null
     private var qmpPath: String? = null
+    private var hostBridge: com.ortui.host.HostBridge? = null
+    private val bridgeUrl = mutableStateOf("")
     private val paused = mutableStateOf(false)
     private val qmpReady = mutableStateOf(false)
 
@@ -203,7 +202,11 @@ class QemuVncActivity : ComponentActivity() {
                     onSnapshots = { listSnapshots() },
                     onRestore = { loadSnapshot(it) },
                     snapshots = snapshots.value,
-                    onAdb = { controlNote.value = ADB_HINT },
+                    onBridge = {
+                        controlNote.value = if (bridgeUrl.value.isNotBlank())
+                            "宿主桥：${bridgeUrl.value}/v1/host（token 在「宿主」页）"
+                        else "宿主桥未启动"
+                    },
                     modifier = Modifier.align(Alignment.TopEnd).padding(top = 74.dp, end = 8.dp)
                 )
                 if (qmpReady.value) {
@@ -267,90 +270,23 @@ class QemuVncActivity : ComponentActivity() {
                 }
                 // 上一次没退干净的 QEMU 可能还占着 5900，先清掉再选端口。
                 runCatching { QemuProcess(this@QemuVncActivity).reapOrphans() }
-                // 运行时读取策略与 root 状态：引擎不是界面开关，是启动路径的一部分。
-                val policy = com.ortui.hal.DevicePolicy.parse(
-                    getSharedPreferences("ort-ui", MODE_PRIVATE).getString("device-policy", null)
-                )
-                val root = com.ortui.vm.RootProbe.inspect()
-                val plan = com.ortui.vm.FullSystemEngine.plan(root, policy, kvm = false)
-                val guestFile = com.ortui.vm.EngineRouterGuest.of(this@QemuVncActivity, image)
-                val choice = com.ortui.vm.EngineRouter.choose(
-                    root, guestFile, com.ortui.vm.VenusEngine.available(this@QemuVncActivity)
-                )
-                Log.i(TAG, "engine=" + choice.kind + " reason=" + choice.reason)
-                if ((choice.kind == com.ortui.vm.EngineKind.VENUS ||
-                        choice.kind == com.ortui.vm.EngineKind.VENUS_KERNEL) && guestFile != null) {
-                    // 无 root 的静态 ELF 客机：不走 QEMU，直接在进程内解释执行。
-                    val venus = com.ortui.vm.VenusEngine.binary(this@QemuVncActivity)
-                    // Aurora：Venus 自己起 RFB 服务，画面走同一套 RfbClient 显示，
-                    // 不再依赖 QEMU 的 -vnc。
-                    val vncPort = com.ortui.qemu.QemuConfig.freePort()
-                    val gpu = com.ortui.vm.VenusEngine.DEFAULT_GPU_WIDTH to
-                        com.ortui.vm.VenusEngine.DEFAULT_GPU_HEIGHT
-                    val cmd = if (choice.kind == com.ortui.vm.EngineKind.VENUS_KERNEL)
-                        com.ortui.vm.VenusEngine.kernelCommand(
-                            venus, guestFile, memMb = 512, vncPort = vncPort, gpu = gpu
-                        )
-                    else
-                        com.ortui.vm.VenusEngine.command(
-                            venus, guestFile, vncPort = vncPort, gpu = gpu
-                        )
-                    val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
-                    // 等 RFB 端口真的起来再连：起来就立刻走，别空转满 4 秒。
-                    var rfbUp = false
-                    for (i in 0 until 60) {
-                        if (!proc.isAlive) break
-                        rfbUp = runCatching {
-                            java.net.Socket("127.0.0.1", vncPort).use { }
-                            true
-                        }.getOrDefault(false)
-                        if (rfbUp) break
-                        Thread.sleep(100)
+                // 宿主桥：客机经 10.0.2.2 直接读宿主设备信息、收发文件、读写剪贴板。
+                val bridge = (application as com.ortui.OrtApp).bridge
+                hostBridge = bridge
+                val bridgeStatus = runCatching {
+                    if (bridge.status.running) bridge.status else bridge.start(com.ortui.host.HostBridge.PORT)
+                }.getOrNull()
+                withContext(Dispatchers.Main) {
+                    bridgeUrl.value = bridgeStatus?.guestUrl.orEmpty()
+                    if (bridgeStatus != null) {
+                        controlNote.value = "宿主桥 ${bridgeStatus.guestUrl}（客机里直接访问）"
                     }
-                    if (!rfbUp) Log.w(TAG, "venus: RFB $vncPort 未在 6s 内监听，仍尝试连接")
-                    val reader = Thread {
-                        proc.inputStream.bufferedReader().forEachLine { line ->
-                            Log.i("venus", line)
-                            runOnUiThread { status.value = "Venus: $line" }
-                        }
-                    }
-                    reader.isDaemon = true
-                    reader.start()
-                    withContext(Dispatchers.Main) {
-                        status.value = "Aurora 画面：127.0.0.1:$vncPort"
-                        startNative(vncPort)
-                    }
-                    val code = proc.waitFor()
-                    withContext(Dispatchers.Main) {
-                        status.value = "Venus 客机退出（$code）"
-                    }
-                    return@launch
-                }
-                if (!plan.ready) {
-                    Log.w(TAG, "整机引擎降级：" + plan.blockers.joinToString("; "))
                 }
                 var config = QemuConfig.fromImage(this@QemuVncActivity, image)
                     .copy(
                         dataDir = QemuLocator.dataDir(this@QemuVncActivity),
-                        adbPort = ADB_HOST_PORT,
-                        qmpSocket = socket,
-                        policy = policy
+                        qmpSocket = socket
                     )
-                // 客机 HAL 桥先起：QEMU 的 chardev 是客户端，socket 不在会直接判失败。
-                val halDir = java.io.File(filesDir, "hal/${image.id}")
-                val hal = com.ortui.hal.HalBridge(this@QemuVncActivity, halDir, policy) { line ->
-                    Log.i(TAG, "hal: $line")
-                }
-                halBridge = hal
-                hal.start()
-                // 只把策略允许的口交给 QEMU，DENY 的设备不进命令行。
-                config = config.copy(
-                    halPorts = com.ortui.qemu.HalPort.standard(halDir).filter { port ->
-                        port.channel == com.ortui.hal.HalProtocol.CH_CONTROL ||
-                            com.ortui.hal.GuestDevice.ofChannel(port.channel)
-                                ?.let { policy.allows(it) } != false
-                    }
-                )
                 // raw 盘加一层 qcow2 覆盖层：原镜像不动，同时让 savevm 有地方落。
                 val baseDisk = config.disk
                 if (baseDisk != null && config.diskFormat == "raw") {
@@ -362,10 +298,10 @@ class QemuVncActivity : ComponentActivity() {
                 qmpPath = socket.absolutePath
                 serialLog = config.serialLog
                 withContext(Dispatchers.Main) {
-                    val gate = if (plan.ready) null
-                    else "整机引擎需要 root；当前以 TCG 兼容模式启动（无 KVM、SurfaceFlinger 可能较慢）"
-                    status.value = listOfNotNull(config.experimentalNote, gate).joinToString(" · ")
-                        .ifEmpty { "启动 QEMU…" }
+                    status.value = listOfNotNull(
+                        config.experimentalNote,
+                        "TCG 多线程 · ${config.cpus} vCPU · ${config.memoryMb} MB"
+                    ).joinToString(" · ")
                 }
                 val handle = QemuProcess(this@QemuVncActivity).start(
                     config,
@@ -584,8 +520,6 @@ class QemuVncActivity : ComponentActivity() {
     private fun switchWeb(next: VncDisplayFallback.Path) {
         val port = qemu?.port ?: return
         handler.removeCallbacksAndMessages(null)
-        halBridge?.stop()
-        halBridge = null
         bridge?.stop()
         val newBridge = VncWebSocketBridge("127.0.0.1", port)
         val bridgePort = newBridge.start()
@@ -630,8 +564,8 @@ class QemuVncActivity : ComponentActivity() {
         qmpReady.value = false
         qmpPath?.let { runCatching { java.io.File(it).delete() } }
         handler.removeCallbacksAndMessages(null)
-        halBridge?.stop()
-        halBridge = null
+        runCatching { hostBridge?.stop() }
+        hostBridge = null
         bridge?.stop()
         client?.stop()
         qemu?.stop()
@@ -642,7 +576,7 @@ class QemuVncActivity : ComponentActivity() {
     }
 }
 
-/** 右上角的一条控制条：暂停 / 继续、快照、ADB 提示。没连上 QMP 时按钮是灰的。 */
+/** 右上角的一条控制条：暂停 / 继续、快照、宿主桥地址。没连上 QMP 时按钮是灰的。 */
 @androidx.compose.runtime.Composable
 private fun ControlStrip(
     paused: Boolean,
@@ -653,7 +587,7 @@ private fun ControlStrip(
     onSnapshots: () -> Unit,
     onRestore: (String) -> Unit,
     snapshots: List<String>,
-    onAdb: () -> Unit,
+    onBridge: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     androidx.compose.foundation.layout.Column(
@@ -669,7 +603,7 @@ private fun ControlStrip(
             androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
             ControlChip("回滚", hasQmp, onSnapshots)
             androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
-            ControlChip("ADB", true, onAdb)
+            ControlChip("宿主桥", true, onBridge)
         }
         snapshots.forEach { name ->
             androidx.compose.foundation.layout.Spacer(Modifier.size(4.dp))

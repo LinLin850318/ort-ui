@@ -2,43 +2,46 @@
 package com.ortui
 
 import android.app.Application
-import com.ortui.data.ConfigRepository
-import com.ortui.data.StorageGuard
 import com.ortui.data.DeviceCapabilities
-import com.ortui.data.RomRepository
-import com.ortui.engine.ConsoleManager
+import com.ortui.data.ImageRepository
+import com.ortui.data.StorageGuard
+import com.ortui.host.HostBridge
+import com.ortui.qemu.GpuRoutePref
 import com.ortui.qemu.QemuSelfCheck
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
+/**
+ * YouGuest：把 PC 系统跑在手机的用户空间里。
+ * 应用只守三样东西：镜像库、宿主能力、QEMU 运行时。
+ */
 class OrtApp : Application() {
 
-    lateinit var repo: RomRepository
+    lateinit var repo: ImageRepository
         private set
 
     lateinit var caps: DeviceCapabilities
         private set
 
-    lateinit var config: ConfigRepository
-        private set
-
-    lateinit var console: ConsoleManager
+    /** 宿主桥只留一个实例：PC 页、宿主页、虚拟机窗口看到的是同一个端口和 token。 */
+    lateinit var bridge: HostBridge
         private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun onCreate() {
         super.onCreate()
-        repo = RomRepository(this)
+        repo = ImageRepository(this)
         caps = DeviceCapabilities(this)
-        console = ConsoleManager(caps)
-        config = ConfigRepository(this, appScope)
-        config.init()
-        com.ortui.qemu.GpuRoutePref.load(this)
+        bridge = HostBridge(this)
+        GpuRoutePref.load(this)
+        GpuRoutePref.saveFramebuffer(
+            resources.displayMetrics.widthPixels,
+            resources.displayMetrics.heightPixels
+        )
         QemuSelfCheck.start(this)
-        // Disk first: a leftover root or half-downloaded firmware is the 80–100 GB problem.
-        appScope.launch { runCatching { StorageGuard.sweep(this@OrtApp, installedRoot = false) } }
+        appScope.launch { runCatching { StorageGuard.sweep(this@OrtApp) } }
     }
 }
