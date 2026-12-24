@@ -32,17 +32,46 @@ class EngineStore(private val context: Context) {
         const val IMAGE = "tonistiigi/binfmt:latest"
         private const val IMAGE_PATH = "usr/bin"
 
-        /** 哪个客机架构用哪个引擎可执行文件。 */
+        /** 打包在 APK 里的高速引擎：Box64（x86_64 → arm64 动态重编译）。 */
+        const val BOX64 = "libbox64.so"
+
+        /** 哪个客机架构用哪个引擎可执行文件（保底那一套）。 */
         fun binaryName(arch: String): String? = when (arch) {
             GuestArch.X86_64 -> "qemu-x86_64"
             GuestArch.I386 -> "qemu-i386"
             else -> null
         }
+
+        /** 引擎类型，决定要不要塞 Box64 专用的环境变量。 */
+        fun isBox64(file: File?): Boolean = file != null && file.name.contains("box64")
     }
 
     private val dir = File(context.filesDir, "engines").apply { mkdirs() }
 
     fun dir(): File = dir
+
+    /**
+     * 内置的 Box64：它和 qemu-user 是同一层级的东西（用户态进程级翻译），区别在于它把 x86_64
+     * 指令**动态重编译**成 arm64 机器码并缓存起来，而不是逐条解释。同一段循环跑第二遍时几乎只有
+     * 寄存器搬运的成本，这是它能把"慢 10 倍"压到"慢 2 倍上下"的原因。
+     *
+     * 它不是虚拟机，也没有驱动：系统调用还是直通宿主内核，路径还是 PRoot 翻译，画面还是我们的 RFB。
+     * 版本取自上游 ptitSeb/box64 v0.4.4，用 NDK 27 交叉编译到 arm64-v8a，只留 bionic 的
+     * libc/libm/libdl 三个依赖（Android 上都有）。
+     */
+    fun box64(): File? {
+        val f = File(context.applicationInfo.nativeLibraryDir, BOX64)
+        return if (f.isFile && f.length() > 4L * 1024 * 1024) f else null
+    }
+
+    /**
+     * 给某个架构挑引擎：x86_64 优先 Box64（快一个数量级），Box64 不在就退回 qemu-user；
+     * i386 只有 qemu（Box64 只管 64 位）。
+     */
+    fun preferred(arch: String): File? = when (arch) {
+        GuestArch.X86_64 -> box64() ?: binary(arch)
+        else -> binary(arch)
+    }
 
     /** 已装好的引擎可执行文件；没有或体积不对就返回 null。 */
     fun binary(arch: String): File? {
@@ -58,7 +87,12 @@ class EngineStore(private val context: Context) {
         ?.sorted()
         .orEmpty()
 
-    fun summary(): String = installed().joinToString(" · ").ifBlank { "未安装" }
+    fun summary(): String {
+        val parts = mutableListOf<String>()
+        box64()?.let { parts += "box64 ${it.length() / 1024 / 1024}MB（内置·动态重编译）" }
+        installed().filterNot { it.contains("box64") }.forEach { parts += it }
+        return parts.joinToString(" · ").ifBlank { "未安装" }
+    }
 
     /**
      * 确保某个架构的引擎在位：在就返回，不在就拉镜像、解出那一个文件。

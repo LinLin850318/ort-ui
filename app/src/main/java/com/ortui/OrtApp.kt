@@ -104,6 +104,20 @@ class OrtApp : Application() {
         return if (GuestArch.needsTranslation(arch)) arch else null
     }
 
+    /**
+     * x86_64 客机用哪个引擎。
+     *
+     * 默认 Box64（热代码按块重编译，比逐条解释快一个量级）；用户也可以在上次失败后被记成 qemu。
+     * 这里不做阻塞探测——探测会挂在 UI 线程上；改成"先上 Box64，真挂了自动退回 qemu 并记住"，
+     * 见 [startGuest] 里的 onEnd 判断。
+     */
+    private fun engineFor(dir: File, arch: String): File? {
+        val qemu = engines.binary(arch)
+        if (arch != GuestArch.X86_64) return qemu
+        val box = engines.box64() ?: return qemu
+        return if (prefs.getString("engine-x86_64", null) == "qemu") qemu else box
+    }
+
     /** 起一条客机 shell；已经有一条在跑时先停掉旧的，避免两条抢同一个 rootfs。 */
     fun startGuest(dir: File): ShellSession? {
         val exe = ProotRuntime.binary(this) ?: run {
@@ -112,19 +126,32 @@ class OrtApp : Application() {
         }
         // 客机是 x86_64 就必须带引擎：没有引擎 exec 会直接 ENOEXEC，报错还很难懂。
         val needed = engineNeededFor(dir)
-        val engine = needed?.let { arch ->
-            engines.binary(arch) ?: run {
-                CrashGuard.note(this, "guest", "客机是 $arch，但指令转换引擎还没装")
-                return null
-            }
+        val engine = needed?.let { arch -> engineFor(dir, arch) }
+        if (needed != null && engine == null) {
+            CrashGuard.note(this, "guest", "客机是 $needed，但指令转换引擎还没装")
+            return null
         }
         _session.value?.stop()
         val share = File(filesDir, "share").apply { mkdirs() }
         val fresh = ShellSession(dir, exe, share, engine)
+        val startedAt = System.currentTimeMillis()
+        val usedBox = EngineStore.isBox64(engine)
         fresh.onEnd = {
             // 会话自己结束（被系统杀、或者 exit）时，前台服务必须跟着收，否则通知会赖着不走。
             runCatching { GuestSessionService.stop(this) }
             CrashGuard.note(this, "guest", "会话结束：${dir.name}")
+            // Box64 在这套发行版上起不来（比如它依赖的 glibc 版本太新、或者 x86_64 库布局怪）：
+            // 3 秒内非零退出就认定不兼容，退回 qemu-user 并记住，下次直接用兜底引擎。
+            val code = fresh.exitCode.value
+            val quickDeath = System.currentTimeMillis() - startedAt < 3000
+            if (usedBox && quickDeath && (code == null || code != 0)) {
+                prefs.edit().putString("engine-x86_64", "qemu").apply()
+                CrashGuard.note(this, "engine", "Box64 启动失败（code=$code），已切回 qemu-user")
+                // 用户不该为"引擎不兼容"手动点第二次：这里直接拿兜底引擎再起一遍。
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    runCatching { startGuest(dir) }
+                }
+            }
         }
         fresh.start()
         _session.value = fresh

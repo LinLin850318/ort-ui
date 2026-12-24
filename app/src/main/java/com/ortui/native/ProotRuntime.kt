@@ -94,7 +94,10 @@ object ProotRuntime {
         return base
     }
 
-    fun environment(seccomp: Boolean = PerfProfile.seccomp): Map<String, String> {
+    fun environment(
+        seccomp: Boolean = PerfProfile.seccomp,
+        engine: File? = null
+    ): Map<String, String> {
         val env = mutableMapOf(
             "HOME" to "/root",
             "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -112,6 +115,7 @@ object ProotRuntime {
         // 会被拒（表现是 SIGSYS 或直接退出）。这里只是"按当前结论设置"，结论本身来自 PerfProbe
         // 在真机上跑出来的结果，见 PerfProfile。
         if (!seccomp) env["PROOT_NO_SECCOMP"] = "1"
+        if (EngineStore.isBox64(engine)) env.putAll(box64Env())
         tmpDir?.let {
             runCatching { it.mkdirs() }
             // 这一行决定"能不能起来"，见上面字段注释。
@@ -120,6 +124,34 @@ object ProotRuntime {
         }
         return env
     }
+
+    /**
+     * Box64 的运行参数。
+     *
+     * BIGBLOCK=3 / CALLRET=1 / WAIT=1 是上游推荐给"桌面 + 办公软件"的组合：把基本块做大、
+     * 允许调用/返回直接跳、JIT 编译期间让等待线程挂住。STRONGMEM=1 兼顾兼容性（不少国产软件
+     * 依赖 x86 的强内存序，关了会偶发错乱）。X87DOUBLE=0 走 SSE 路径，浮点密集会明显快。
+     * 其余保持默认，不要为了压数字把兼容性开关一路关到底——那是"跑分快、真用崩"的路子。
+     */
+    private fun box64Env(): Map<String, String> = mapOf(
+        "BOX64_NOBANNER" to "1",
+        "BOX64_LOG" to "0",
+        "BOX64_DYNAREC" to "1",
+        "BOX64_DYNAREC_BIGBLOCK" to "3",
+        "BOX64_DYNAREC_STRONGMEM" to "1",
+        "BOX64_DYNAREC_FASTNAN" to "1",
+        "BOX64_DYNAREC_FASTROUND" to "1",
+        "BOX64_DYNAREC_X87DOUBLE" to "0",
+        "BOX64_DYNAREC_CALLRET" to "1",
+        "BOX64_DYNAREC_WAIT" to "1",
+        "BOX64_DYNAREC_SAFEFLAGS" to "1",
+        // x86_64 客机里的动态库既可能在 Debian 风格目录，也可能在 /usr/lib64；
+        // 全部列进去，省得每个发行版单独配。
+        "BOX64_LD_LIBRARY_PATH" to "/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib64:/lib64:/usr/lib:/lib",
+        "BOX64_NORCFILES" to "1",
+        "BOX64_NOPULSE" to "1",
+        "BOX64_NOGTK" to "1"
+    )
 
     /** 一次性命令：用于自检和"跑一条就走"的场景。 */
     fun runOnce(
@@ -138,7 +170,7 @@ object ProotRuntime {
                     command(root, engine = engine, link2symlink = link2symlink) +
                     listOf("/bin/sh", "-c", command)
             )
-            builder.environment().putAll(environment(seccomp))
+            builder.environment().putAll(environment(seccomp, engine))
             builder.redirectErrorStream(true)
             val process = builder.start()
             val output = StringBuilder()
@@ -175,7 +207,7 @@ object ProotRuntime {
                 command(root, engine = engine, link2symlink = false) +
                 listOf("/bin/sh", "-c", script)
         )
-        builder.environment().putAll(environment(seccomp))
+        builder.environment().putAll(environment(seccomp, engine))
         builder.redirectErrorStream(true)
         val process = builder.start()
         val text = process.inputStream.bufferedReader().readText()

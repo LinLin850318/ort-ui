@@ -96,8 +96,11 @@ fun RootfsPage(app: OrtApp) {
         SectionLabel("指令转换", "X86_64 → ARM64")
         GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
+                MetaRow("高速引擎", if (app.engines.box64() != null) "Box64（内置 · 动态重编译）" else "未内置")
                 BasicText(
-                    "客机是 x86_64 时，本机 CPU 不认识那些指令，需要用户态翻译器逐条翻。",
+                    "客机是 x86_64 时，本机 CPU 不认识那些指令，需要用户态翻译器。内置的 Box64 把 x86_64 "
+                        + "指令按块重编译成 arm64 机器码并缓存，同一段代码跑第二遍几乎只有搬运成本；"
+                        + "qemu-user 是逐条解释，作为不兼容时的兜底。",
                     style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
                 )
                 Spacer(Modifier.height(4.dp))
@@ -136,6 +139,26 @@ fun RootfsPage(app: OrtApp) {
                         }
                     )
                 }
+                Spacer(Modifier.height(6.dp))
+                ActionButton(
+                    text = "实测 Box64 / qemu 速度",
+                    modifier = Modifier.fillMaxWidth(),
+                    primary = false,
+                    enabled = busy == null && entries.any { it.arch == "x86_64" },
+                    onClick = {
+                        val entry = entries.firstOrNull { it.arch == "x86_64" }
+                        if (entry != null) {
+                            scope.launch {
+                                note = "正在跑同一段 x86_64 循环，两个引擎各三轮…"
+                                val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    PerfProbe.compareEngines(context, File(entry.dir), app.engines)
+                                }
+                                note = "指令速率：" + report.text
+                                perfTick++
+                            }
+                        }
+                    }
+                )
             }
         }
 

@@ -291,3 +291,49 @@ SetEncodings(+ (-313))
     → 服务端不认识这条消息（关连接）→ runLoop 捕获 → 降级重连（wantContinuous=false）
     → 服务端接受但不推 → 看门狗 2.5s 补一次普通请求 → 连续两次 → 退回一问一答
 ```
+
+## vc145：Box64 动态重编译引擎
+
+### 为什么加它
+
+qemu-user 是"取一条、译一条、执行一条"，热循环里每条指令都要走一遍译码。Box64 把基本块
+（默认 BIGBLOCK=3，尽量大的连续块）整体译成 arm64 并缓存，第二次进入直接跳过去执行。
+这是"能不能把 x86_64 压到 2 倍以内"唯一现实的技术路径；能不能真压到，看负载。
+
+### 怎么进来的
+
+```
+NDK 27.2 + cmake：
+  -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-31
+  -DARM64=ON -DANDROID=ON -DNOGIT=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=-O3
+→ llvm-strip --strip-unneeded     # 70 MB → 22.5 MB
+→ app/src/main/jniLibs/arm64-v8a/libbox64.so
+```
+
+`readelf -d` 只剩 `libc.so / libm.so / libdl.so`，Android 上都有；解释器是 `/system/bin/linker64`，
+所以和 libproot.so 一样从 `nativeLibraryDir` 直接可执行。
+
+### 运行参数（ProotRuntime.box64Env）
+
+| 变量 | 值 | 为什么 |
+| --- | --- | --- |
+| DYNAREC_BIGBLOCK | 3 | 基本块做大，减少回边开销 |
+| DYNAREC_STRONGMEM | 1 | 保 x86 强内存序，国产软件常依赖它 |
+| DYNAREC_CALLRET | 1 | 调用/返回直跳，省一次分发 |
+| DYNAREC_X87DOUBLE / FASTNAN / FASTROUND | 0 / 1 / 1 | 浮点走 SSE 快路径 |
+| LD_LIBRARY_PATH | Debian/RedHat 两套目录都在 | 免去按发行版配置 |
+
+### 选择与降级的顺序
+
+1. `EngineStore.preferred(x86_64)` → Box64（内置）→ 不在则 qemu（下载）；
+2. `OrtApp.engineFor()` 读偏好 `engine-x86_64`，被记成 `qemu` 就直接用 qemu；
+3. 会话 3 秒内非零退出且用的是 Box64 → 判定不兼容，写偏好 `qemu`，下次自动兜底；
+4. `PerfProbe.compareEngines()` 可在界面上现场比两个引擎，同一段 x86_64 循环各三轮取中位。
+
+### 边界（写进界面，不藏在文档里）
+
+- 这是**用户态**翻译，不是虚拟机；也没有 GPU 直通，3D 仍然走软件渲染。
+- 2 倍是"整数代码比较顺"时的量级，不是承诺；浮点密集与老 SSE 代码会更慢。
+- 真的想"比原生快"，只有两条：arm64 客机（1.0×，什么都不翻），以及 `yg turbo` 的
+  全核并行 + 内存 ccache 这类"用你手机的硬件优势压真机"的手段。

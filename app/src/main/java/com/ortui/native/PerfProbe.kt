@@ -57,6 +57,71 @@ object PerfProbe {
         return Report(useOn, guest, host, text)
     }
 
+    /** 两种 x86_64 引擎跑同一段 x86_64 工作量的对比。 */
+    data class EngineReport(
+        val boxMs: Long,
+        val qemuMs: Long,
+        val text: String,
+        /** 谁快就用谁；qemu 不在时也返回 box。 */
+        val useBox: Boolean
+    )
+
+    /**
+     * 比 Box64 与 qemu-user 谁快。
+     *
+     * 工作量刻意用"shell 算术循环"：它全部是 x86_64 指令，不掺系统调用，正好只测"指令速率"这一项。
+     * 结果只用于选引擎和在界面上报数，不做"接近原生"的宣称——两个引擎都是用户态翻译，
+     * 差别在"按块重编译并缓存"还是"逐条解释"。
+     */
+    fun compareEngines(context: Context, root: File, engines: EngineStore): EngineReport {
+        val box = engines.box64()
+        val qemu = engines.binary(GuestArch.X86_64)
+        if (box == null && qemu == null) return EngineReport(0, 0, "两个引擎都没装", false)
+        val script = "i=0; while \$i -lt 3000; do i=\$((i+1)); done; echo done"
+        val boxMs = if (box != null) median { timed(context, root, box, script) } else 0
+        val qemuMs = if (qemu != null) median { timed(context, root, qemu, script) } else 0
+        val useBox = when {
+            boxMs > 0 && qemuMs > 0 -> boxMs <= qemuMs
+            boxMs > 0 -> true
+            else -> false
+        }
+        val text = buildString {
+            if (boxMs > 0) append("Box64 ${boxMs}ms")
+            if (qemuMs > 0) {
+                if (boxMs > 0) append(" · ")
+                append("qemu ${qemuMs}ms")
+            }
+            if (boxMs > 0 && qemuMs > 0) {
+                val faster = if (boxMs <= qemuMs) qemuMs.toDouble() / boxMs else boxMs.toDouble() / qemuMs
+                append("（")
+                append(String.format("%.2f", faster))
+                append("× 差距，选 ")
+                append(if (useBox) "Box64" else "qemu")
+                append("）")
+            }
+        }
+        return EngineReport(boxMs, qemuMs, text, useBox)
+    }
+
+    private fun timed(context: Context, root: File, engine: File, script: String): Long {
+        val exe = ProotRuntime.binary(context) ?: return 0
+        return runCatching {
+            val builder = ProcessBuilder(
+                listOf(exe.absolutePath) +
+                    ProotRuntime.command(root, engine = engine, link2symlink = false) +
+                    listOf("/bin/sh", "-c", script)
+            )
+            builder.environment().putAll(ProotRuntime.environment(engine = engine))
+            builder.redirectErrorStream(true)
+            val started = System.nanoTime()
+            val process = builder.start()
+            val text = process.inputStream.bufferedReader().readText()
+            val finished = process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished || !text.contains("done")) 0L
+            else (System.nanoTime() - started) / 1_000_000L
+        }.getOrDefault(0L)
+    }
+
     /** 客机里跑 N 次 /bin/true，返回毫秒；失败返回 0。 */
     private fun guestOnce(context: Context, exe: File, root: File, engine: File?, seccomp: Boolean): Long {
         val script = "i=0; while [ \$i -lt $LOOPS ]; do /bin/true 2>/dev/null || break; i=\$((i+1)); done; echo done"

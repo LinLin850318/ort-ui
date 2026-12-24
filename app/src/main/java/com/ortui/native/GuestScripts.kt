@@ -537,6 +537,7 @@ object GuestScripts {
           yg get inbox/a.txt    从手机取文件（输出到标准输出）
           yg put a.txt inbox/   把文件放进手机
           yg url                当前桥地址（带 token）
+          yg turbo              开编译加速（全核并行 + ccache 放内存）
         EOF
             ;;
           ping)
@@ -547,6 +548,26 @@ object GuestScripts {
               echo "桥不通：§BASE（手机上多看两眼「宿主」页）" >&2; exit 1
             fi ;;
           url) echo "§BASE/v1/<接口>?token=§TOKEN" ;;
+          turbo)
+            # 编译类负载可以做到比真机快：真机是「几核 + 一块 SSD」，这里是「手机全部核心 + 内存盘」。
+            # /dev/shm 在 Android 上是 tmpfs，ccache 放进去等于每次命中都从内存取。
+            n=§(nproc 2>/dev/null || echo 4)
+            mkdir -p /dev/shm/ccache 2>/dev/null
+            if command -v ccache >/dev/null 2>&1; then :; else
+              (apk add -q --no-cache ccache || apt-get install -y -qq ccache || pacman -S --noconfirm --needed ccache) >/dev/null 2>&1 || true
+            fi
+            cat > /etc/profile.d/yg-turbo.sh <<EOF2
+        export MAKEFLAGS="-j§n"
+        export CMAKE_BUILD_PARALLEL_LEVEL=§n
+        export CCACHE_DIR=/dev/shm/ccache
+        export CCACHE_MAXSIZE=2G
+        export CCACHE_COMPRESS=1
+        export RUSTC_WRAPPER=ccache
+        EOF2
+            echo "已写入 /etc/profile.d/yg-turbo.sh：-j§n，ccache 落在 /dev/shm（内存盘）"
+            echo "新开的终端自动生效；当前终端执行：. /etc/profile.d/yg-turbo.sh"
+            command -v ccache >/dev/null 2>&1 && echo "ccache $(ccache --version | head -1 | awk '{print §2}')" || echo "ccache 没装上（不影响 -j 并行）"
+            ;;
           host|battery|network|sensors|location|permissions|apps|wifi) get "§1" ;;
           clip)
             if [ -n "§2" ]; then post clipboard "§2"; else get clipboard; fi ;;

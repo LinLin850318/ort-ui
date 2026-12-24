@@ -65,7 +65,7 @@ class ShellSession(
             listOf(exe.absolutePath) + ProotRuntime.command(root, shareDir = shareDir, engine = engine) +
                 listOf("/bin/sh")
         )
-        builder.environment().putAll(ProotRuntime.environment())
+        builder.environment().putAll(ProotRuntime.environment(engine = engine))
         builder.redirectErrorStream(true)
         val proc = builder.start()
         process = proc
@@ -75,10 +75,11 @@ class ShellSession(
         _exitCode.value = null
         append(
             Line(
-                if (engine == null) {
-                    "PRoot · ${root.name} · 本机 arm64 直接执行，无指令翻译"
-                } else {
-                    "PRoot · ${root.name} · 客机是 x86_64，经 ${engine.name} 逐条翻译（慢 4–8 倍属正常）"
+                when {
+                    engine == null -> "PRoot · ${root.name} · 本机 arm64 直接执行，无指令翻译"
+                    EngineStore.isBox64(engine) ->
+                        "PRoot · ${root.name} · 客机是 x86_64，Box64 动态重编译成 arm64（热代码按块翻译并缓存）"
+                    else -> "PRoot · ${root.name} · 客机是 x86_64，经 ${engine.name} 逐条翻译（较慢，可作为兼容兜底）"
                 },
                 Kind.NOTE
             )
