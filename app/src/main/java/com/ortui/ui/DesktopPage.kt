@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -83,7 +85,16 @@ fun DesktopPage(app: OrtApp) {
 
     var phase by remember { mutableStateOf(Phase.NONE) }
     var note by remember { mutableStateOf<String?>(null) }
-    var geometry by remember { mutableStateOf("1280x720") }
+    // 默认用手机自己的分辨率与 DPI：桌面和屏幕 1:1，字才不糊；以前固定 1280×720 会被拉伸。
+    val dm = context.resources.displayMetrics
+    val screenGeom = remember(dm.widthPixels, dm.heightPixels) {
+        val w = dm.widthPixels.coerceIn(480, 1920)
+        val h = (dm.heightPixels.toLong() * w / dm.widthPixels).toInt().coerceIn(480, 1920)
+        "${w}x$h"
+    }
+    val screenDpi = dm.densityDpi.coerceIn(120, 320)
+    var geometry by remember { mutableStateOf(screenGeom) }
+    var dpi by remember { mutableStateOf(screenDpi) }
     var profile by remember { mutableStateOf("light") }
     var showKeys by remember { mutableStateOf(false) }
     var rightClick by remember { mutableStateOf(false) }
@@ -152,7 +163,7 @@ fun DesktopPage(app: OrtApp) {
         if (entries.isEmpty()) return
         phase = Phase.STARTING
         note = "在客机里起 Xvfb 与 x11vnc…"
-        runInGuest("/usr/local/bin/yg-desktop start $geometry; echo __YG_START_DONE__")
+        runInGuest("/usr/local/bin/yg-desktop start $geometry $dpi; echo __YG_START_DONE__")
         scope.launch {
             // x11vnc 起来要一两秒，连不上就重试，最多 30 秒。
             repeat(30) { attempt ->
@@ -196,6 +207,22 @@ fun DesktopPage(app: OrtApp) {
         }
     }
 
+    // 手机 → 客机：轮询系统剪贴板，变了就按 ClientCutText 送进去（客机里 Ctrl+V 就能粘）。
+    // 客机 → 手机在 DesktopRuntime 里由 ServerCutText 直接写进系统剪贴板，两个方向都通。
+    LaunchedEffect(phase, client) {
+        val c = client ?: return@LaunchedEffect
+        if (phase != Phase.LIVE) return@LaunchedEffect
+        var last = app.bridge.clipboardText()
+        while (true) {
+            delay(1200)
+            val now = runCatching { app.bridge.clipboardText() }.getOrDefault(last)
+            if (now != last) {
+                last = now
+                if (now.isNotEmpty() && (c.state.value is RfbClient.State.Live)) c.cutText(now)
+            }
+        }
+    }
+
     // 桌面在跑就别让屏幕自己灭：看着编译输出、等安装，屏幕一黑体验就断了。
     val view = androidx.compose.ui.platform.LocalView.current
     androidx.compose.runtime.DisposableEffect(phase) {
@@ -235,7 +262,7 @@ fun DesktopPage(app: OrtApp) {
         when {
             phase == Phase.NONE -> SetupCard(
                 title = "先装一套 Linux",
-                body = "桌面需要一个 Linux 用户空间。到「系统」页装内置 Alpine（4 MB），回来就能开桌面。"
+                body = "桌面需要一个 Linux 用户空间。到「系统」页装一套（内置 Alpine 最快，也可以装 Ubuntu 24.04）。"
             )
             phase == Phase.LIVE && client != null -> DesktopSurface(
                 client = client!!,
@@ -271,8 +298,14 @@ fun DesktopPage(app: OrtApp) {
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf("1024x768", "1280x720", "1600x900", "1920x1080").forEach { g ->
-                                SmallPill(g, geometry == g) { geometry = g }
+                            listOf(
+                                screenGeom to "本机",
+                                "1024x768" to "1024×768",
+                                "1280x720" to "1280×720",
+                                "1600x900" to "1600×900",
+                                "1920x1080" to "1920×1080"
+                            ).forEach { (g, label) ->
+                                SmallPill(label, geometry == g) { geometry = g }
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -454,12 +487,20 @@ private fun DesktopSurface(client: RfbClient, rightButton: Boolean) {
                         var lastPos = first.position
                         var moved = false
                         var twoFinger = false
+                        var longDone = false
                         var lastScrollY = 0f
+                        var maxPointers = 1
+                        val downAt = System.currentTimeMillis()
                         // 按下即按下左键（或右键模式下的右键），拖拽就是拖拽。
-                        client.pointer(toFb(first.position).first, toFb(first.position).second, if (rightMode) 4 else 1)
+                        client.pointer(
+                            toFb(first.position).first,
+                            toFb(first.position).second,
+                            if (rightMode) 4 else 1
+                        )
                         while (true) {
                             val event = awaitPointerEvent()
                             val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size > maxPointers) maxPointers = pressed.size
                             if (pressed.size >= 2) {
                                 twoFinger = true
                                 val avgY = pressed.map { it.position.y }.average().toFloat()
@@ -486,16 +527,30 @@ private fun DesktopSurface(client: RfbClient, rightButton: Boolean) {
                                 val (x, y) = toFb(change.position)
                                 client.pointer(x, y, if (rightMode) 4 else 1)
                                 change.consume()
+                            } else if (!moved && !longDone &&
+                                System.currentTimeMillis() - downAt > 600
+                            ) {
+                                // 长按 600ms = 右键菜单：松开左键，在原地单击右键。
+                                // 不用先切「右键模式」再点，这是触屏用桌面最常做的一件事。
+                                val (x, y) = toFb(lastPos)
+                                client.pointer(x, y, 0)
+                                client.pointer(x, y, 4)
+                                client.pointer(x, y, 0)
+                                longDone = true
                             }
                         }
                         val (x, y) = toFb(lastPos)
-                        client.pointer(x, y, 0)
-                        if (twoFinger) {
-                            // 双指只是滚轮，不点。
-                        } else if (!moved && !rightMode) {
-                            // 台面上点一下：按下已经发过了，这里补一次干净的单击。
-                            client.pointer(x, y, 1)
+                        if (!longDone) {
                             client.pointer(x, y, 0)
+                            if (maxPointers >= 3) {
+                                // 三指轻点 = 中键（粘贴、关标签页这些习惯都靠它）。
+                                client.pointer(x, y, 2)
+                                client.pointer(x, y, 0)
+                            } else if (!twoFinger && !rightMode) {
+                                // 台面上点一下：按下已经发过了，这里补一次干净的单击。
+                                client.pointer(x, y, 1)
+                                client.pointer(x, y, 0)
+                            }
                         }
                     }
                 }
@@ -594,7 +649,7 @@ private fun DesktopToolbar(
         ToolChip("全屏", false, onImmersive)
         Spacer(Modifier.weight(1f))
         BasicText(
-            "${client.updates} 帧",
+            "${client.updates} 帧 · ${client.bytesIn / 1024} KB",
             style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
         )
         Spacer(Modifier.width(8.dp))
@@ -642,7 +697,8 @@ private fun SpecialKeysBar(
             .padding(8.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(Color(0xE60B1117))
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         listOf(
@@ -650,13 +706,18 @@ private fun SpecialKeysBar(
             "Tab" to RfbClient.Keys.TAB,
             "Ctrl" to RfbClient.Keys.CTRL_L,
             "Alt" to RfbClient.Keys.ALT_L,
+            "Win" to RfbClient.Keys.SUPER_L,
             "←" to RfbClient.Keys.LEFT,
             "↑" to RfbClient.Keys.UP,
             "↓" to RfbClient.Keys.DOWN,
             "→" to RfbClient.Keys.RIGHT,
+            "Home" to RfbClient.Keys.HOME,
+            "End" to RfbClient.Keys.END,
+            "PgUp" to RfbClient.Keys.PAGE_UP,
+            "PgDn" to RfbClient.Keys.PAGE_DOWN,
+            "Del" to RfbClient.Keys.DELETE,
             "Enter" to RfbClient.Keys.RETURN,
-            "⌫" to RfbClient.Keys.BACKSPACE,
-            "Win" to RfbClient.Keys.SUPER_L
+            "⌫" to RfbClient.Keys.BACKSPACE
         ).forEach { (label, keysym) ->
             if (label == "Ctrl" || label == "Alt" || label == "Win") {
                 // 修饰键要按下-抬起分开，才能和后面的字母组合。
@@ -678,26 +739,16 @@ private fun SpecialKeysBar(
 
 @Composable
 private fun ModifierKey(label: String, onChange: (Boolean) -> Unit) {
+    // 点一下按住、再点一下松开：触屏上没法同时按住 Ctrl 再敲软键盘，锁存比长按实用。
     var down by remember { mutableStateOf(false) }
     BasicText(
         label,
         Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (down) Jade.copy(alpha = 0.25f) else Color(0x14FFFFFF))
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    down = true
-                    onChange(true)
-                    // 等到手指抬起，期间不改状态。
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        if (event.type == PointerEventType.Release || event.changes.none { it.pressed }) break
-                        event.changes.forEach { it.consume() }
-                    }
-                    down = false
-                    onChange(false)
-                }
+            .background(if (down) Jade.copy(alpha = 0.3f) else Color(0x14FFFFFF))
+            .clickable {
+                down = !down
+                onChange(down)
             }
             .padding(horizontal = 9.dp, vertical = 8.dp),
         style = TextStyle(color = if (down) Jade else TextMain, fontSize = 11.sp)

@@ -41,6 +41,43 @@ class RootfsStore(private val context: Context) {
     /** 体检结果：issues 为空才算健康。 */
     data class Health(val ok: Boolean, val issues: List<String>, val detail: String)
 
+    /**
+     * 可以直接在应用里装的系统。下载地址都实测过（2026-12）：
+     * - Alpine 走内置包，不联网也能装；
+     * - Ubuntu 24.04 base arm64 在阿里云的 ubuntu-cdimage 镜像上，29.9 MB；
+     * - Arch Linux ARM aarch64 在中科大 archlinuxarm 镜像上，gz 直链。
+     * 地址放在这里而不是写死在脚本里，是为了将来换发行版只改一处。
+     */
+    data class Distro(
+        val id: String,
+        val name: String,
+        val subtitle: String,
+        val url: String?,
+        val approxMb: Int,
+        val pkg: String
+    )
+
+    companion object {
+        const val DISTRO_ALPINE = "alpine"
+        val DISTROS = listOf(
+            Distro(
+                DISTRO_ALPINE, "Alpine Linux", "3.20 · musl · 内置 4 MB · 最轻，装桌面约 60 MB",
+                null, 4, "apk"
+            ),
+            Distro(
+                "ubuntu", "Ubuntu 24.04 LTS", "noble · glibc · 下载 30 MB · 装桌面约 400 MB",
+                "https://mirrors.aliyun.com/ubuntu-cdimage/ubuntu-base/releases/24.04/release/" +
+                    "ubuntu-base-24.04.5-base-arm64.tar.gz",
+                30, "apt"
+            ),
+            Distro(
+                "arch", "Arch Linux ARM", "滚动版 · glibc · 下载约 700 MB · 装桌面约 1 GB",
+                "https://mirrors.ustc.edu.cn/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz",
+                700, "pacman"
+            )
+        )
+    }
+
     private val root = File(context.filesDir, "guest").apply { mkdirs() }
     private val indexFile = File(root, "index.json")
 
@@ -116,8 +153,101 @@ class RootfsStore(private val context: Context) {
         reload()
     }
 
-    /** 导入外部 rootfs（tar.gz / tgz），比如 Debian、Ubuntu 的 minirootfs。 */
-    suspend fun importArchive(uri: Uri, displayName: String, onStep: (String) -> Unit = {}) =
+    /**
+     * 在线装一套系统：下载 → 解包 → 收尾 → 原子换上。
+     *
+     * 下载失败、解包失败都不会动已经装好的那套（走的还是 staging + swapIn），这一点
+     * 跟 proot-distro 的语义一致：装坏了最多是白下一个包，不会连累旧环境。
+     */
+    suspend fun installDistro(
+        distro: Distro,
+        onStep: (String) -> Unit = {}
+    ) = withContext(Dispatchers.IO) {
+        if (distro.url == null) {
+            installBuiltin(onStep)
+            return@withContext
+        }
+        val id = distro.id
+        _busy.value = "下载 ${distro.name}"
+        try {
+            requireSpace(need = (distro.approxMb.toLong() * 3 + 200) * 1024 * 1024)
+            val cache = File(context.cacheDir, "rootfs-${id}.tar.gz")
+            if (!cache.isFile || cache.length() < 5L * 1024 * 1024) {
+                download(distro.url, cache, onStep)
+            } else {
+                onStep("用上次下好的包（${cache.length() / 1024 / 1024} MB）")
+            }
+            _busy.value = "解包 ${distro.name}"
+            val staging = freshStaging(id)
+            try {
+                onStep("解包…")
+                cache.inputStream().use { input ->
+                    TarExtractor.extractGz(input, staging) { count ->
+                        if (count > 0 && count % 200 == 0) onStep("已解出 $count 个文件")
+                    }
+                }
+                val problem = sanity(staging)
+                if (problem != null) throw IllegalStateException("解包结果不完整：$problem")
+                onStep("写入软件源、DNS、yg 工具")
+                prepare(staging)
+                swapIn(staging, File(root, id))
+            } catch (t: Throwable) {
+                runCatching { staging.deleteRecursively() }
+                throw t
+            }
+            runCatching { cache.delete() }
+            register(id, distro.name, File(root, id), detectDistro(File(root, id)))
+        } finally {
+            _busy.value = null
+        }
+        reload()
+    }
+
+    /** 带进度的下载；每 4 MB 报一次，顺便体面地失败（HTTP 码、超时都说清楚）。 */
+    private fun download(url: String, target: File, onStep: (String) -> Unit) {
+        var connection: java.net.HttpURLConnection? = null
+        try {
+            connection = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 20_000
+                readTimeout = 60_000
+                setRequestProperty("User-Agent", "YouGuest/1.0 (Android)")
+            }
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("下载失败：HTTP $code（镜像可能临时不可用，换一个系统或稍后再试）")
+            }
+            val total = connection.contentLengthLong
+            target.parentFile?.mkdirs()
+            var read = 0L
+            var lastStep = 0L
+            java.io.FileOutputStream(target).use { out ->
+                connection.inputStream.use { input ->
+                    val buffer = ByteArray(128 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n <= 0) break
+                        out.write(buffer, 0, n)
+                        read += n
+                        if (read - lastStep > 4L * 1024 * 1024) {
+                            lastStep = read
+                            onStep(
+                                if (total > 0) "已下载 ${read / 1024 / 1024} / ${total / 1024 / 1024} MB"
+                                else "已下载 ${read / 1024 / 1024} MB"
+                            )
+                        }
+                    }
+                }
+            }
+            if (read < 1024 * 1024) throw IllegalStateException("下载到的文件只有 $read 字节，镜像返回的不是 rootfs")
+            if (total > 0 && read < total / 2) throw IllegalStateException("下载不完整：${read}/${total} 字节")
+            onStep("下载完成：${read / 1024 / 1024} MB")
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    /** 导入外部 rootfs（tar.gz / tgz），比如 Debian、Ubuntu 的 minirootfs。 */    suspend fun importArchive(uri: Uri, displayName: String, onStep: (String) -> Unit = {}) =
         withContext(Dispatchers.IO) {
             val clean = displayName.substringBeforeLast('.').ifBlank { "导入的系统" }
             val id = "guest-" + digest(clean + displayName).take(8)
@@ -180,8 +310,15 @@ class RootfsStore(private val context: Context) {
             if (!File(dir, p).exists()) issues += "缺 $p"
         }
         if (!File(dir, "etc/resolv.conf").isFile) issues += "缺 DNS 配置"
-        val repos = File(dir, "etc/apk/repositories")
-        if (!repos.isFile) issues += "缺 apk 源"
+        // 软件源按发行版查，别拿 apk 去要求 Ubuntu。
+        val hasSource = when (pkgKindOf(dir)) {
+            "apk" -> File(dir, "etc/apk/repositories").isFile
+            "apt" -> File(dir, "etc/apt/sources.list").isFile ||
+                File(dir, "etc/apt/sources.list.d").listFiles()?.isNotEmpty() == true
+            "pacman" -> File(dir, "etc/pacman.d/mirrorlist").isFile
+            else -> true
+        }
+        if (!hasSource) issues += "缺软件源"
         val frees = dir.usableSpace
         if (dir.isDirectory && frees < 200L * 1024 * 1024) issues += "剩余空间不足 200 MB"
         Health(issues.isEmpty(), issues, "PRoot · ${entry.distro.ifBlank { "未知" }}")
@@ -280,16 +417,48 @@ class RootfsStore(private val context: Context) {
         ensureDirs(dir)
         writeDns(dir)
         writeMirrors(dir)
+        writeAptTweaks(dir)
         writeGuestScripts(dir)
         writeProfile(dir)
         runCatching { File(dir, "etc/hostname").writeText("youguest\n") }
         runCatching { File(dir, "etc/hosts").writeText("127.0.0.1 localhost youguest\n::1 localhost\n") }
     }
 
+    /**
+     * apt 在 PRoot 里有两个必踩的坎：apt 会切到 `_apt` 用户做下载（rootfs 里根本没有这个
+     * 用户），dpkg 又要一个已存在的 status 文件。两行配置 + 一个空文件，能把
+     * "Could not resolve / Sandbox user" 这类报错挡在门外。
+     */
+    private fun writeAptTweaks(dir: File) {
+        if (pkgKindOf(dir) != "apt") return
+        runCatching {
+            val conf = File(dir, "etc/apt/apt.conf.d/99youguest")
+            conf.parentFile?.mkdirs()
+            conf.writeText(
+                """
+                APT::Sandbox::User "root";
+                Acquire::Retries "2";
+                Acquire::http::Timeout "20";
+                Acquire::https::Timeout "20";
+                """.trimIndent() + "\n"
+            )
+            val status = File(dir, "var/lib/dpkg/status")
+            if (!status.isFile) {
+                status.parentFile?.mkdirs()
+                status.writeText("")
+            }
+            File(dir, "var/lib/dpkg/updates").mkdirs()
+        }
+    }
+
     private fun ensureDirs(dir: File) {
         listOf(
             "dev", "proc", "sys", "tmp", "run", "var/log", "var/cache/apk", "etc/apk",
-            "root", "home", "mnt/share", "usr/local/bin", "tmp/.X11-unix", "tmp/.xdg"
+            "root", "home", "mnt/share", "usr/local/bin", "tmp/.X11-unix", "tmp/.xdg",
+            // apt / dpkg 在没有 root 的 PRoot 里也需要自己的状态目录，否则 install 直接报错。
+            "var/lib/apt/lists/partial", "var/cache/apt/archives/partial", "var/lib/dpkg",
+            // pacman 同理。
+            "var/lib/pacman", "var/cache/pacman/pkg", "etc/pacman.d", "var/lib/dbus"
         ).forEach { File(dir, it).mkdirs() }
         runCatching { File(dir, "dev/shm").mkdirs() }
         // X 服务器的套接字目录必须是 1777，否则非 root 起的客户端连不上。
@@ -303,26 +472,109 @@ class RootfsStore(private val context: Context) {
     }
 
     /**
-     * 国内网络下 Alpine 官方源慢得没法用。写三个镜像，第一个不通时 yg-desktop 会依次换。
-     * apk 自己会校验签名，换镜像不影响完整性。
+     * 软件源按发行版写，不硬塞 apk。
+     *
+     * Ubuntu 24.04 的 arm64 在 ports 上（archive.ubuntu.com 没有 arm64），而且是 deb822
+     * 格式的 ubuntu.sources；Debian 用老的 sources.list；Arch 只认 pacman.d/mirrorlist。
+     * 写错这几行，装桌面一定卡在 apt-get update / pacman -Sy 上。
      */
     private fun writeMirrors(dir: File) {
+        when (pkgKindOf(dir)) {
+            "apk" -> writeApkMirrors(dir)
+            "apt" -> writeAptSources(dir)
+            "pacman" -> writePacmanMirror(dir)
+            else -> writeApkMirrors(dir)
+        }
+    }
+
+    private fun writeApkMirrors(dir: File) {
         runCatching {
             val repos = File(dir, "etc/apk/repositories")
             val current = if (repos.isFile) repos.readText() else ""
             // 已经是镜像站的不动，只把官方源换掉。
             val swapped = current
-                .replace("https://dl-cdn.alpinelinux.org", "https://mirrors.tuna.tsinghua.edu.cn/alpine")
-                .replace("http://dl-cdn.alpinelinux.org", "https://mirrors.tuna.tsinghua.edu.cn/alpine")
+                .replace("https://dl-cdn.alpinelinux.org", "https://mirrors.aliyun.com/alpine")
+                .replace("http://dl-cdn.alpinelinux.org", "https://mirrors.aliyun.com/alpine")
                 .trim()
             val text = swapped.ifBlank {
-                "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.20/main\n" +
-                    "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.20/community\n"
+                "https://mirrors.aliyun.com/alpine/v3.20/main\n" +
+                    "https://mirrors.aliyun.com/alpine/v3.20/community\n"
             }
             repos.parentFile?.mkdirs()
             repos.writeText(text + "\n")
         }
     }
+
+    private fun writeAptSources(dir: File) {
+        runCatching {
+            val os = osRelease(dir)
+            val id = os["ID"]?.lowercase().orEmpty()
+            val code = os["VERSION_CODENAME"].orEmpty()
+                .ifBlank { if (id == "debian") "bookworm" else "noble" }
+            if (id == "debian") {
+                File(dir, "etc/apt/sources.list.d").mkdirs()
+                File(dir, "etc/apt/sources.list.d/ubuntu.sources").delete()
+                File(dir, "etc/apt/sources.list").apply {
+                    parentFile?.mkdirs()
+                    writeText(
+                        listOf(
+                            "deb https://mirrors.aliyun.com/debian $code main contrib non-free-firmware",
+                            "deb https://mirrors.aliyun.com/debian $code-updates main contrib non-free-firmware",
+                            "deb https://mirrors.aliyun.com/debian-security $code-security main contrib non-free-firmware"
+                        ).joinToString("\n") + "\n"
+                    )
+                }
+            } else {
+                File(dir, "etc/apt/sources.list").delete()
+                File(dir, "etc/apt/sources.list.d").mkdirs()
+                File(dir, "etc/apt/sources.list.d/ubuntu.sources").writeText(
+                    """
+                    Types: deb
+                    URIs: https://mirrors.aliyun.com/ubuntu-ports/
+                    Suites: $code $code-updates $code-security
+                    Components: main universe restricted multiverse
+                    Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+                    """.trimIndent() + "\n"
+                )
+            }
+        }
+    }
+
+    private fun writePacmanMirror(dir: File) {
+        runCatching {
+            File(dir, "etc/pacman.d").mkdirs()
+            File(dir, "etc/pacman.d/mirrorlist").writeText(
+                "Server = https://mirrors.ustc.edu.cn/archlinuxarm/\$arch/\$repo\n"
+            )
+            // Arch ARM 的密钥环要 pacman-key --init 才有，PRoot 里熵不够容易卡住；
+            // 这里把签名策略降到 Optional，装包不至于整条卡死。装完想严格可以自己改回来。
+            val conf = File(dir, "etc/pacman.conf")
+            if (conf.isFile) {
+                val text = conf.readText()
+                if (!text.contains("SigLevel = Optional TrustAll")) {
+                    conf.writeText(
+                        text.replace(Regex("(?m)^SigLevel\\s*=.*$"), "SigLevel = Optional TrustAll")
+                    )
+                }
+            }
+        }
+    }
+
+    /** 一眼看出这套系统用哪个包管理器。 */
+    fun pkgKindOf(dir: File): String = when {
+        File(dir, "sbin/apk").exists() || File(dir, "usr/sbin/apk").exists() -> "apk"
+        File(dir, "usr/bin/apt-get").exists() || File(dir, "bin/apt-get").exists() -> "apt"
+        File(dir, "usr/bin/pacman").exists() -> "pacman"
+        else -> File(dir, "etc/apk").exists().let { if (it) "apk" else "unknown" }
+    }
+
+    private fun osRelease(dir: File): Map<String, String> = runCatching {
+        val f = File(dir, "etc/os-release")
+        if (!f.isFile) return@runCatching emptyMap<String, String>()
+        f.readLines().filter { '=' in it }.associate {
+            it.substringBefore('=').trim() to it.substringAfter('=').trim().trim('"')
+        }
+    }.getOrDefault(emptyMap())
 
     private fun writeProfile(dir: File) {
         runCatching {

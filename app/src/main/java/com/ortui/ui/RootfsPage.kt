@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.ortui.OrtApp
 import com.ortui.data.StorageGuard
 import com.ortui.native.ProotRuntime
+import com.ortui.native.RootfsStore
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -91,7 +92,7 @@ fun RootfsPage(app: OrtApp) {
         if (entries.isEmpty()) {
             GlassPanel(Modifier.fillMaxWidth()) {
                 BasicText(
-                    "还一套都没有。装内置 Alpine 最快，三秒解包，之后 `apk add` 想要什么装什么。",
+                    "还一套都没有。内置 Alpine 解包最快（秒级）；要 glibc 和 apt 就装 Ubuntu 24.04；要滚动版就 Arch。",
                     style = TextStyle(color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
                 )
             }
@@ -163,20 +164,45 @@ fun RootfsPage(app: OrtApp) {
             Spacer(Modifier.height(10.dp))
         }
 
-        SectionLabel("安装", "ADD")
-        ActionButton(
-            text = busy ?: "安装内置 Alpine（约 4 MB 下载，解包 8 MB）",
-            modifier = Modifier.fillMaxWidth(),
-            enabled = busy == null,
-            onClick = {
-                scope.launch {
-                    runCatching { app.rootfs.installBuiltin { step -> note = step } }
-                        .onFailure { note = "安装失败：${it.message}" }
-                        .onSuccess { note = "Alpine 装好了" }
+        SectionLabel("装一套新系统", "ADD")
+        RootfsStore.DISTROS.forEach { distro ->
+            GlassPanel(Modifier.fillMaxWidth(), accent = Jade) {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        BasicText(
+                            distro.name,
+                            style = TextStyle(color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        )
+                        Spacer(Modifier.weight(1f))
+                        StatusChip(
+                            if (distro.url == null) "内置" else "~${distro.approxMb} MB",
+                            distro.url == null,
+                            false
+                        )
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    BasicText(
+                        distro.subtitle,
+                        style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    ActionButton(
+                        text = if (busy == null) "安装 ${distro.name}" else busy!!,
+                        modifier = Modifier.fillMaxWidth(),
+                        primary = distro.url == null,
+                        enabled = busy == null,
+                        onClick = {
+                            scope.launch {
+                                runCatching { app.rootfs.installDistro(distro) { step -> note = step } }
+                                    .onFailure { note = "安装失败：${it.message}" }
+                                    .onSuccess { note = "${distro.name} 装好了" }
+                            }
+                        }
+                    )
                 }
             }
-        )
-        Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(8.dp))
+        }
         ActionButton(
             text = "导入本地 rootfs（tar.gz / tgz）",
             modifier = Modifier.fillMaxWidth(),
@@ -186,7 +212,8 @@ fun RootfsPage(app: OrtApp) {
         )
         Spacer(Modifier.height(8.dp))
         BasicText(
-            "Debian / Ubuntu 的 arm64 minirootfs 也是 tar.gz，直接选进来就能用；这里不需要 ISO，也不需要分区表。",
+            "下载都走国内镜像（阿里云 ubuntu-cdimage、中科大 archlinuxarm），失败不会动你已经装好的系统。" +
+                "Arch 包体大、装桌面也重，手机空间紧就先 Alpine。",
             style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
         )
         note?.let {

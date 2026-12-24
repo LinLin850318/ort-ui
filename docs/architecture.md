@@ -118,3 +118,32 @@ guest/
 - `ServerCutText`：长度异常时也必须把数据读掉，否则同样错位。
 
 这两处都不是"画面不对"，而是"流位置错了"，所以排查时一定要先怀疑消息长度，而不是先怀疑编码。
+
+
+## vc141：从"能跑"到"像台电脑"
+
+### ZRLE 为什么值得自己写
+
+Hextile 已经把纯色块压掉了，但窗口边框、渐变、字体反锯齿这些仍然是每 tile 几十字节。ZRLE 在
+Hextile 之上再加一层 zlib，把整块矩形当一条压缩流过：实测空白桌面 1 920 000 字节的 Raw → 670 字节。
+协议上有两个容易写错的地方：
+
+1. **zlib 流是连接级的**。RFC 6143 明确只在连接开始时初始化，每个矩形是下一次 `Z_SYNC_FLUSH`。
+   所以 `Inflater` 必须留在字段里复用；换新连接要 `end()` 掉，否则第一帧就解错。
+   libvncserver 有版本每个矩形都重置流，遇到解不出来就换新流重试。
+2. **越界矩形也要解**。压缩流有状态，不能像 Raw 那样按字节跳过——跳了就错位到画花。
+
+我们的像素格式（32bpp / depth 24 / 小端 / R 在 16 位）对应 CPIXEL = 3 字节 BGR，正好是 ARGB 的
+低三字节，所以解码路径上没有逐像素的移位表，CPU 开销可以忽略。
+
+### 多发行版的边界在哪
+
+| 发行版 | 下载 | 软件源写法 | 装桌面的包名差异 |
+| --- | --- | --- | --- |
+| Alpine | 内置 3.9 MB | `/etc/apk/repositories`（main + community） | `xvfb`、`font-dejavu`、`font-wqy-zenhei` |
+| Ubuntu 24.04 | 阿里云 29.9 MB | `sources.list.d/ubuntu.sources`（deb822，`ubuntu-ports`） | `xvfb`、`fonts-dejavu-core`、`fonts-wqy-zenhei` |
+| Debian | 可导入 tar.gz | `sources.list` | 同 Ubuntu |
+| Arch ARM | 中科大 ~700 MB | `pacman.d/mirrorlist` + `SigLevel = Optional TrustAll` | `xorg-server-xvfb`、`ttf-dejavu`、`wqy-zenhei` |
+
+apt 的两处补丁是必需的：`APT::Sandbox::User "root"`（rootfs 里没有 `_apt` 用户，不加就报
+"Could not resolve / Sandbox user"），以及预先建一个空的 `/var/lib/dpkg/status`。

@@ -28,6 +28,7 @@ object GuestScripts {
         """
         #!/bin/sh
         # YouGuest 图形桌面。画面由手机上的自研 RFB 客户端显示（127.0.0.1:5900）。
+        # 三套发行版都能跑：Alpine(apk)、Ubuntu/Debian(apt)、Arch(pacman)。
         CONF=/etc/yg-desktop.conf
         DISP=§{YG_DISPLAY:-:0}
         PORT=§{YG_RFB_PORT:-5900}
@@ -42,13 +43,31 @@ object GuestScripts {
 
         load_conf() { [ -f "§CONF" ] && . "§CONF"; return 0; }
 
-        # 依次换镜像试，第一个能 apk update 的就留着。
-        pick_mirror() {
+        pkg_kind() {
+          if command -v apk >/dev/null 2>&1; then echo apk
+          elif command -v apt-get >/dev/null 2>&1; then echo apt
+          elif command -v pacman >/dev/null 2>&1; then echo pacman
+          else echo none; fi
+        }
+
+        os_id() {
+          id=unknown
+          [ -f /etc/os-release ] && . /etc/os-release 2>/dev/null
+          echo "§{ID:-unknown}"
+        }
+
+        os_code() {
+          code=""
+          [ -f /etc/os-release ] && . /etc/os-release 2>/dev/null
+          echo "§{VERSION_CODENAME:-}"
+        }
+
+        apk_mirror() {
           ver=§(sed -n 's#.*/alpine/v\([0-9][0-9.]*\)/.*#\1#p' /etc/apk/repositories 2>/dev/null | head -1)
           [ -n "§ver" ] || ver=v3.20
           for m in \
-            https://mirrors.tuna.tsinghua.edu.cn/alpine \
             https://mirrors.aliyun.com/alpine \
+            https://mirrors.tuna.tsinghua.edu.cn/alpine \
             https://mirrors.ustc.edu.cn/alpine \
             https://dl-cdn.alpinelinux.org/alpine
           do
@@ -63,67 +82,160 @@ object GuestScripts {
           return 1
         }
 
+        apt_sources() {
+          id=§(os_id)
+          code=§(os_code)
+          mkdir -p /etc/apt/sources.list.d 2>/dev/null
+          case "§id" in
+            ubuntu)
+              [ -n "§code" ] || code=noble
+              rm -f /etc/apt/sources.list 2>/dev/null
+              for m in https://mirrors.aliyun.com/ubuntu-ports https://mirrors.ustc.edu.cn/ubuntu-ports http://ports.ubuntu.com/ubuntu-ports; do
+                cat > /etc/apt/sources.list.d/ubuntu.sources <<EOF
+        Types: deb
+        URIs: §m/
+        Suites: §code §code-updates §code-security
+        Components: main universe restricted multiverse
+        Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+        EOF
+                if apt-get -o APT::Sandbox::User=root update >/tmp/yg-apt-update.log 2>&1; then log "软件源：§m"; return 0; fi
+                log "换源：§m 不通"
+              done
+              return 1 ;;
+            debian)
+              [ -n "§code" ] || code=bookworm
+              for m in https://mirrors.aliyun.com/debian https://mirrors.ustc.edu.cn/debian http://deb.debian.org/debian; do
+                printf 'deb %s %s main contrib non-free-firmware\ndeb %s %s-updates main contrib non-free-firmware\ndeb %s %s-security main contrib non-free-firmware\n' \
+                  "§m" "§code" "§m" "§code" "§m" "§code" > /etc/apt/sources.list
+                if apt-get -o APT::Sandbox::User=root update >/tmp/yg-apt-update.log 2>&1; then log "软件源：§m"; return 0; fi
+                log "换源：§m 不通"
+              done
+              return 1 ;;
+            *)
+              apt-get -o APT::Sandbox::User=root update >/tmp/yg-apt-update.log 2>&1 || true ;;
+          esac
+          return 0
+        }
+
+        pacman_mirror() {
+          mkdir -p /etc/pacman.d 2>/dev/null
+          for m in https://mirrors.ustc.edu.cn/archlinuxarm https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm http://mirror.archlinuxarm.org; do
+            printf 'Server = %s/§arch/§repo\n' "§m" > /etc/pacman.d/mirrorlist
+            if pacman -Sy --noconfirm >/tmp/yg-pacman.log 2>&1; then log "软件源：§m"; return 0; fi
+            if grep -qi "signature\|keyring\|invalid or corrupted" /tmp/yg-pacman.log 2>/dev/null; then
+              sed -i 's/^SigLevel.*/SigLevel = Never/' /etc/pacman.conf 2>/dev/null
+              if pacman -Sy --noconfirm >/tmp/yg-pacman.log 2>&1; then
+                log "软件源：§m（密钥环未初始化，已放开签名校验）"
+                return 0
+              fi
+            fi
+            log "换源：§m 不通"
+          done
+          return 1
+        }
+
+        pkg_install() {
+          k=§(pkg_kind)
+          case "§k" in
+            apk) apk add -q --no-cache "§@" >/tmp/yg-pkg.log 2>&1 ;;
+            apt) DEBIAN_FRONTEND=noninteractive apt-get -o APT::Sandbox::User=root install -y --no-install-recommends "§@" >/tmp/yg-pkg.log 2>&1 ;;
+            pacman) pacman -S --noconfirm --needed "§@" >/tmp/yg-pkg.log 2>&1 ;;
+            *) log "这个系统没有认识的包管理器"; return 1 ;;
+          esac
+          rc=§?
+          [ "§rc" -ne 0 ] && tail -4 /tmp/yg-pkg.log
+          return "§rc"
+        }
+
         cmd_install() {
           p=§{1:-light}
           load_conf
           prelude
-          log "安装桌面（§p），先更新索引…"
-          pick_mirror || exit 2
+          k=§(pkg_kind)
+          log "安装桌面（§p · §k · §(os_id)）"
+          case "§k" in
+            apk) apk_mirror || exit 2 ;;
+            apt) apt_sources || exit 2 ;;
+            pacman) pacman_mirror || exit 2 ;;
+            *) log "找不到 apk/apt/pacman，装不了桌面"; exit 2 ;;
+          esac
 
-          # 包名是对着 Alpine v3.20 aarch64 的真实索引核过的：
-          #   Xvfb 的包叫 xvfb（属于 xorg-server 源），不在 main 里而在 community。
-          if apk search -q -x xvfb >/dev/null 2>&1; then
-            xpkg=xvfb
-          elif apk search -q -x xorg-server-xvfb >/dev/null 2>&1; then
-            xpkg=xorg-server-xvfb
-          else
-            xpkg=xvfb
+          log "装 X 服务器、x11vnc、xterm…"
+          case "§k" in
+            apk) pkg_install curl xterm xdotool xkeyboard-config xsetroot x11vnc || true ;;
+            apt) pkg_install ca-certificates curl xvfb x11vnc xterm xdotool x11-utils x11-xserver-utils xkeyboard-config dbus-x11 || true ;;
+            pacman) pkg_install xorg-server-xvfb x11vnc xterm xdotool xorg-xsetroot xkeyboard-config dbus curl || true ;;
+          esac
+
+          if ! command -v Xvfb >/dev/null 2>&1; then
+            log "Xvfb 没到位，单独补装一次"
+            case "§k" in
+              apk) pkg_install xvfb || pkg_install xorg-server-xvfb || true ;;
+              apt) pkg_install xvfb || true ;;
+              pacman) pkg_install xorg-server-xvfb || true ;;
+            esac
           fi
-          log "装 X 服务器（§xpkg）、x11vnc、xterm…"
-          apk add -q --no-cache curl xterm xdotool xkeyboard-config xsetroot "§xpkg" x11vnc >/tmp/yg-apk.log 2>&1
-          tail -3 /tmp/yg-apk.log
           if ! command -v x11vnc >/dev/null 2>&1; then
-            log "x11vnc 没装上。看 /tmp/yg-apk.log，或 yg network 确认能出网。"
+            log "x11vnc 没装上：看 /tmp/yg-pkg.log，或 yg network 确认能出网"
             exit 3
           fi
           if ! command -v Xvfb >/dev/null 2>&1; then
-            log "Xvfb 没装上（§xpkg 装完没有 Xvfb 可执行文件），apk search xvfb 看看。"
+            log "Xvfb 装完也没有可执行文件：apk/apt/pacman search xvfb 看一眼包名"
             exit 3
           fi
 
           wm=""
           if [ "§p" = "full" ]; then
             log "装 Xfce4（约 300 MB，慢一点）…"
-            apk add -q --no-cache xfce4 xfce4-terminal thunar mousepad dbus >/tmp/yg-apk-full.log 2>&1 || tail -3 /tmp/yg-apk-full.log
+            case "§k" in
+              apk) pkg_install xfce4 xfce4-terminal thunar mousepad dbus || true ;;
+              *) pkg_install xfce4 xfce4-terminal thunar mousepad || true ;;
+            esac
             command -v xfce4-session >/dev/null 2>&1 && wm=xfce4-session
           fi
           if [ -z "§wm" ]; then
             log "装轻量桌面 IceWM…"
-            apk add -q --no-cache icewm pcmanfm dbus >/tmp/yg-apk-light.log 2>&1 || tail -2 /tmp/yg-apk-light.log
+            case "§k" in
+              apk) pkg_install icewm pcmanfm dbus || true ;;
+              *) pkg_install icewm pcmanfm || true ;;
+            esac
             command -v icewm-session >/dev/null 2>&1 && wm=icewm-session
             [ -n "§wm" ] || { command -v icewm >/dev/null 2>&1 && wm=icewm; }
           fi
           if [ -z "§wm" ]; then
-            apk add -q --no-cache fluxbox 2>/dev/null || true
+            pkg_install fluxbox || true
             command -v startfluxbox >/dev/null 2>&1 && wm=startfluxbox
           fi
           if [ -z "§wm" ]; then
-            apk add -q --no-cache jwm 2>/dev/null || true
+            pkg_install jwm || true
             command -v jwm >/dev/null 2>&1 && wm=jwm
           fi
-          [ -n "§wm" ] || log "没有可用的窗口管理器，只留 xterm 也能用"
-
-          # 字体：DejaVu 5 MB 保底；中文按体量选——轻量用文泉驿（9 MB），全套才装 Noto CJK（75 MB）。
-          log "装字体…"
-          apk add -q --no-cache font-dejavu 2>/dev/null || true
-          if [ "§p" = "full" ]; then
-            apk add -q --no-cache font-noto-cjk 2>/dev/null || apk add -q --no-cache font-wqy-zenhei 2>/dev/null || true
-          else
-            apk add -q --no-cache font-wqy-zenhei 2>/dev/null || apk add -q --no-cache font-noto-cjk 2>/dev/null || true
+          if [ -z "§wm" ]; then
+            pkg_install openbox || true
+            command -v openbox-session >/dev/null 2>&1 && wm=openbox-session
           fi
+          [ -n "§wm" ] && log "窗口管理器：§wm" || log "没有可用的窗口管理器，只留 xterm 也能用"
+
+          # 字体：DejaVu 保底；中文按体量分档——轻量用文泉驿（9 MB），全套才上 Noto CJK（75 MB）。
+          log "装字体…"
+          case "§k" in
+            apk)
+              pkg_install font-dejavu || true
+              if [ "§p" = "full" ]; then pkg_install font-noto-cjk || pkg_install font-wqy-zenhei || true
+              else pkg_install font-wqy-zenhei || pkg_install font-noto-cjk || true; fi ;;
+            apt)
+              pkg_install fonts-dejavu-core || true
+              if [ "§p" = "full" ]; then pkg_install fonts-noto-cjk || pkg_install fonts-wqy-zenhei || true
+              else pkg_install fonts-wqy-zenhei || pkg_install fonts-noto-cjk || true; fi ;;
+            pacman)
+              pkg_install ttf-dejavu || true
+              if [ "§p" = "full" ]; then pkg_install noto-fonts-cjk || pkg_install wqy-zenhei || true
+              else pkg_install wqy-zenhei || pkg_install noto-fonts-cjk || true; fi ;;
+          esac
           fc-cache -f >/dev/null 2>&1 || true
 
-          printf 'YG_PROFILE=§p\nYG_WM=§wm\nYG_GEOM=§{YG_GEOM:-1280x720}\n' > "§CONF"
+          printf 'YG_PROFILE=%s\nYG_WM=%s\nYG_GEOM=%s\nYG_DPI=%s\n' \
+            "§p" "§wm" "§{YG_GEOM:-1280x800}" "§{YG_DPI:-160}" > "§CONF"
           log "装好了：§p（§{wm:-无窗口管理器}）。以后点「桌面」就是秒开。"
         }
 
@@ -133,13 +245,14 @@ object GuestScripts {
             log "Xvfb 已在跑 §DISP"
             return 0
           fi
-          rm -f "/tmp/.X§{DISP#:}-lock" "/tmp/.X11-unix/X§{DISP#:}" 2>/dev/null
-          log "启动 Xvfb §DISP §{GEOM}x24"
-          nohup Xvfb "§DISP" -screen 0 "§{GEOM}x24" -ac -nolisten tcp -noreset -dpi 96 \
+          n=§{DISP#:}
+          rm -f "/tmp/.X§{n}-lock" "/tmp/.X11-unix/X§{n}" 2>/dev/null
+          log "启动 Xvfb §DISP §{GEOM}x24 dpi §{DPI}"
+          nohup Xvfb "§DISP" -screen 0 "§{GEOM}x24" -ac -nolisten tcp -noreset -dpi "§DPI" \
             >"§LOG/yg-xvfb.log" 2>&1 &
           i=0
           while [ "§i" -lt 40 ]; do
-            [ -S "/tmp/.X11-unix/X§{DISP#:}" ] && return 0
+            [ -S "/tmp/.X11-unix/X§{n}" ] && return 0
             sleep 0.25
             i=§((i+1))
           done
@@ -153,10 +266,17 @@ object GuestScripts {
             log "x11vnc 已在跑 :§PORT"
             return 0
           fi
-          log "启动 x11vnc :§PORT（copyrect/hextile/raw）"
+          try_vnc "zrle,hextile,copyrect,raw" && return 0
+          rm -f "§LOG/yg-x11vnc.log" 2>/dev/null
+          log "这台机器的 libvncserver 不支持 zrle，退回 hextile"
+          try_vnc "hextile,copyrect,raw"
+        }
+
+        try_vnc() {
+          log "启动 x11vnc :§PORT（§1）"
           nohup x11vnc -display "§DISP" -rfbport "§PORT" -nopw -forever -shared \
             -noxdamage -noxrecord -noxfixes -norc -noremoteedb \
-            -wait 20 -defer 20 -repeat -encodings copyrect,hextile,raw \
+            -wait 10 -defer 10 -repeat -encodings "§1" \
             >"§LOG/yg-x11vnc.log" 2>&1 &
           i=0
           while [ "§i" -lt 40 ]; do
@@ -167,6 +287,7 @@ object GuestScripts {
           pgrep -f "x11vnc .*-rfbport §PORT " >/dev/null 2>&1 && return 0
           log "x11vnc 没起来，日志："
           tail -8 "§LOG/yg-x11vnc.log" 2>/dev/null
+          pkill -f "x11vnc .*-rfbport §PORT " 2>/dev/null || true
           return 1
         }
 
@@ -175,13 +296,14 @@ object GuestScripts {
           export DISPLAY="§DISP"
           if [ -z "§YG_WM" ]; then
             log "没有窗口管理器，给一个 xterm"
-            pgrep -f "xterm" >/dev/null 2>&1 || {
-              nohup xterm >"§LOG/yg-xterm.log" 2>&1 &
-              sleep 1
-            }
+            pgrep -f "xterm" >/dev/null 2>&1 || { nohup xterm >"§LOG/yg-xterm.log" 2>&1 & sleep 1; }
             return 0
           fi
           pgrep -f "§YG_WM" >/dev/null 2>&1 && return 0
+          # Xfce 的合成器在软件渲染下会让拖窗口明显发滞，直接关掉。
+          if [ "§YG_WM" = "xfce4-session" ]; then
+            xfconf-query -c xfwm4 -p /general/use_compositing -s false >/dev/null 2>&1 || true
+          fi
           log "启动窗口管理器 §YG_WM"
           if command -v dbus-run-session >/dev/null 2>&1; then
             nohup dbus-run-session -- "§YG_WM" >"§LOG/yg-wm.log" 2>&1 &
@@ -192,14 +314,14 @@ object GuestScripts {
         }
 
         cmd_start() {
-          GEOM=§{1:-}
           load_conf
-          [ -n "§GEOM" ] || GEOM=§{YG_GEOM:-1280x720}
+          GEOM=§{1:-§{YG_GEOM:-1280x800}}
+          DPI=§{2:-§{YG_DPI:-160}}
           prelude
           start_x || exit 1
           start_vnc || exit 1
           start_wm
-          log "桌面就绪：§DISP §GEOM · 客户端连 127.0.0.1:§PORT"
+          log "桌面就绪：§DISP §GEOM dpi §DPI · 客户端连 127.0.0.1:§PORT"
           exit 0
         }
 
@@ -209,13 +331,15 @@ object GuestScripts {
           [ -n "§YG_WM" ] && pkill -f "§YG_WM" 2>/dev/null || true
           pkill -f "xterm" 2>/dev/null || true
           pkill -f "Xvfb §DISP " 2>/dev/null || true
-          rm -f "/tmp/.X§{DISP#:}-lock" 2>/dev/null
+          n=§{DISP#:}
+          rm -f "/tmp/.X§{n}-lock" 2>/dev/null
           log "已停止"
         }
 
         cmd_status() {
           load_conf
-          echo "配置：§{YG_PROFILE:-未安装} · §{YG_WM:-无 WM} · §{YG_GEOM:-默认}"
+          echo "系统：§(os_id) · 包管理：§(pkg_kind)"
+          echo "配置：§{YG_PROFILE:-未安装} · §{YG_WM:-无 WM} · §{YG_GEOM:-默认} · dpi §{YG_DPI:-默认}"
           pgrep -a -f "Xvfb §DISP " 2>/dev/null || echo "Xvfb：未运行"
           pgrep -a -f "x11vnc" 2>/dev/null || echo "x11vnc：未运行"
           [ -S "/tmp/.X11-unix/X§{DISP#:}" ] && echo "X 套接字：在" || echo "X 套接字：不在"
@@ -228,10 +352,11 @@ object GuestScripts {
         case "§1" in
           install) shift; cmd_install "§@" ;;
           start)   shift; cmd_start "§@" ;;
+          restart) shift; cmd_stop >/dev/null 2>&1; sleep 0.5; cmd_start "§@" ;;
           stop)    cmd_stop ;;
           status)  cmd_status ;;
           logs)    shift; cmd_logs "§@" ;;
-          *) echo "用法: yg-desktop install [light|full] | start [1280x720] | stop | status | logs [行数]" ;;
+          *) echo "用法: yg-desktop install [light|full] | start [1280x800] [dpi] | restart | stop | status | logs [行数]" ;;
         esac
         """.trimIndent()
     )

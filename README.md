@@ -6,7 +6,7 @@ Android 上的 **Linux 用户空间**：同构 arm64，本机 CPU 直接执行�
 
 界面：Jetpack Compose + [COUI-Kit](https://github.com/ItosEO/COUI-Kit) 17.0.0，深色科技感主题 + 薄荷绿强调色。五个页签：**桌面 / 终端 / 系统 / 宿主 / 兼容**。
 
-桌面不是画面转发，是**自己写的一整套显示链路**：客机里 Xvfb 出画面 → x11vnc 按 `copyrect/hextile/raw` 编码 → 应用里自研 RFB 客户端解成 Bitmap 直接画 → 手指与键盘按同一协议回送。没有 QEMU、没有 noVNC、没有 WebView 壳。
+桌面不是画面转发，是**自己写的一整套显示链路**：客机里 Xvfb 出画面 → x11vnc 按 `zrle/hextile/copyrect/raw` 编码 → 应用里自研 RFB 客户端解成 Bitmap 直接画 → 手指与键盘按同一协议回送。没有 QEMU、没有 noVNC、没有 WebView 壳。
 
 ## 为什么不用 QEMU
 
@@ -19,16 +19,16 @@ Android 上的 **Linux 用户空间**：同构 arm64，本机 CPU 直接执行�
 | 层 | 实现 | 说明 |
 | --- | --- | --- |
 | 执行 | `jniLibs/arm64-v8a/libproot.so` | PRoot 5.5.0 静态 aarch64，1.0 MB，随包分发 |
-| 根文件系统 | `assets/native/alpine-minirootfs.tgz` | Alpine 3.20.3 minirootfs，3.9 MB，首次安装时解包 |
+| 根文件系统 | `assets/native/alpine-minirootfs.tgz` + 在线发行版 | 内置 Alpine 3.20.3（3.9 MB）；也可一键装 Ubuntu 24.04 LTS（阿里云 30 MB）、Arch Linux ARM（中科大） |
 | 解包 | `native/TarExtractor` | 自写 ustar / GNU 长名解析 + GZIP；符号链接真建（`/bin/sh → busybox` 必须）、权限位照搬、硬链接延后补 |
 | 运行时 | `native/ProotRuntime` | `-r root -0 --link2symlink -b /dev -b /proc -b /sys -w /root`，`PROOT_NO_SECCOMP=1` 防国产内核 SIGSYS |
 | 会话 | `native/ShellSession` | 常驻 `/bin/sh`；就绪握手后才灌命令，多行命令包成块，每条回传退出码与 cwd，支持中断/重启 |
 | 保活 | `native/GuestSessionService` | specialUse 前台服务 + `PARTIAL_WAKE_LOCK`，切走不被系统冻住 |
 | 宿主直通 | `host/HostBridge` | 本地 HTTP（只监听 `127.0.0.1`），客机里 `yg` 或 `curl` 直接读电量、定位、传感器、剪贴板、装了什么应用、调音量、发通知、震动、开网址 |
-| 画面 | `native/RfbClient` | 自研 RFB 3.8 客户端：None 认证、32bpp ARGB、Raw/Hextile/CopyRect/DesktopSize、双向剪贴板、指针与键盘注入 |
-| 桌面 | `native/GuestScripts` → 客机 `/usr/local/bin/yg-desktop` | `install [light\|full]` 装 Xvfb + x11vnc + 窗口管理器；`start 1280x720` 起桌面；`status` / `logs` 看进程与日志 |
+| 画面 | `native/RfbClient` | 自研 RFB 3.8 客户端：None 认证、32bpp ARGB、**ZRLE**/Hextile/Raw/CopyRect/DesktopSize、双向剪贴板、指针与键盘注入 |
+| 桌面 | `native/GuestScripts` → 客机 `/usr/local/bin/yg-desktop` | `install [light\|full]` 按 apk/apt/pacman 自适应装 Xvfb + x11vnc + 窗口管理器；`start <分辨率> <dpi>` 起桌面；`restart`/`status`/`logs` |
 | 安装 | `native/RootfsStore` | 事务式：解到 `.staging-*`，验过 `/bin/sh` 才原子换上；失败只删半成品，原系统不动 |
-| 体检 | `native/GuestDiagnostics` | 进客机跑一条脚本，16 项真值（指令集、/tmp 可写、apk、DNS、桥往返、桌面三件套）并给修复动作 |
+| 体检 | `native/GuestDiagnostics` | 进客机跑一条脚本，17 项真值（指令集、/tmp 可写、包管理器、软件源、DNS、桥往返、桌面三件套）并给修复动作 |
 | 日志 | `data/CrashGuard` | 未捕获异常落盘；事件日志；一键导出到系统「下载」目录 |
 
 客机与 App 共用同一网络栈，所以 `127.0.0.1:7801` 在两边是同一个地方——不需要网关地址、不需要 9p、不需要装驱动。
@@ -119,3 +119,32 @@ Xvfb 在 Alpine v3.20 aarch64 的真实包名是 `xvfb`（community，725 KB，x
 - Android 14 起 `startForeground` 必须显式给类型，specialUse 已显式传入，否则直接抛。
 - 会话结束时前台服务自动收掉；通知不会赖着不走。
 - 「兼容」页加了"允许发通知""移出省电限制"两个直达入口。
+
+
+## 0.0.1 (vc141) 这一轮：把"稳定能跑"抬到"用起来像台电脑"
+
+**画面：换成 ZRLE**
+- RFB 客户端实现 ZRLE（zlib + 64×64 tile 的四种编码：raw / solid / packed palette / plain RLE）。
+- zlib 流按 RFC 6143 在整条连接上连续，所以 inflater 复用；碰上每个矩形重置流的服务端会自动换新流重解。
+- 空白桌面实测：1920 KB 的 Raw 画面压到 670 B。真实桌面通常还剩 5%–15% 的流量，loopback 上也少一截拷贝。
+- 这套解码是拿真实 TigerVNC 服务端逐像素比对过的（480000 个像素 0 差异），不是"写完就上"。
+
+**系统：多发行版一键装**
+- Ubuntu 24.04 LTS base arm64（阿里云 ubuntu-cdimage，29.9 MB，实测地址有效）。
+- Arch Linux ARM aarch64（中科大 archlinuxarm 镜像）。
+- 内置 Alpine 仍在，不联网也能三秒装好。
+- 软件源按发行版写：Ubuntu 走 `ubuntu-ports` 的 deb822 `ubuntu.sources`；Debian 走 `sources.list`；Arch 写 `pacman.d/mirrorlist` 并把签名策略降到 Optional（PRoot 里没有熵跑 `pacman-key --init`）。
+- apt 在 PRoot 里的两个坑先堵掉：`APT::Sandbox::User "root"`（rootfs 里没有 `_apt` 用户）+ 一个空的 dpkg status。
+- `yg-desktop install` 自动认 apk / apt / pacman，包名逐个对应（`xvfb`、`xorg-server-xvfb`、`fonts-wqy-zenhei`、`wqy-zenhei`…）。
+
+**桌面：分辨率和 DPI 跟着手机走**
+- 默认用手机自身分辨率与 `densityDpi` 起 Xvfb，桌面不再被拉伸；也可以切回 1024×768 / 1280×720 等固定档。
+- Xfce 的合成器在软件渲染下会让拖窗口发滞，启动时直接关掉。
+
+**操作：按触屏习惯来**
+- 长按 600ms = 右键菜单，不用先切「右键模式」。
+- 双指上下拖 = 滚轮；三指轻点 = 中键。
+- Ctrl / Alt / Win 改成锁存：点一下按住、再点一下松开，配软键盘能真的打出 `Ctrl+C`。
+- 特殊键行加 Home / End / PgUp / PgDn / Del，可横向滑动。
+- 手机 ↔ 客机剪贴板双向同步：手机复制 1.2 秒内进客机，客机复制立刻进手机。
+- 工具条显示实际流量（帧数 + KB），卡不卡有数可看。

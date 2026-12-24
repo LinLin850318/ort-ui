@@ -25,11 +25,13 @@ import kotlin.math.min
  *
  * - 安全类型：None（x11vnc 以 `-nopw` 在 loopback 上跑，外面根本连不到）
  * - 像素格式：32bpp / depth 24 / 小端，红在 16 位、绿 8 位、蓝 0 位，直接就是 ARGB_8888
- * - 编码：Raw、Hextile（16×16 分块 + 背景/前景 + 子矩形）、CopyRect、DesktopSize
+ * - 编码：ZRLE（zlib + tile RLE，桌面这种大块纯色/渐变的画面能省一个数量级的流量）、
+ *   Raw、Hextile、CopyRect、DesktopSize
  * - 双向剪贴板：ClientCutText / ServerCutText
  *
- * 服务端被要求只用这几种编码（启动脚本里 `-encodings "copyrect hextile raw"`），
- * 所以不存在"收到不认识的编码然后花屏"这种情况。
+ * 服务端被要求只用这几种编码（启动脚本里 `-encodings zrle,hextile,copyrect,raw`），
+ * 所以不存在"收到不认识的编码然后花屏"这种情况。ZRLE 的压缩流是有状态的，越界矩形
+ * 也必须真解一遍再丢，不能像 Raw 那样按字节跳过——跳过就会把后面的流读错位。
  */
 class RfbClient(
     private val host: String = "127.0.0.1",
@@ -61,6 +63,7 @@ class RfbClient(
     private var socket: Socket? = null
     private var out: OutputStream? = null
     private var reader: Thread? = null
+    private var zlib: java.util.zip.Inflater? = null
     private var pixels: IntArray = IntArray(0)
     private var width = 0
     private var height = 0
@@ -84,11 +87,16 @@ class RfbClient(
         runCatching { socket?.close() }
         socket = null
         out = null
+        // zlib 状态是跟着连接走的，断开就得扔掉，否则下一条连接的第一帧会解错。
+        runCatching { zlib?.end() }
+        zlib = null
         _state.value = State.Idle
     }
 
     private fun runLoop() {
         try {
+            runCatching { zlib?.end() }
+            zlib = java.util.zip.Inflater()
             val s = Socket()
             s.tcpNoDelay = true
             s.connect(InetSocketAddress(host, port), 4000)
@@ -115,9 +123,9 @@ class RfbClient(
                 output.write(byteArrayOf(0, 0, 0, 0))   // SetPixelFormat
                 output.write(pf)
                 output.flush()
-                // SetEncodings：CopyRect(1)、Hextile(5)、Raw(0)、DesktopSize(-223)
-                output.write(byteArrayOf(2, 0, 0, 4))
-                listOf(1, 5, 0, -223).forEach { enc -> writeInt(output, enc) }
+                // SetEncodings：ZRLE(16)、CopyRect(1)、Hextile(5)、Raw(0)、DesktopSize(-223)
+                output.write(byteArrayOf(2, 0, 0, 5))
+                listOf(16, 1, 5, 0, -223).forEach { enc -> writeInt(output, enc) }
                 output.flush()
             }
             requestUpdate(false)
@@ -249,6 +257,7 @@ class RfbClient(
                     copyRect(x, y, w, h, sx, sy)
                 }
                 5 -> readHextile(input, x, y, w, h)
+                16 -> readZrle(input, x, y, w, h)
                 -223 -> {
                     if (w != width || h != height) {
                         resize(w, h)
@@ -279,6 +288,8 @@ class RfbClient(
             0 -> readExactly(input, ByteArray(w * h * 4))
             1 -> readExactly(input, ByteArray(4))
             5 -> skipHextile(input, w, h)
+            // ZRLE 的压缩流有状态，解出来再丢，不能按字节跳。
+            16 -> readZrle(input, x, y, w, h)
             else -> throw IllegalStateException("越界且不认识的编码 $encoding")
         }
     }
@@ -392,6 +403,161 @@ class RfbClient(
             }
             ty += 16
         }
+    }
+
+    /**
+     * ZRLE：整块矩形先用 zlib 压好，4 字节长度 + 压缩流；解压后按 64×64 的 tile 排布。
+     *
+     * 每个 tile 一个子编码字节：
+     * - 0  原始像素（每像素 3 字节 CPIXEL，我们这套 32bpp/depth24 的格式就是 BGR）
+     * - 1  纯色
+     * - 2..16 调色板（2 色 1 位、3~4 色 2 位、5~16 色 4 位，高位在前）
+     * - 128 纯 RLE（颜色 + 连续 255 累加的游程）
+     *
+     * 这是我们跟 Termux:X11 那种“直连”体验最接近的一步：桌面大面积纯色和窗口边框，
+     * ZRLE 通常只有 Raw 的十分之一到二十分之一，loopback 上也少一截内存拷贝。
+     */
+    private fun readZrle(input: DataInputStream, x: Int, y: Int, w: Int, h: Int) {
+        val packedLength = input.readInt()
+        if (packedLength <= 0) throw IllegalStateException("ZRLE 块长度异常 $packedLength")
+        if (packedLength > 64 * 1024 * 1024) throw IllegalStateException("ZRLE 块过大 $packedLength")
+        val packed = ByteArray(packedLength)
+        readExactly(input, packed)
+        val raw = inflateZRle(packed, w * h * 3 + 1024)
+        var p = 0
+        val palette = IntArray(128)
+        var ty = 0
+        while (ty < h) {
+            val th = min(64, h - ty)
+            var tx = 0
+            while (tx < w) {
+                val tw = min(64, w - tx)
+                if (p >= raw.size) throw IllegalStateException("ZRLE 数据不足以填满矩形")
+                val sub = raw[p++].toInt() and 0xFF
+                when {
+                    sub == 0 -> {
+                        for (row in 0 until th) {
+                            for (col in 0 until tw) {
+                                if (p + 2 >= raw.size) throw IllegalStateException("ZRLE raw 越界")
+                                val colour = cpixel(raw, p)
+                                p += 3
+                                putPixel(x + tx + col, y + ty + row, colour)
+                            }
+                        }
+                    }
+                    sub == 1 -> {
+                        if (p + 2 >= raw.size) throw IllegalStateException("ZRLE solid 越界")
+                        val colour = cpixel(raw, p)
+                        p += 3
+                        fillTile(x + tx, y + ty, tw, th, colour)
+                    }
+                    sub in 2..16 -> {
+                        val colours = sub
+                        for (i in 0 until colours) {
+                            if (p + 2 >= raw.size) throw IllegalStateException("ZRLE 调色板越界")
+                            palette[i] = cpixel(raw, p)
+                            p += 3
+                        }
+                        val bits = when {
+                            colours == 2 -> 1
+                            colours <= 4 -> 2
+                            else -> 4
+                        }
+                        val perByte = 8 / bits
+                        val mask = (1 shl bits) - 1
+                        for (row in 0 until th) {
+                            var col = 0
+                            while (col < tw) {
+                                if (p >= raw.size) throw IllegalStateException("ZRLE 调色板索引越界")
+                                val byte = raw[p++].toInt() and 0xFF
+                                var slot = 0
+                                while (slot < perByte && col < tw) {
+                                    val index = (byte shr (8 - bits * (slot + 1))) and mask
+                                    if (index < colours) {
+                                        putPixel(x + tx + col, y + ty + row, palette[index])
+                                    }
+                                    col++
+                                    slot++
+                                }
+                            }
+                        }
+                    }
+                    sub == 128 -> {
+                        val total = tw * th
+                        var written = 0
+                        while (written < total) {
+                            if (p + 3 >= raw.size) throw IllegalStateException("ZRLE RLE 越界")
+                            val colour = cpixel(raw, p)
+                            p += 3
+                            var run = 0
+                            var chunk: Int
+                            do {
+                                if (p >= raw.size) throw IllegalStateException("ZRLE RLE 游程越界")
+                                chunk = raw[p++].toInt() and 0xFF
+                                run += chunk
+                            } while (chunk == 255)
+                            run += 1
+                            var i = 0
+                            while (i < run && written < total) {
+                                putPixel(x + tx + written % tw, y + ty + written / tw, colour)
+                                written++
+                                i++
+                            }
+                        }
+                    }
+                    else -> throw IllegalStateException("ZRLE 子编码 $sub 不支持")
+                }
+                tx += 64
+            }
+            ty += 64
+        }
+    }
+
+    /** 32bpp/depth24 的 CPIXEL 是 3 字节小端 BGR，正好是 ARGB 的低三字节。 */
+    private fun cpixel(raw: ByteArray, offset: Int): Int =
+        0xFF000000.toInt() or
+            ((raw[offset + 2].toInt() and 0xFF) shl 16) or
+            ((raw[offset + 1].toInt() and 0xFF) shl 8) or
+            (raw[offset].toInt() and 0xFF)
+
+    private fun putPixel(px: Int, py: Int, colour: Int) {
+        if (px < 0 || py < 0 || px >= width || py >= height) return
+        val index = py * width + px
+        if (index in pixels.indices) pixels[index] = colour
+    }
+
+    /**
+     * ZRLE 的 zlib 流在整条连接上是连续的（RFC 6143：只在连接开始时初始化一次，
+     * 每个矩形是下一次 Z_SYNC_FLUSH 的数据）。所以 inflater 必须留着复用；
+     * 但 libvncserver 有些版本会每个矩形重置一次流，那时复用会解不出来，
+     * 就换成新流重解一遍——两种情况都能通。
+     */
+    private fun inflateZRle(packed: ByteArray, hint: Int): ByteArray {
+        val first = runCatching { inflateWith(currentInflater(), packed, hint) }.getOrNull()
+        if (first != null && first.isNotEmpty()) return first
+        runCatching { zlib?.end() }
+        zlib = java.util.zip.Inflater()
+        return inflateWith(zlib!!, packed, hint)
+    }
+
+    private fun currentInflater(): java.util.zip.Inflater =
+        zlib ?: java.util.zip.Inflater().also { zlib = it }
+
+    private fun inflateWith(inflater: java.util.zip.Inflater, data: ByteArray, hint: Int): ByteArray {
+        inflater.setInput(data)
+        var out = ByteArray(max(hint, 1 shl 16))
+        var size = 0
+        while (true) {
+            if (size == out.size) out = out.copyOf(out.size * 2)
+            val n = inflater.inflate(out, size, out.size - size)
+            if (n == 0) {
+                // 输入吃完了（每块都以 Z_SYNC_FLUSH 结束），或者流已经结束。
+                if (inflater.needsInput() || inflater.finished() || size < out.size) break
+                continue
+            }
+            size += n
+        }
+        return if (size == out.size) out else out.copyOf(size)
     }
 
     private fun fillTile(x: Int, y: Int, w: Int, h: Int, colour: Int) {

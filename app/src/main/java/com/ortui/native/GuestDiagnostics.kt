@@ -44,8 +44,9 @@ object GuestDiagnostics {
         p KERNEL "§(uname -r 2>/dev/null)"
         p SH "§(test -x /bin/sh && echo ok || echo no)"
         p APK "§(apk --version 2>/dev/null | head -1)"
+        p PKG "§(if command -v apk >/dev/null 2>&1; then echo apk; elif command -v apt-get >/dev/null 2>&1; then echo apt; elif command -v pacman >/dev/null 2>&1; then echo pacman; else echo none; fi)"
         p DNS "§(grep -m1 '^nameserver' /etc/resolv.conf 2>/dev/null)"
-        p REPO "§(grep -m1 -v '^#' /etc/apk/repositories 2>/dev/null)"
+        p REPO "§(grep -m1 -v '^#' /etc/apk/repositories 2>/dev/null; grep -m1 '^deb ' /etc/apt/sources.list 2>/dev/null; grep -m1 '^URIs' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null; grep -m1 '^Server' /etc/pacman.d/mirrorlist 2>/dev/null)"
         p YG "§(test -x /usr/local/bin/yg && echo ok || echo no)"
         p DESKTOP "§(test -f /etc/yg-desktop.conf && echo ok || echo no)"
         p XVFB "§(command -v Xvfb 2>/dev/null || echo none)"
@@ -89,7 +90,7 @@ object GuestDiagnostics {
 
         val dir = entry?.let { File(it.dir) }
         if (dir == null || !dir.isDirectory) {
-            checks += Check("rootfs", "用户空间", Level.SKIP, "还没装 rootfs", "到「系统」页装内置 Alpine")
+            checks += Check("rootfs", "用户空间", Level.SKIP, "还没装 rootfs", "到「系统」页装一套 Linux")
             return@withContext Report(checks, "")
         }
         checks += Check("rootfs", "用户空间", Level.PASS, "${entry.name} · ${RootfsStoreHealth.sizeText(dir)}")
@@ -108,10 +109,15 @@ object GuestDiagnostics {
         checks += simple("shell", "客机 /bin/sh", v("SH") == "ok", v("SH").ifBlank { "没有输出" }, "rootfs 解包不完整，重新安装")
         checks += simple("write", "/tmp 可写", v("WRITE") == "ok", v("WRITE").ifBlank { "—" }, "PRoot 没有正确挂载，重启应用")
         checks += simple(
-            "apk", "apk 包管理",
-            v("APK").contains("apk-tools", true),
-            v("APK").ifBlank { "apk 不在" },
-            "rootfs 不是 Alpine 系；可以继续用，但装软件要换发行版"
+            "pkg", "包管理器",
+            v("PKG").let { it == "apk" || it == "apt" || it == "pacman" },
+            when (v("PKG")) {
+                "apk" -> "apk（Alpine）· ${v("APK").ifBlank { "apk-tools" }}"
+                "apt" -> "apt（Debian 系）"
+                "pacman" -> "pacman（Arch 系）"
+                else -> "没有 apk / apt / pacman"
+            },
+            "这套 rootfs 装不了软件，换一套系统"
         )
         checks += simple(
             "dns", "DNS",
@@ -120,10 +126,10 @@ object GuestDiagnostics {
             "到「系统」页点「修复」重写 DNS"
         )
         checks += simple(
-            "repo", "apk 源",
-            v("REPO").startsWith("http"),
-            v("REPO").ifBlank { "没有配置源" },
-            "到「系统」页点「修复」换回清华镜像"
+            "repo", "软件源",
+            v("REPO").contains("http"),
+            v("REPO").ifBlank { "没有配置源" }.take(80),
+            "到「系统」页点「修复」重写镜像"
         )
         checks += simple(
             "yg", "yg 工具",
