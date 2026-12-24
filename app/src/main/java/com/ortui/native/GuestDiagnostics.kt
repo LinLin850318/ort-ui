@@ -44,9 +44,10 @@ object GuestDiagnostics {
         p KERNEL "§(uname -r 2>/dev/null)"
         p SH "§(test -x /bin/sh && echo ok || echo no)"
         p APK "§(apk --version 2>/dev/null | head -1)"
-        p PKG "§(if command -v apk >/dev/null 2>&1; then echo apk; elif command -v apt-get >/dev/null 2>&1; then echo apt; elif command -v pacman >/dev/null 2>&1; then echo pacman; else echo none; fi)"
+        p PKG "§(if command -v apk >/dev/null 2>&1; then echo apk; elif command -v apt-get >/dev/null 2>&1; then echo apt; elif command -v pacman >/dev/null 2>&1; then echo pacman; elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then echo rpm; else echo none; fi)"
         p DNS "§(grep -m1 '^nameserver' /etc/resolv.conf 2>/dev/null)"
-        p REPO "§(grep -m1 -v '^#' /etc/apk/repositories 2>/dev/null; grep -m1 '^deb ' /etc/apt/sources.list 2>/dev/null; grep -m1 '^URIs' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null; grep -m1 '^Server' /etc/pacman.d/mirrorlist 2>/dev/null)"
+        p REPO "§(grep -m1 -v '^#' /etc/apk/repositories 2>/dev/null; grep -m1 '^deb ' /etc/apt/sources.list 2>/dev/null; grep -m1 -h '^deb ' /etc/apt/sources.list.d/*.list 2>/dev/null; grep -m1 '^URIs' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null; grep -m1 '^Server' /etc/pacman.d/mirrorlist 2>/dev/null; grep -m1 -h '^baseurl' /etc/yum.repos.d/*.repo 2>/dev/null)"
+        p DISTRO "§(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '\"')"
         p YG "§(test -x /usr/local/bin/yg && echo ok || echo no)"
         p DESKTOP "§(test -f /etc/yg-desktop.conf && echo ok || echo no)"
         p XVFB "§(command -v Xvfb 2>/dev/null || echo none)"
@@ -110,12 +111,13 @@ object GuestDiagnostics {
         checks += simple("write", "/tmp 可写", v("WRITE") == "ok", v("WRITE").ifBlank { "—" }, "PRoot 没有正确挂载，重启应用")
         checks += simple(
             "pkg", "包管理器",
-            v("PKG").let { it == "apk" || it == "apt" || it == "pacman" },
+            v("PKG").let { it == "apk" || it == "apt" || it == "pacman" || it == "rpm" },
             when (v("PKG")) {
                 "apk" -> "apk（Alpine）· ${v("APK").ifBlank { "apk-tools" }}"
-                "apt" -> "apt（Debian 系）"
+                "apt" -> "apt（Debian 系）" + v("DISTRO").let { if (it.isBlank()) "" else " · $it" }
                 "pacman" -> "pacman（Arch 系）"
-                else -> "没有 apk / apt / pacman"
+                "rpm" -> "dnf/rpm（Fedora/openEuler 系）"
+                else -> "没有 apk / apt / pacman / dnf"
             },
             "这套 rootfs 装不了软件，换一套系统"
         )

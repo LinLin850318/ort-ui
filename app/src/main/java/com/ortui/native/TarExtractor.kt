@@ -16,24 +16,57 @@ import java.util.zip.GZIPInputStream
  */
 object TarExtractor {
 
-    fun extractGz(input: InputStream, target: File, onProgress: (Int) -> Unit = {}) {
-        GZIPInputStream(input, 64 * 1024).use { gz -> extract(gz, target, onProgress) }
+    /**
+     * @param oci OCI/Docker 镜像层语义：层里带 `.wh.` 白化（whiteout）条目，表示"删掉下层
+     *   的同名文件"。镜像是一层层叠出来的，不做这一步，删掉的文件会从旧层里复活——deepin、
+     *   openKylin 这类整包镜像都会踩到。普通 rootfs 包没有这种条目，传 false 即可。
+     */
+    fun extractGz(
+        input: InputStream,
+        target: File,
+        oci: Boolean = false,
+        onProgress: (Int) -> Unit = {}
+    ) {
+        GZIPInputStream(input, 64 * 1024).use { gz -> extract(gz, target, oci, onProgress) }
     }
 
-    fun extract(stream: InputStream, target: File, onProgress: (Int) -> Unit = {}) {
+    fun extract(
+        stream: InputStream,
+        target: File,
+        oci: Boolean = false,
+        onProgress: (Int) -> Unit = {}
+    ) {
         target.mkdirs()
         val header = ByteArray(512)
         var longName: String? = null
+        // PAX 扩展头（type 'x'）里的真名，长路径 / 非 ASCII 名（中文 locale 文件）都靠它。
+        var paxName: String? = null
         var count = 0
         // 硬链接的目标可能排在后面，先记下来，全部解完再补。
         val pendingLinks = mutableListOf<Pair<File, File>>()
         while (true) {
             val read = readFully(stream, header)
             if (read < 512 || header.all { it == 0.toByte() }) break
-            val name = longName ?: readName(header)
+            val name = paxName ?: longName ?: readName(header)
             longName = null
+            paxName = null
             val type = header[156].toInt().toChar()
             val size = readOctal(header, 124, 12)
+            if (type == 'x' || type == 'X') {
+                // PAX 扩展头：内容是若干 "<len> key=value\n"，只需要 path。
+                if (size in 1..(1024 * 1024)) {
+                    val bytes = ByteArray(size.toInt())
+                    readFully(stream, bytes)
+                    paxName = parsePaxPath(bytes)
+                } else {
+                    skipExactly(stream, size)
+                }
+                skipPadding(stream, size)
+                continue
+            }
+            if (type == 'g') { // PAX 全局头，对解包没有用处
+                skipExactly(stream, size); skipPadding(stream, size); continue
+            }
             if (type == 'L') {
                 // GNU 长文件名：内容就是下一段的真名。
                 val bytes = ByteArray(size.toInt())
@@ -48,6 +81,7 @@ object TarExtractor {
                 skipExactly(stream, size); skipPadding(stream, size); continue
             }
             if (clean.isNotEmpty()) {
+                if (oci && handleWhiteout(target, clean, stream, size)) continue
                 val dest = File(target, clean)
                 when (type) {
                     '5' -> dest.mkdirs()
@@ -86,6 +120,34 @@ object TarExtractor {
             if (!dest.exists()) runCatching { source.copyTo(dest, overwrite = true) }
         }
         onProgress(-1)
+    }
+
+    /**
+     * 处理一个 `.wh.` 白化条目：`.wh..wh..opq` 表示"这一层整个目录重置"（下层内容全清），
+     * `.wh.<name>` 表示"删掉下层里的 <name>"。返回 true 表示这条已经消费掉。
+     */
+    private fun handleWhiteout(target: File, clean: String, stream: InputStream, size: Long): Boolean {
+        val base = clean.substringAfterLast('/')
+        if (!base.startsWith(".wh.")) return false
+        val parent = clean.substringBeforeLast('/', "")
+        val parentDir = if (parent.isEmpty()) target else File(target, parent)
+        when (base) {
+            ".wh..wh..opq" -> parentDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+            else -> runCatching { File(parentDir, base.removePrefix(".wh.")).deleteRecursively() }
+        }
+        skipExactly(stream, size)
+        skipPadding(stream, size)
+        return true
+    }
+
+    private fun parsePaxPath(bytes: ByteArray): String? {
+        val text = bytes.toString(Charsets.UTF_8)
+        for (line in text.split('\n')) {
+            // 每条是 "<记录长度> path=值"
+            val rec = line.substringAfter(' ', line)
+            if (rec.startsWith("path=")) return rec.removePrefix("path=")
+        }
+        return null
     }
 
     private fun nameOfLink(header: ByteArray): String =

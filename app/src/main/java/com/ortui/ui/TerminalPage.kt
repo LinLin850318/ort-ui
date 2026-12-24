@@ -73,7 +73,7 @@ fun TerminalPage(app: OrtApp) {
                 GlassPanel(Modifier.fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth()) {
                         BasicText(
-                            "装一套内置的 Alpine Linux（3.9 MB，解包约 8 MB），就能在这里直接跑 sh、apk、python、gcc、nginx。要 Ubuntu / Arch 去「系统」页。",
+                            "装一套内置的 Alpine Linux（3.9 MB，解包约 8 MB），就能在这里直接跑 sh、apk、python、gcc、nginx。要 Ubuntu / Deepin / openKylin / Arch 去「系统」页。",
                             style = TextStyle(color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
                         )
                         Spacer(Modifier.height(10.dp))

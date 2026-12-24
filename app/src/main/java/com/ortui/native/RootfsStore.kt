@@ -45,7 +45,8 @@ class RootfsStore(private val context: Context) {
      * 可以直接在应用里装的系统。下载地址都实测过（2026-12）：
      * - Alpine 走内置包，不联网也能装；
      * - Ubuntu 24.04 base arm64 在阿里云的 ubuntu-cdimage 镜像上，29.9 MB；
-     * - Arch Linux ARM aarch64 在中科大 archlinuxarm 镜像上，gz 直链。
+     * - Arch Linux ARM aarch64 在中科大 archlinuxarm 镜像上，gz 直链；
+     * - deepin、openKylin 没有单独的 arm64 rootfs 包，只能走 OCI 镜像（见 [oci] 字段）。
      * 地址放在这里而不是写死在脚本里，是为了将来换发行版只改一处。
      */
     data class Distro(
@@ -54,7 +55,11 @@ class RootfsStore(private val context: Context) {
         val subtitle: String,
         val url: String?,
         val approxMb: Int,
-        val pkg: String
+        val pkg: String,
+        /** `repo:tag`，非空表示走 Docker Registry 拉镜像（TarExtractor 按 OCI 白化语义解包）。 */
+        val oci: String? = null,
+        /** 分组用：国外 / 国产。 */
+        val region: String = "global"
     )
 
     companion object {
@@ -74,7 +79,31 @@ class RootfsStore(private val context: Context) {
                 "arch", "Arch Linux ARM", "滚动版 · glibc · 下载约 700 MB · 装桌面约 1 GB",
                 "https://mirrors.ustc.edu.cn/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz",
                 700, "pacman"
+            ),
+            // —— 国产发行版 ——
+            // 这几个只发整机镜像、不发 rootfs 包，所以走 Docker Hub 的 arm64 镜像（官方维护的）。
+            Distro(
+                "deepin", "Deepin 25（深度）", "crimson · apt · 镜像 91 MB · DDE 桌面，完整中文环境",
+                null, 91, "apt", oci = "linuxdeepin/deepin:arm64", region = "cn"
+            ),
+            Distro(
+                "openkylin", "openKylin 3.0（开放麒麟）", "huanghe · apt · 镜像 34 MB · UKUI 桌面",
+                null, 34, "apt", oci = "openkylin/openkylin:3.0", region = "cn"
+            ),
+            Distro(
+                "openkylin2", "openKylin 2.0（开放麒麟）", "nile · apt · 镜像 46 MB · UKUI 桌面（稳）",
+                null, 46, "apt", oci = "openkylin/openkylin:2.0", region = "cn"
             )
+        )
+
+        /**
+         * 只有自家 rootfs 才能跑的发行版：银河麒麟（Kylin V10）与统信 UOS 的商业源要授权，
+         * 公开网络上没有可匿名拉的 arm64 镜像（`kylinlinux/kylin`、`uniontech/uos` 均 UNAUTHORIZED），
+         * 所以这里只声明"导入后会按 apt 认它"，不提供一键装——UI 上如实写清楚。
+         */
+        val IMPORT_ONLY = listOf(
+            "银河麒麟 Kylin V10" to "商业源需授权。用系统自带的 arm64 rootfs 打包成 tar.gz 导入即可，本应用按 apt 接管。",
+            "统信 UOS" to "同上，无公开 arm64 rootfs。导入后会自动识别 UOS 的 apt 源，不覆盖授权源。"
         )
     }
 
@@ -163,28 +192,33 @@ class RootfsStore(private val context: Context) {
         distro: Distro,
         onStep: (String) -> Unit = {}
     ) = withContext(Dispatchers.IO) {
-        if (distro.url == null) {
+        if (distro.url == null && distro.oci == null) {
             installBuiltin(onStep)
             return@withContext
         }
         val id = distro.id
         _busy.value = "下载 ${distro.name}"
         try {
-            requireSpace(need = (distro.approxMb.toLong() * 3 + 200) * 1024 * 1024)
-            val cache = File(context.cacheDir, "rootfs-${id}.tar.gz")
-            if (!cache.isFile || cache.length() < 5L * 1024 * 1024) {
-                download(distro.url, cache, onStep)
-            } else {
-                onStep("用上次下好的包（${cache.length() / 1024 / 1024} MB）")
-            }
+            requireSpace(need = (distro.approxMb.toLong() * 3 + 300) * 1024 * 1024)
             _busy.value = "解包 ${distro.name}"
             val staging = freshStaging(id)
             try {
-                onStep("解包…")
-                cache.inputStream().use { input ->
-                    TarExtractor.extractGz(input, staging) { count ->
-                        if (count > 0 && count % 200 == 0) onStep("已解出 $count 个文件")
+                if (distro.oci != null) {
+                    installOciInto(staging, distro, onStep)
+                } else {
+                    val cache = File(context.cacheDir, "rootfs-$id.tar.gz")
+                    if (!cache.isFile || cache.length() < 5L * 1024 * 1024) {
+                        download(distro.url!!, cache, onStep)
+                    } else {
+                        onStep("用上次下好的包（${cache.length() / 1024 / 1024} MB）")
                     }
+                    onStep("解包…")
+                    cache.inputStream().use { input ->
+                        TarExtractor.extractGz(input, staging) { count ->
+                            if (count > 0 && count % 200 == 0) onStep("已解出 $count 个文件")
+                        }
+                    }
+                    runCatching { cache.delete() }
                 }
                 val problem = sanity(staging)
                 if (problem != null) throw IllegalStateException("解包结果不完整：$problem")
@@ -195,12 +229,39 @@ class RootfsStore(private val context: Context) {
                 runCatching { staging.deleteRecursively() }
                 throw t
             }
-            runCatching { cache.delete() }
             register(id, distro.name, File(root, id), detectDistro(File(root, id)))
         } finally {
             _busy.value = null
         }
         reload()
+    }
+
+    /**
+     * 从 Docker Registry 拉一整套镜像解开。层是叠出来的，必须按顺序解到同一个目录，
+     * 白化条目由 [TarExtractor] 按 OCI 语义处理。进度按"已下载字节 / 总字节"报。
+     */
+    private fun installOciInto(staging: File, distro: Distro, onStep: (String) -> Unit) {
+        val spec = distro.oci ?: throw IllegalStateException("没有镜像地址")
+        val repo = spec.substringBefore(':')
+        val tag = spec.substringAfter(':', "latest")
+        onStep("解析镜像 $repo:$tag …")
+        val plan = OciImage.resolve(repo, tag)
+        onStep(
+            "镜像就绪：${plan.layers.size} 层 · 共 ${plan.totalBytes / 1024 / 1024} MB"
+        )
+        var lastMb = -1L
+        OciImage.extract(
+            plan = plan,
+            target = staging,
+            onStep = onStep,
+            onProgress = { done, total ->
+                val mb = done / 1024 / 1024
+                if (mb != lastMb && (mb % 4 == 0L || done >= total)) {
+                    lastMb = mb
+                    onStep("已下载 $mb / ${total / 1024 / 1024} MB")
+                }
+            }
+        )
     }
 
     /** 带进度的下载；每 4 MB 报一次，顺便体面地失败（HTTP 码、超时都说清楚）。 */
@@ -316,6 +377,7 @@ class RootfsStore(private val context: Context) {
             "apt" -> File(dir, "etc/apt/sources.list").isFile ||
                 File(dir, "etc/apt/sources.list.d").listFiles()?.isNotEmpty() == true
             "pacman" -> File(dir, "etc/pacman.d/mirrorlist").isFile
+            "rpm" -> File(dir, "etc/yum.repos.d").listFiles()?.isNotEmpty() == true
             else -> true
         }
         if (!hasSource) issues += "缺软件源"
@@ -483,6 +545,8 @@ class RootfsStore(private val context: Context) {
             "apk" -> writeApkMirrors(dir)
             "apt" -> writeAptSources(dir)
             "pacman" -> writePacmanMirror(dir)
+            // openEuler / 麒麟服务器版这类 rpm 系：只保证目录在，源是用户自己的。
+            "rpm" -> File(dir, "etc/yum.repos.d").mkdirs()
             else -> writeApkMirrors(dir)
         }
     }
@@ -505,39 +569,108 @@ class RootfsStore(private val context: Context) {
         }
     }
 
+    /**
+     * 软件源按发行版写，**不能一把梭**。这里是全局唯一会改 sources 的地方，规则是：
+     *
+     * - 只给"我们清楚它在哪"的系统写源：Ubuntu（ports，deb822）、Debian（sources.list）；
+     * - 国产系统里，deepin 20.x（apricot）和 openKylin（nile / yangtze）阿里云有镜像，换过去更快；
+     *   deepin 25（crimson）、openKylin 3.0（huanghe）等镜像站还没同步，保留镜像自带的官方源；
+     * - 银河麒麟、UOS 的商业源要授权，**一律不动**，只保证文件存在（见 [keepOrStubSources]）。
+     *
+     * 之前这里对任何 apt 系统都写 ubuntu-ports，导入一套麒麟之后一 `update` 就 404，属于把
+     * 别人的系统改坏了——这条规则就是为了钉住这个错。
+     */
     private fun writeAptSources(dir: File) {
         runCatching {
             val os = osRelease(dir)
             val id = os["ID"]?.lowercase().orEmpty()
             val code = os["VERSION_CODENAME"].orEmpty()
-                .ifBlank { if (id == "debian") "bookworm" else "noble" }
-            if (id == "debian") {
-                File(dir, "etc/apt/sources.list.d").mkdirs()
-                File(dir, "etc/apt/sources.list.d/ubuntu.sources").delete()
-                File(dir, "etc/apt/sources.list").apply {
-                    parentFile?.mkdirs()
-                    writeText(
+                .ifBlank { os["SUITE"].orEmpty() }
+                .ifBlank { os["VERSION_ID"].orEmpty() }
+            when (id) {
+                "debian" -> writeDebianSources(dir, code.ifBlank { "bookworm" })
+                "deepin" -> if (code == "apricot") {
+                    writeDebianLikeSource(
+                        dir,
                         listOf(
-                            "deb https://mirrors.aliyun.com/debian $code main contrib non-free-firmware",
-                            "deb https://mirrors.aliyun.com/debian $code-updates main contrib non-free-firmware",
-                            "deb https://mirrors.aliyun.com/debian-security $code-security main contrib non-free-firmware"
-                        ).joinToString("\n") + "\n"
+                            "deb https://mirrors.aliyun.com/deepin apricot main contrib non-free",
+                            "deb https://mirrors.aliyun.com/deepin apricot-updates main contrib non-free"
+                        )
                     )
+                } else {
+                    keepOrStubSources(dir, "deepin ${code.ifBlank { "未知版本" }}")
                 }
-            } else {
-                File(dir, "etc/apt/sources.list").delete()
-                File(dir, "etc/apt/sources.list.d").mkdirs()
-                File(dir, "etc/apt/sources.list.d/ubuntu.sources").writeText(
-                    """
-                    Types: deb
-                    URIs: https://mirrors.aliyun.com/ubuntu-ports/
-                    Suites: $code $code-updates $code-security
-                    Components: main universe restricted multiverse
-                    Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-                    """.trimIndent() + "\n"
-                )
+                "openkylin" -> if (code == "nile" || code == "yangtze") {
+                    writeDebianLikeSource(
+                        dir,
+                        listOf(
+                            "deb https://mirrors.aliyun.com/openkylin $code main cross pty",
+                            "deb https://mirrors.aliyun.com/openkylin $code-updates main cross pty"
+                        )
+                    )
+                } else {
+                    keepOrStubSources(dir, "openKylin ${code.ifBlank { "未知版本" }}")
+                }
+                "kylin", "uos", "uniontech", "openeuler", "anolis", "rocky" ->
+                    keepOrStubSources(dir, id)
+                else -> writeUbuntuSources(dir, code.ifBlank { "noble" })
             }
         }
+    }
+
+    private fun writeUbuntuSources(dir: File, code: String) {
+        File(dir, "etc/apt/sources.list").delete()
+        File(dir, "etc/apt/sources.list.d").mkdirs()
+        File(dir, "etc/apt/sources.list.d/ubuntu.sources").writeText(
+            """
+            Types: deb
+            URIs: https://mirrors.aliyun.com/ubuntu-ports/
+            Suites: $code $code-updates $code-security
+            Components: main universe restricted multiverse
+            Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+            """.trimIndent() + "\n"
+        )
+    }
+
+    private fun writeDebianSources(dir: File, code: String) {
+        File(dir, "etc/apt/sources.list.d").mkdirs()
+        runCatching { File(dir, "etc/apt/sources.list.d/ubuntu.sources").delete() }
+        writeDebianLikeSource(
+            dir,
+            listOf(
+                "deb https://mirrors.aliyun.com/debian $code main contrib non-free-firmware",
+                "deb https://mirrors.aliyun.com/debian $code-updates main contrib non-free-firmware",
+                "deb https://mirrors.aliyun.com/debian-security $code-security main contrib non-free-firmware"
+            )
+        )
+    }
+
+    private fun writeDebianLikeSource(dir: File, lines: List<String>) {
+        File(dir, "etc/apt/sources.list").apply {
+            parentFile?.mkdirs()
+            writeText(lines.joinToString("\n") + "\n")
+        }
+    }
+
+    /**
+     * 商业发行版（麒麟 / UOS）与镜像站还没同步的版本：一个字节都不改。
+     * 只有确实一条源都没有时，才写一份带说明的占位，避免体检把它们判成"缺软件源"。
+     */
+    private fun keepOrStubSources(dir: File, label: String) {
+        val listFile = File(dir, "etc/apt/sources.list")
+        val dropIns = File(dir, "etc/apt/sources.list.d")
+            .listFiles()?.filter { it.name.endsWith(".list") || it.name.endsWith(".sources") }
+            .orEmpty()
+        val hasReal = (listFile.isFile && listFile.readLines().any {
+            it.trim().startsWith("deb ") || it.trim().startsWith("Types:")
+        }) || dropIns.any { f -> f.readLines().any { it.trim().startsWith("deb ") || it.trim().startsWith("Types:") } }
+        if (hasReal) return
+        listFile.parentFile?.mkdirs()
+        listFile.writeText(
+            "# $label 没有公开软件源，本应用不会替你写一个。\n" +
+                "# 请把授权源放到这里（deb https://... suite component），或把已配好的\n" +
+                "# /etc/apt/sources.list.d/*.list 一起打进导入的 rootfs。\n"
+        )
     }
 
     private fun writePacmanMirror(dir: File) {
@@ -565,6 +698,7 @@ class RootfsStore(private val context: Context) {
         File(dir, "sbin/apk").exists() || File(dir, "usr/sbin/apk").exists() -> "apk"
         File(dir, "usr/bin/apt-get").exists() || File(dir, "bin/apt-get").exists() -> "apt"
         File(dir, "usr/bin/pacman").exists() -> "pacman"
+        File(dir, "usr/bin/dnf").exists() || File(dir, "usr/bin/yum").exists() -> "rpm"
         else -> File(dir, "etc/apk").exists().let { if (it) "apk" else "unknown" }
     }
 

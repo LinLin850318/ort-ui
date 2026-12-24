@@ -15,7 +15,12 @@ object GuestScripts {
     private fun unescape(text: String) = text.replace('§', '$')
 
     /**
-     * 桌面：Xvfb 起 X 服务器，x11vnc 把画面交给手机上的自研客户端，窗口管理器让客机像台电脑。
+     * 桌面：X 服务器把画面做出来，VNC 服务把画面交给手机上的自研客户端，窗口管理器让客机像台电脑。
+     *
+     * 显示有两条路线，脚本在装的时候自己选：
+     * - Xvfb + x11vnc（老路线）：包最全的发行版走这条，x11vnc 只抓屏，不动 X 的东西；
+     * - Xvnc（TigerVNC standalone）：X 服务器与 VNC 服务器是同一个进程。openKylin、部分 deepin
+     *   源里没有 x11vnc 包，只能靠它；它的 ZRLE 也最规整（我们客户端就是按它的行为对拍过的）。
      *
      * 几个必须踩对的点（都是真机上报错过的地方）：
      * - `/var/log` 在 minirootfs 里不存在，重定向到它会让整条 nohup 命令直接失败；
@@ -28,7 +33,8 @@ object GuestScripts {
         """
         #!/bin/sh
         # YouGuest 图形桌面。画面由手机上的自研 RFB 客户端显示（127.0.0.1:5900）。
-        # 三套发行版都能跑：Alpine(apk)、Ubuntu/Debian(apt)、Arch(pacman)。
+        # 各家发行版跑同一套：Alpine(apk)、Ubuntu/Debian/deepin/openKylin/麒麟/UOS(apt)、Arch(pacman)。
+        # 显示有两条路：有 x11vnc 就 Xvfb + x11vnc；没有（openKylin 这类）就用 TigerVNC 的 Xvnc 一体进程。
         CONF=/etc/yg-desktop.conf
         DISP=§{YG_DISPLAY:-:0}
         PORT=§{YG_RFB_PORT:-5900}
@@ -48,6 +54,16 @@ object GuestScripts {
           elif command -v apt-get >/dev/null 2>&1; then echo apt
           elif command -v pacman >/dev/null 2>&1; then echo pacman
           else echo none; fi
+        }
+
+        has() { command -v "§1" >/dev/null 2>&1; }
+
+        # 等价包名挨个试：xterm / xfce4-terminal / qterminal 各发行版叫法不一样
+        pkg_try() {
+          for c in "§@"; do
+            pkg_install "§c" >/dev/null 2>&1 && { echo "§c"; return 0; }
+          done
+          return 1
         }
 
         os_id() {
@@ -82,6 +98,13 @@ object GuestScripts {
           return 1
         }
 
+        apt_update() {
+          apt-get -o APT::Sandbox::User=root update >/tmp/yg-apt-update.log 2>&1
+        }
+
+        # 换源按发行版走。国产系统里只有 deepin 20.x（apricot）和 openKylin（nile/yangtze）
+        # 在阿里云镜像站上；deepin 25（crimson）、openKylin 3.0（huanghe）还没同步，保留官方源。
+        # 麒麟 / UOS 的商业源要授权，一律不动，只把失败原因说清楚。
         apt_sources() {
           id=§(os_id)
           code=§(os_code)
@@ -98,7 +121,7 @@ object GuestScripts {
         Components: main universe restricted multiverse
         Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
         EOF
-                if apt-get -o APT::Sandbox::User=root update >/tmp/yg-apt-update.log 2>&1; then log "软件源：§m"; return 0; fi
+                if apt_update; then log "软件源：§m"; return 0; fi
                 log "换源：§m 不通"
               done
               return 1 ;;
@@ -107,12 +130,33 @@ object GuestScripts {
               for m in https://mirrors.aliyun.com/debian https://mirrors.ustc.edu.cn/debian http://deb.debian.org/debian; do
                 printf 'deb %s %s main contrib non-free-firmware\ndeb %s %s-updates main contrib non-free-firmware\ndeb %s %s-security main contrib non-free-firmware\n' \
                   "§m" "§code" "§m" "§code" "§m" "§code" > /etc/apt/sources.list
-                if apt-get -o APT::Sandbox::User=root update >/tmp/yg-apt-update.log 2>&1; then log "软件源：§m"; return 0; fi
+                if apt_update; then log "软件源：§m"; return 0; fi
                 log "换源：§m 不通"
               done
               return 1 ;;
+            deepin)
+              if [ "§code" = "apricot" ]; then
+                printf 'deb https://mirrors.aliyun.com/deepin apricot main contrib non-free\n' > /etc/apt/sources.list
+                apt_update && { log "软件源：阿里云 deepin apricot"; return 0; }
+              fi
+              apt_update && { log "软件源：deepin 官方（§code）"; return 0; }
+              log "deepin §code 源不通；看 /tmp/yg-apt-update.log，或改用 openKylin"
+              return 1 ;;
+            openkylin)
+              case "§code" in
+                nile|yangtze)
+                  printf 'deb https://mirrors.aliyun.com/openkylin %s main cross pty\n' "§code" > /etc/apt/sources.list
+                  apt_update && { log "软件源：阿里云 openKylin §code"; return 0; } ;;
+              esac
+              apt_update && { log "软件源：openKylin 官方（§code）"; return 0; }
+              log "openKylin §code 源不通；§code 只有官方 archive.build.openkylin.top"
+              return 1 ;;
+            kylin|uos|uniontech)
+              apt_update && { log "软件源：§id 自带授权源"; return 0; }
+              log "§id 的软件源需要授权：把能用的 deb 行写进 /etc/apt/sources.list 再试"
+              return 1 ;;
             *)
-              apt-get -o APT::Sandbox::User=root update >/tmp/yg-apt-update.log 2>&1 || true ;;
+              apt_update || true ;;
           esac
           return 0
         }
@@ -160,32 +204,51 @@ object GuestScripts {
             *) log "找不到 apk/apt/pacman，装不了桌面"; exit 2 ;;
           esac
 
-          log "装 X 服务器、x11vnc、xterm…"
+          log "装 X 服务器、VNC、基础工具…"
           case "§k" in
-            apk) pkg_install curl xterm xdotool xkeyboard-config xsetroot x11vnc || true ;;
-            apt) pkg_install ca-certificates curl xvfb x11vnc xterm xdotool x11-utils x11-xserver-utils xkeyboard-config dbus-x11 || true ;;
-            pacman) pkg_install xorg-server-xvfb x11vnc xterm xdotool xorg-xsetroot xkeyboard-config dbus curl || true ;;
+            apk) pkg_install curl xvfb x11vnc xdotool xkeyboard-config xsetroot || true ;;
+            apt) pkg_install ca-certificates curl xvfb x11vnc xdotool x11-utils x11-xserver-utils xkb-data xauth dbus-x11 || true ;;
+            pacman) pkg_install xorg-server-xvfb x11vnc xdotool xorg-xsetroot xkeyboard-config dbus curl || true ;;
           esac
 
-          if ! command -v Xvfb >/dev/null 2>&1; then
-            log "Xvfb 没到位，单独补装一次"
+          # 两条显示路线，哪条通走哪条：
+          #   1) Xvfb + x11vnc：老路线，Alpine / Ubuntu / Arch 上最稳；
+          #   2) Xvnc（TigerVNC standalone）：X 服务器和 VNC 服务器是一个进程，openKylin、deepin
+          #      这类没有 x11vnc 包的发行版就靠它，ZRLE 也是它原生支持得最好。
+          if ! has x11vnc && ! has Xvnc; then
+            log "没有 x11vnc，改用 TigerVNC 的 Xvnc"
             case "§k" in
-              apk) pkg_install xvfb || pkg_install xorg-server-xvfb || true ;;
-              apt) pkg_install xvfb || true ;;
-              pacman) pkg_install xorg-server-xvfb || true ;;
+              apt) pkg_install tigervnc-standalone-server || true ;;
+              apk) pkg_install tigervnc || true ;;
+              pacman) pkg_install tigervnc || true ;;
             esac
           fi
-          if ! command -v x11vnc >/dev/null 2>&1; then
-            log "x11vnc 没装上：看 /tmp/yg-pkg.log，或 yg network 确认能出网"
-            exit 3
-          fi
-          if ! command -v Xvfb >/dev/null 2>&1; then
-            log "Xvfb 装完也没有可执行文件：apk/apt/pacman search xvfb 看一眼包名"
+          if ! has Xvfb && ! has Xvnc; then
+            log "Xvfb 和 Xvnc 都没装上，看看 /tmp/yg-pkg.log；也可以先 yg network 确认能出网"
             exit 3
           fi
 
+          # 终端：包名因发行版而异（openKylin 没有 xterm，只有 xfce4-terminal / qterminal）
+          term=""
+          for c in xterm xfce4-terminal qterminal lxterminal deepin-terminal rxvt; do
+            if has "§c"; then term="§c"; break; fi
+          done
+          if [ -z "§term" ]; then
+            term=§(pkg_try xterm xfce4-terminal qterminal lxterminal deepin-terminal || true)
+          fi
+          [ -n "§term" ] && log "终端：§term" || log "没装上终端，桌面里开不了终端（不影响图形）"
+
           wm=""
-          if [ "§p" = "full" ]; then
+          # 国产系统自带桌面（deepin 的 DDE、openKylin 的 UKUI）已经在镜像里，直接用，
+          # 比再下 300 MB 的 Xfce 更快，也更像"装了一台真机"。
+          for c in startdde dde-session ukui-session start-ukui-session; do
+            if command -v "§c" >/dev/null 2>&1; then
+              wm="§c"
+              log "用系统自带桌面：§c"
+              break
+            fi
+          done
+          if [ -z "§wm" ] && [ "§p" = "full" ]; then
             log "装 Xfce4（约 300 MB，慢一点）…"
             case "§k" in
               apk) pkg_install xfce4 xfce4-terminal thunar mousepad dbus || true ;;
@@ -214,6 +277,15 @@ object GuestScripts {
             pkg_install openbox || true
             command -v openbox-session >/dev/null 2>&1 && wm=openbox-session
           fi
+          if [ -z "§wm" ]; then
+            pkg_install xfce4-session xfwm4 || true
+            has xfce4-session && wm=xfce4-session
+          fi
+          # 无论选到什么都塞一个 icewm 兜底：DDE/UKUI 在软件渲染下偶尔起不来，降级要有东西接
+          case "§k" in
+            apk) pkg_install icewm >/dev/null 2>&1 || true ;;
+            *) pkg_install icewm >/dev/null 2>&1 || true ;;
+          esac
           [ -n "§wm" ] && log "窗口管理器：§wm" || log "没有可用的窗口管理器，只留 xterm 也能用"
 
           # 字体：DejaVu 保底；中文按体量分档——轻量用文泉驿（9 MB），全套才上 Noto CJK（75 MB）。
@@ -234,8 +306,8 @@ object GuestScripts {
           esac
           fc-cache -f >/dev/null 2>&1 || true
 
-          printf 'YG_PROFILE=%s\nYG_WM=%s\nYG_GEOM=%s\nYG_DPI=%s\n' \
-            "§p" "§wm" "§{YG_GEOM:-1280x800}" "§{YG_DPI:-160}" > "§CONF"
+          printf 'YG_PROFILE=%s\nYG_WM=%s\nYG_GEOM=%s\nYG_DPI=%s\nYG_TERM=%s\n' \
+            "§p" "§wm" "§{YG_GEOM:-1280x800}" "§{YG_DPI:-160}" "§{term:-xterm}" > "§CONF"
           log "装好了：§p（§{wm:-无窗口管理器}）。以后点「桌面」就是秒开。"
         }
 
@@ -291,12 +363,43 @@ object GuestScripts {
           return 1
         }
 
+        # Xvnc = X 服务器 + VNC 服务器一体。没有 x11vnc 的发行版走这条。
+        start_xvnc() {
+          prelude
+          if pgrep -f "Xvnc §DISP " >/dev/null 2>&1; then
+            log "Xvnc 已在跑 §DISP"
+            return 0
+          fi
+          n=§{DISP#:}
+          rm -f "/tmp/.X§{n}-lock" "/tmp/.X11-unix/X§{n}" 2>/dev/null
+          log "启动 Xvnc §DISP §{GEOM}x24 dpi §{DPI} · rfb :§PORT"
+          nohup Xvnc "§DISP" -geometry "§GEOM" -depth 24 -dpi "§DPI" \
+            -rfbport "§PORT" -SecurityTypes None -AlwaysShared -localhost \
+            -nolisten tcp -ac -noreset >"§LOG/yg-xvnc.log" 2>&1 &
+          i=0
+          while [ "§i" -lt 60 ]; do
+            grep -q "PORT=§PORT" "§LOG/yg-xvnc.log" 2>/dev/null && return 0
+            [ -S "/tmp/.X11-unix/X§{n}" ] && pgrep -f "Xvnc §DISP " >/dev/null 2>&1 && return 0
+            sleep 0.25
+            i=§((i+1))
+          done
+          log "Xvnc 没起来，日志："
+          tail -8 "§LOG/yg-xvnc.log" 2>/dev/null
+          pkill -f "Xvnc §DISP " 2>/dev/null || true
+          return 1
+        }
+
         start_wm() {
           load_conf
           export DISPLAY="§DISP"
           if [ -z "§YG_WM" ]; then
-            log "没有窗口管理器，给一个 xterm"
-            pgrep -f "xterm" >/dev/null 2>&1 || { nohup xterm >"§LOG/yg-xterm.log" 2>&1 & sleep 1; }
+            t=§{YG_TERM:-xterm}
+            log "没有窗口管理器，给一个 §t"
+            if has "§t"; then
+              pgrep -f "§t" >/dev/null 2>&1 || { nohup "§t" >"§LOG/yg-xterm.log" 2>&1 & sleep 1; }
+            else
+              log "连 §t 也没有；装一个：yg-desktop install"
+            fi
             return 0
           fi
           pgrep -f "§YG_WM" >/dev/null 2>&1 && return 0
@@ -310,7 +413,21 @@ object GuestScripts {
           else
             nohup "§YG_WM" >"§LOG/yg-wm.log" 2>&1 &
           fi
-          sleep 2
+          sleep 3
+          # DDE / UKUI 在没有 GPU、没有 systemd 的 PRoot 里可能直接退出；站不住就换轻量桌面，
+          # 别留给用户一块黑屏。
+          if ! pgrep -f "§YG_WM" >/dev/null 2>&1; then
+            case "§YG_WM" in
+              startdde|dde-session|ukui-session|start-ukui-session)
+                if command -v icewm-session >/dev/null 2>&1; then
+                  log "§YG_WM 没站住（日志 §LOG/yg-wm.log），降级到 icewm"
+                  YG_WM=icewm-session
+                  sed -i 's/^YG_WM=.*/YG_WM=icewm-session/' "§CONF" 2>/dev/null
+                  nohup icewm-session >"§LOG/yg-wm.log" 2>&1 &
+                  sleep 2
+                fi ;;
+            esac
+          fi
         }
 
         cmd_start() {
@@ -318,8 +435,12 @@ object GuestScripts {
           GEOM=§{1:-§{YG_GEOM:-1280x800}}
           DPI=§{2:-§{YG_DPI:-160}}
           prelude
-          start_x || exit 1
-          start_vnc || exit 1
+          if has Xvnc; then
+            start_xvnc || exit 1
+          else
+            start_x || exit 1
+            start_vnc || exit 1
+          fi
           start_wm
           log "桌面就绪：§DISP §GEOM dpi §DPI · 客户端连 127.0.0.1:§PORT"
           exit 0
@@ -327,9 +448,10 @@ object GuestScripts {
 
         cmd_stop() {
           pkill -f "x11vnc .*-rfbport §PORT " 2>/dev/null || true
+          pkill -f "Xvnc §DISP " 2>/dev/null || true
           load_conf
           [ -n "§YG_WM" ] && pkill -f "§YG_WM" 2>/dev/null || true
-          pkill -f "xterm" 2>/dev/null || true
+          pkill -f "§{YG_TERM:-xterm}" 2>/dev/null || true
           pkill -f "Xvfb §DISP " 2>/dev/null || true
           n=§{DISP#:}
           rm -f "/tmp/.X§{n}-lock" 2>/dev/null
@@ -341,13 +463,14 @@ object GuestScripts {
           echo "系统：§(os_id) · 包管理：§(pkg_kind)"
           echo "配置：§{YG_PROFILE:-未安装} · §{YG_WM:-无 WM} · §{YG_GEOM:-默认} · dpi §{YG_DPI:-默认}"
           pgrep -a -f "Xvfb §DISP " 2>/dev/null || echo "Xvfb：未运行"
-          pgrep -a -f "x11vnc" 2>/dev/null || echo "x11vnc：未运行"
+          pgrep -a -f "x11vnc" 2>/dev/null || pgrep -a -f "Xvnc §DISP " 2>/dev/null || echo "VNC 服务：未运行"
           [ -S "/tmp/.X11-unix/X§{DISP#:}" ] && echo "X 套接字：在" || echo "X 套接字：不在"
           [ -f "§LOG/yg-x11vnc.log" ] && { echo "--- x11vnc 日志尾 ---"; tail -5 "§LOG/yg-x11vnc.log"; }
+          [ -f "§LOG/yg-xvnc.log" ] && { echo "--- Xvnc 日志尾 ---"; tail -5 "§LOG/yg-xvnc.log"; }
           [ -f "§LOG/yg-xvfb.log" ] && { echo "--- Xvfb 日志尾 ---"; tail -5 "§LOG/yg-xvfb.log"; }
         }
 
-        cmd_logs() { tail -n "§{1:-20}" "§LOG/yg-x11vnc.log" 2>/dev/null; tail -n "§{1:-20}" "§LOG/yg-xvfb.log" 2>/dev/null; }
+        cmd_logs() { tail -n "§{1:-20}" "§LOG/yg-x11vnc.log" 2>/dev/null; tail -n "§{1:-20}" "§LOG/yg-xvnc.log" 2>/dev/null; tail -n "§{1:-20}" "§LOG/yg-xvfb.log" 2>/dev/null; }
 
         case "§1" in
           install) shift; cmd_install "§@" ;;

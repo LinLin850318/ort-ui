@@ -148,3 +148,29 @@ Xvfb 在 Alpine v3.20 aarch64 的真实包名是 `xvfb`（community，725 KB，x
 - 特殊键行加 Home / End / PgUp / PgDn / Del，可横向滑动。
 - 手机 ↔ 客机剪贴板双向同步：手机复制 1.2 秒内进客机，客机复制立刻进手机。
 - 工具条显示实际流量（帧数 + KB），卡不卡有数可看。
+
+## 0.0.1 (vc142) 这一轮：国产发行版真的能装、能跑
+
+**deepin / openKylin 一键装：自己讲 Registry 协议**
+- 这两个系统**不发** arm64 rootfs 压缩包，只发整机镜像。所以新增了 `OciImage`：匿名取 token → 拿 index → 挑 `arm64` → 逐层流式解包，边下边解，不落临时 tar。
+- 镜像层是**叠**出来的：后一层带 `.wh.` 白化条目表示"删掉下层这个文件"。TarExtractor 现在按 OCI 语义处理 `.wh.<name>` 与 `.wh..wh..opq`（整目录重置），否则删掉的文件会从旧层复活。
+- 顺手补了 PAX 扩展头（type `x`）的 `path=` 解析：长路径和中文 locale 文件名不会被截到 100 字节。
+- 主机回退顺序：`registry-1.docker.io` → `dockerproxy.net` → `docker.m.daocloud.io`，国内网络下直连超时也能装。
+- 实测（2026-12）：`linuxdeepin/deepin:arm64` 单层 91 MB → Deepin 25（crimson）；`openkylin/openkylin:2.0` 46 MB（nile）、`3.0` 34 MB（huanghe），两层。
+- 解包对拍：把 Kotlin 的解包逻辑逐行翻成 Python，真拉镜像解开，确认 `bin/sh`、`usr/bin/apt-get`、`etc/os-release` 都在，白化残留 0 个。
+
+**软件源：不再"一把梭写 Ubuntu 源"**
+- 以前任何 apt 系统都会被写上 `ubuntu-ports`——导入一套麒麟后一 `apt update` 就 404。现在按 `ID` + `VERSION_CODENAME` 分派：
+  - `deepin` + `apricot`（20.x）→ 阿里云 deepin；`crimson`（25）等镜像站还没同步 → 保留镜像自带官方源；
+  - `openkylin` + `nile` / `yangtze` → 阿里云 openkylin；`huanghe`（3.0）→ 保留官方 `archive.build.openkylin.top`；
+  - `kylin` / `uos` / `uniontech` → **一个字节都不改**，商业源要授权，只保证文件存在并在缺源时写说明占位。
+- 客机脚本同一套规则：换源失败会把原因写清楚（哪个版本、哪个源、去看 `/tmp/yg-apt-update.log`），不再假装成功。
+
+**显示：两条路线，按发行版自己选**
+- 有 `x11vnc`：`Xvfb + x11vnc`（老路线，Alpine / Ubuntu / Arch 最稳）。
+- 没有 `x11vnc`（openkylin main 里就没有）：装 `tigervnc-standalone-server`，用 **Xvnc 一体进程**——X 服务器与 VNC 服务器是同一个进程，ZRLE 也最规整。参数 `-SecurityTypes None -localhost -AlwaysShared`，只监听 127.0.0.1。
+- 终端包名也不统一：`xterm` → `xfce4-terminal` → `qterminal` → `lxterminal` → `deepin-terminal` → `rxvt` 逐个试，选中的写进 `/etc/yg-desktop.conf` 的 `YG_TERM`。
+- 窗口管理器多了两级兜底：系统自带 DDE / UKUI（若镜像里本来就有）→ Xfce → IceWM → Fluxbox → JWM → Openbox → 最小 Xfce（`xfce4-session` + `xfwm4`）。DDE / UKUI 在 PRoot 里站不住会自动降级到 IceWM，不给你一块黑屏。
+
+**如实写清楚的边界**
+- 银河麒麟 Kylin V10、统信 UOS：公开网络没有可匿名拉的 arm64 镜像（`kylinlinux/kylin`、`uniontech/uos` 都是 `UNAUTHORIZED`），`archive.kylinos.cn` 返回 403、`professional-packages.chinauos.com` 返回 401。所以它们只支持"导入自有 rootfs"，导入后按 apt 接管、不动授权源。UI 上单列一段说明，不假装能一键装。

@@ -262,7 +262,7 @@ fun DesktopPage(app: OrtApp) {
         when {
             phase == Phase.NONE -> SetupCard(
                 title = "先装一套 Linux",
-                body = "桌面需要一个 Linux 用户空间。到「系统」页装一套（内置 Alpine 最快，也可以装 Ubuntu 24.04）。"
+                body = "桌面需要一个 Linux 用户空间。到「系统」页装一套：内置 Alpine 最快，也可以装 Ubuntu 24.04、Deepin 25、openKylin。"
             )
             phase == Phase.LIVE && client != null -> DesktopSurface(
                 client = client!!,

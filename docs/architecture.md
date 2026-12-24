@@ -147,3 +147,64 @@ Hextile 之上再加一层 zlib，把整块矩形当一条压缩流过：实测�
 
 apt 的两处补丁是必需的：`APT::Sandbox::User "root"`（rootfs 里没有 `_apt` 用户，不加就报
 "Could not resolve / Sandbox user"），以及预先建一个空的 `/var/lib/dpkg/status`。
+
+## vc142：国产发行版与 OCI 镜像
+
+### 为什么必须自己实现 Registry
+
+deepin、openKylin 都**只发整机镜像**，没有 Debian 那种 `minirootfs.tar.gz`。要么自己讲 Docker Registry v2，
+要么这两个系统就永远"支持不了"。链路只有四步：
+
+1. `https://auth.docker.io/token?service=registry.docker.io&scope=repository:<repo>:pull` 取匿名 token；
+2. `GET /v2/<repo>/manifests/<tag>`，`Accept` 同时带 OCI index / Docker manifest list / v2 manifest；
+3. 若是 index：挑 `platform.architecture == arm64 && os == linux`，再取那份 manifest（`linuxdeepin/deepin:arm64` 是单架构清单，直接就是第 4 步）；
+4. 每个 layer `GET /v2/<repo>/blobs/<digest>`，`Accept-Encoding: identity`，`GZIPInputStream` 包一层直接喂给 TarExtractor。
+
+`dockerproxy.net` 匿名可读（2026-12 实测 manifest 200、blob 可下），作为 `registry-1` 超时时的回退。
+
+### 镜像层的三件事
+
+| 语义 | 表现 | 不做什么后果 |
+| --- | --- | --- |
+| 层序 | 后层覆盖前层 | 必须按顺序解到同一目录，不能并行 |
+| 白化 `.wh.<name>` | 删除下层的同名文件/目录 | 被删的文件"复活"，配置错乱 |
+| 白化 `.wh..wh..opq` | 该目录在下层的内容全部清空 | 同上，且会残留整个旧目录 |
+| PAX 扩展头 `x` | `path=` 给出超长/非 ASCII 真名 | ustar 的 100 字节名字被截断，中文文件坏名 |
+
+`TarExtractor` 现在两者都处理；`oci=false` 时完全不碰这些语义，普通 rootfs 包行为不变。
+
+### 发行版识别与源分派（唯一权威表）
+
+| ID | 版本码 | 源怎么写 | 依据 |
+| --- | --- | --- | --- |
+| alpine | v3.20 | `apk/repositories`（aliyun → tuna → ustc → 官方） | 多镜像回退 |
+| ubuntu | noble | `sources.list.d/ubuntu.sources`（deb822，`ubuntu-ports`） | 无 arm64 于 archive |
+| debian | bookworm | `sources.list` | 老格式 |
+| arch | 滚动 | `pacman.d/mirrorlist` + SigLevel Optional | PRoot 无熵跑 pacman-key |
+| deepin | apricot | 阿里云 `deepin apricot` | 实测 Release 200 |
+| deepin | crimson（25） | **保留官方** `community-packages.deepin.com/beige` | 镜像站未同步该 suite（aliyun 404，官方 307→CDN 200） |
+| openkylin | nile / yangtze | 阿里云 `openkylin` | 实测 Release 200，Components: main cross pty |
+| openkylin | huanghe（3.0） | **保留官方** `archive.build.openkylin.top` | 镜像站无 huanghe |
+| kylin / uos / uniontech | — | **不改**，缺源时写说明占位 | 商业源需授权；archive.kylinos.cn 403、chinauos 401 |
+| rpm 系 | — | 只确保 `/etc/yum.repos.d` 在 | 没做 dnf 分支，不假装支持 |
+
+### 显示路线：为什么两套并存
+
+- `Xvfb + x11vnc`：X 与 VNC 分离，x11vnc 只抓屏。Alpine / Ubuntu / Arch 都有包，最稳。
+- `Xvnc`（TigerVNC standalone）：一个进程同时是 X server 和 VNC server。openKylin main 里**没有 x11vnc**，
+  deepin 的 x11vnc 在 community 组件里；有 Xvnc 就不必赌组件有没有开。ZRLE 是 TigerVNC 自己的实现，
+  我们客户端的解码就是拿它逐像素对拍过的，行为最一致。
+- 两者都只在 `127.0.0.1` 上监听：`-localhost`（Xvnc）/ `-rfbport` 绑 loopback（x11vnc），外面进不来。
+
+### 包名差异（都实测过仓库）
+
+| 用途 | deepin 25（main + community） | openKylin 3.0（main） |
+| --- | --- | --- |
+| X 服务器 | `xvfb` | `xvfb` |
+| VNC | `x11vnc` / `tigervnc-standalone-server` | 仅 `tigervnc-standalone-server` |
+| 终端 | `xterm` / `xfce4-terminal` / `qterminal` | `xfce4-terminal` / `qterminal` / `deepin-terminal`（无 xterm） |
+| 窗口管理器 | `xfce4-session`、`icewm`（community） | `xfce4-session`、`xfwm4`（无 icewm） |
+| 中文字体 | `fonts-wqy-zenhei`、`fonts-noto-cjk` | 仅 `fonts-noto-cjk`（75 MB） |
+
+脚本对这些差异的处理是"挨个试"而不是"写死一个"：终端 `pkg_try` 依次尝试，窗口管理器逐级降级，
+装不上就把原因留在 `/tmp/yg-pkg.log` 并在控制台说清楚。
