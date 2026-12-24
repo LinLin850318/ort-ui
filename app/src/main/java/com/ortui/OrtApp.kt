@@ -8,6 +8,8 @@ import com.ortui.data.DeviceCapabilities
 import com.ortui.data.StorageGuard
 import com.ortui.host.HostBridge
 import com.ortui.native.DesktopRuntime
+import com.ortui.native.EngineStore
+import com.ortui.native.GuestArch
 import com.ortui.native.GuestSessionService
 import com.ortui.native.ProotRuntime
 import com.ortui.native.RootfsStore
@@ -41,6 +43,10 @@ class OrtApp : Application() {
     lateinit var desktop: DesktopRuntime
         private set
 
+    /** x86_64 / i386 客机用的指令转换引擎（用户态翻译，不是虚拟机）。 */
+    lateinit var engines: EngineStore
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val _session = MutableStateFlow<ShellSession?>(null)
@@ -57,6 +63,8 @@ class OrtApp : Application() {
         CrashGuard.install(this)
 
         rootfs = RootfsStore(this)
+        engines = EngineStore(this)
+        rootfs.engines = engines
         caps = DeviceCapabilities(this)
         bridge = HostBridge(this)
         desktop = DesktopRuntime(this)
@@ -86,15 +94,29 @@ class OrtApp : Application() {
         }
     }
 
+    /** 这套 rootfs 需要哪种指令转换（arm64 返回 null）。 */
+    fun engineNeededFor(dir: File): String? {
+        val arch = GuestArch.of(dir)
+        return if (GuestArch.needsTranslation(arch)) arch else null
+    }
+
     /** 起一条客机 shell；已经有一条在跑时先停掉旧的，避免两条抢同一个 rootfs。 */
     fun startGuest(dir: File): ShellSession? {
         val exe = ProotRuntime.binary(this) ?: run {
             CrashGuard.note(this, "guest", "找不到 libproot.so，无法启动")
             return null
         }
+        // 客机是 x86_64 就必须带引擎：没有引擎 exec 会直接 ENOEXEC，报错还很难懂。
+        val needed = engineNeededFor(dir)
+        val engine = needed?.let { arch ->
+            engines.binary(arch) ?: run {
+                CrashGuard.note(this, "guest", "客机是 $arch，但指令转换引擎还没装")
+                return null
+            }
+        }
         _session.value?.stop()
         val share = File(filesDir, "share").apply { mkdirs() }
-        val fresh = ShellSession(dir, exe, share)
+        val fresh = ShellSession(dir, exe, share, engine)
         fresh.onEnd = {
             // 会话自己结束（被系统杀、或者 exit）时，前台服务必须跟着收，否则通知会赖着不走。
             runCatching { GuestSessionService.stop(this) }

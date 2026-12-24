@@ -56,9 +56,14 @@ object ProotRuntime {
         root: File,
         extraBinds: List<String> = emptyList(),
         workDir: String = "/root",
-        shareDir: File? = null
+        shareDir: File? = null,
+        engine: File? = null
     ): List<String> {
-        val base = mutableListOf(
+        // -q 是"指令转换"的挂钩：PRoot 会把每条要执行的命令前缀成 `<engine> /bin/sh ...`。
+        // 它只影响 exec 的那一层，路径翻译、绑定、系统调用都还是原来的 PRoot 行为。
+        val base = mutableListOf<String>()
+        engine?.let { base += listOf("-q", it.absolutePath) }
+        base += listOf(
             "-r", root.absolutePath,
             "-0",
             "--link2symlink",
@@ -109,11 +114,17 @@ object ProotRuntime {
     }
 
     /** 一次性命令：用于自检和"跑一条就走"的场景。 */
-    fun runOnce(context: Context, root: File, command: String, timeoutMs: Long = 20_000): Result<String> =
+    fun runOnce(
+        context: Context,
+        root: File,
+        command: String,
+        timeoutMs: Long = 20_000,
+        engine: File? = null
+    ): Result<String> =
         runCatching {
             val exe = binary(context) ?: error("APK 里没有 libproot.so")
             val builder = ProcessBuilder(
-                listOf(exe.absolutePath) + command(root) + listOf("/bin/sh", "-c", command)
+                listOf(exe.absolutePath) + command(root, engine = engine) + listOf("/bin/sh", "-c", command)
             )
             builder.environment().putAll(environment())
             builder.redirectErrorStream(true)
@@ -139,9 +150,15 @@ object ProotRuntime {
         }
 
     /** 一条脚本的原始输出（不论退出码），自检用。 */
-    fun runScript(root: File, exe: File, script: String, timeoutMs: Long = 25_000): String = runCatching {
+    fun runScript(
+        root: File,
+        exe: File,
+        script: String,
+        timeoutMs: Long = 25_000,
+        engine: File? = null
+    ): String = runCatching {
         val builder = ProcessBuilder(
-            listOf(exe.absolutePath) + command(root) + listOf("/bin/sh", "-c", script)
+            listOf(exe.absolutePath) + command(root, engine = engine) + listOf("/bin/sh", "-c", script)
         )
         builder.environment().putAll(environment())
         builder.redirectErrorStream(true)

@@ -174,3 +174,30 @@ Xvfb 在 Alpine v3.20 aarch64 的真实包名是 `xvfb`（community，725 KB，x
 
 **如实写清楚的边界**
 - 银河麒麟 Kylin V10、统信 UOS：公开网络没有可匿名拉的 arm64 镜像（`kylinlinux/kylin`、`uniontech/uos` 都是 `UNAUTHORIZED`），`archive.kylinos.cn` 返回 403、`professional-packages.chinauos.com` 返回 401。所以它们只支持"导入自有 rootfs"，导入后按 apt 接管、不动授权源。UI 上单列一段说明，不假装能一键装。
+
+## 0.0.1 (vc143) 这一轮：给"只有 amd64"的系统补一层指令转换
+
+**为什么必须做**
+银河麒麟、统信 UOS 的公开镜像基本都是 amd64；它们的 arm64 版本要么不公开、要么只在整机上。
+这些 rootfs 拿到 arm64 手机上，`exec` 直接 ENOEXEC——不是权限问题，是本机 CPU 不认识那些指令。
+
+**做法：用户态指令转换（不是虚拟机）**
+- `GuestArch` 读客机 `/bin/sh` 的 ELF 头判断指令集（e_machine：0xB7 arm64、0x3E x86-64、0x03 i386…）。
+- `EngineStore` 负责准备翻译器：从 `tonistiigi/binfmt` 的 arm64 镜像里取**静态编译**的
+  `qemu-x86_64` / `qemu-i386`（各 8 MB，解法复用 vc142 的 [OciImage]），校验 ELF 必须是 aarch64 才落地。
+- `ProotRuntime.command()` 多一个 `-q <engine>`：PRoot 把每条要执行的命令前缀成 `<engine> /bin/sh …`。
+  路径翻译、绑定、`-0`、`PROOT_NO_SECCOMP` 全部不变；系统调用照旧直通宿主内核。
+- 装完 / 导入后如果客机不是 arm64，`RootfsStore` 会自动把引擎备好；失败不推翻安装，
+  只在体检里列一条"缺 x86_64 指令转换引擎"，系统页有一键重试。
+
+**和"不要 QEMU"是什么关系**
+被否掉的是**整机虚拟化**（QEMU system + TCG 造虚拟显卡/磁盘，开机几分钟、经常连不上）。
+这里用的是 **QEMU user-mode**：一个 8 MB 的用户态翻译器，没有磁盘镜像、没有虚拟设备、不接管系统，
+只把一个进程的指令翻掉；画面仍然走我们自己的 RFB 链路。它跟 `ld.so` 是一个层级的东西。
+性能预期如实写在界面上：命令类操作约 4–8 倍，编译渲染 10–20 倍。
+
+**顺手新增**
+- 发行版列表多一档「需指令转换」：Ubuntu 24.04 **amd64**（阿里云 30 MB），装完即带引擎，
+  既能跑必须 amd64 的软件，也能当场验证转换链路。
+- 已安装卡片显示 `转换中` 徽标；系统页运行时面板显示 `指令转换` 现状与两个引擎的下载按钮。
+- 支持页把"为什么不做整机虚拟化"和"x86_64 用用户态翻译"分开讲清楚，不再一句话概括。

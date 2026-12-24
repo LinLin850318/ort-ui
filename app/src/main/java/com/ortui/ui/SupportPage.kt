@@ -326,15 +326,20 @@ fun SupportPage(app: OrtApp) {
         GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
                 BasicText(
-                    "执行：arm64 rootfs + PRoot。指令由本机 CPU 直接执行，PRoot 只接管路径与权限，" +
-                        "没有指令翻译，也没有虚拟显卡。\n\n" +
-                        "画面：客机里 Xvfb 出画面，x11vnc 编成 RFB 流；手机上的客户端是自研实现" +
-                        "（握手、像素格式、Hextile/Raw/CopyRect 解码、指针与键盘上报全自己写），" +
+                    "执行：arm64 rootfs + PRoot，指令由本机 CPU 直接执行，PRoot 只接管路径与权限，" +
+                        "没有虚拟显卡。\n\n" +
+                        "x86_64 客机（麒麟 / UOS 的公开镜像多是这种）：多一层**用户态**指令翻译。" +
+                        "它不是虚拟机——没有磁盘镜像、没有虚拟设备、不接管系统，只是像 ld.so 一样" +
+                        "把一个进程的指令逐条翻掉；系统调用仍直通宿主内核，路径仍由 PRoot 解释。" +
+                        "代价是慢：命令类操作约 4–8 倍，编译渲染 10–20 倍。\n\n" +
+                        "画面：客机里 X 服务器出画面，VNC 服务编成 RFB 流（有 x11vnc 就用 Xvfb+x11vnc，" +
+                        "没有就用 TigerVNC 的 Xvnc 一体进程）；手机上的客户端是自研实现" +
+                        "（握手、像素格式、ZRLE/Hextile/Raw/CopyRect 解码、指针与键盘上报全自己写），" +
                         "不套浏览器、不引第三方整包。\n\n" +
                         "设备：宿主桥把电量、网络、传感器、定位、剪贴板、音量、震动、通知开成一条" +
                         "本地 HTTP，客机里的 yg 一条命令就能用。\n\n" +
-                        "为什么不用 QEMU：手机没有 KVM，QEMU 只能走 TCG，每条指令都要先翻译，" +
-                        "开机几分钟、画面再经 VNC 编码解码，任何一环出问题就是黑屏或卡死。",
+                        "为什么不做整机虚拟化：手机没有 KVM，整套 QEMU 只能走 TCG，开机几分钟、" +
+                        "还要自己造虚拟显卡与磁盘，任何一环出问题就是黑屏或卡死。",
                     style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 18.sp)
                 )
             }

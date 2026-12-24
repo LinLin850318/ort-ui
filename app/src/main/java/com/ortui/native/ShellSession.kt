@@ -23,7 +23,9 @@ import java.io.OutputStreamWriter
 class ShellSession(
     private val root: File,
     private val exe: File,
-    private val shareDir: File? = null
+    private val shareDir: File? = null,
+    /** x86_64 客机用的指令转换引擎；null 表示原生 arm64。 */
+    private val engine: File? = null
 ) {
 
     data class Line(val text: String, val kind: Kind = Kind.OUT)
@@ -60,7 +62,8 @@ class ShellSession(
     fun start() {
         if (_running.value) return
         val builder = ProcessBuilder(
-            listOf(exe.absolutePath) + ProotRuntime.command(root, shareDir = shareDir) + listOf("/bin/sh")
+            listOf(exe.absolutePath) + ProotRuntime.command(root, shareDir = shareDir, engine = engine) +
+                listOf("/bin/sh")
         )
         builder.environment().putAll(ProotRuntime.environment())
         builder.redirectErrorStream(true)
@@ -70,7 +73,16 @@ class ShellSession(
         _running.value = true
         _ready.value = false
         _exitCode.value = null
-        append(Line("PRoot · ${root.name} · 本机 arm64 直接执行，无指令翻译", Kind.NOTE))
+        append(
+            Line(
+                if (engine == null) {
+                    "PRoot · ${root.name} · 本机 arm64 直接执行，无指令翻译"
+                } else {
+                    "PRoot · ${root.name} · 客机是 x86_64，经 ${engine.name} 逐条翻译（慢 4–8 倍属正常）"
+                },
+                Kind.NOTE
+            )
+        )
         Thread {
             runCatching {
                 proc.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->

@@ -208,3 +208,42 @@ deepin、openKylin 都**只发整机镜像**，没有 Debian 那种 `minirootfs.
 
 脚本对这些差异的处理是"挨个试"而不是"写死一个"：终端 `pkg_try` 依次尝试，窗口管理器逐级降级，
 装不上就把原因留在 `/tmp/yg-pkg.log` 并在控制台说清楚。
+
+## vc143：指令转换（x86_64 → arm64）
+
+### 判定
+
+`GuestArch.of(root)` 依次在 `bin/sh`、`usr/bin/sh`、`bin/bash`、`usr/bin/apt-get`、`usr/bin/dnf`、
+`usr/bin/apk`、`sbin/init`、`usr/lib/systemd/systemd` 里找第一个 ELF，读 `e_machine`：
+
+| e_machine | 架构 | 处理 |
+| --- | --- | --- |
+| 0xB7 | aarch64 | 原生执行（0 翻译开销） |
+| 0x3E | x86_64 | 需要 `qemu-x86_64` 引擎 |
+| 0x03 | i386 | 需要 `qemu-i386` 引擎 |
+| 0x28 / 0xF3 | armhf / riscv64 | 不支持（如实报错，不假装） |
+
+### 引擎从哪来
+
+不能从发行版仓库装：Alpine 的 `qemu-x86_64` 是 musl 动态链接，在 bionic 上起不来。
+所以用 `tonistiigi/binfmt` 的 arm64 镜像（27 MB 层），里面 `usr/bin/qemu-x86_64`、
+`usr/bin/qemu-i386` 是 **static-pie、aarch64、无 PT_INTERP**（实测 `readelf` 判定），
+落地到 `files/engines/`，权限 0755，使用前再校验一遍 ELF 架构。
+
+### 命令怎么拼
+
+```
+proot -q /data/data/com.ortui.vm/files/engines/qemu-x86_64 \
+      -r <rootfs> -0 --link2symlink --kernel-release=6.8.0-youguest \
+      -b /dev -b /proc -b /sys ... /bin/sh
+```
+
+`-q` 只影响 exec 那一层：PRoot 在**宿主命名空间**里 exec 翻译器，再把客机路径映射给它，
+所以引擎放在应用私有目录也能跑；客机里看不到它，也不需要它可见。
+
+### 明确的代价与边界
+
+- 每条指令都要翻译：命令类操作慢 4–8 倍，编译 / 软件渲染 10–20 倍；桌面能开，但不适合当生产力。
+- 32 位 x86（i386）要单独装 `qemu-i386`；不打 `-cpu` 参数，走 qemu 默认 CPU 模型。
+- 引擎缺失时 `OrtApp.startGuest` 直接拒绝启动并记日志，不会给用户一个"ENOEXEC 但不知道为什么"的黑屏。
+- 麒麟 / UOS 的 rootfs 仍需用户自备（无公开 arm64 镜像、无公开 apt 源），导入后由本层接管。

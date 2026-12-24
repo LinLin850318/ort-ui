@@ -35,7 +35,9 @@ class RootfsStore(private val context: Context) {
         val dir: String,
         val distro: String,
         val installedAt: Long,
-        val bytes: Long
+        val bytes: Long,
+        /** 客机指令集：aarch64 原生，x86_64 / i386 需要指令转换。 */
+        val arch: String = "aarch64"
     )
 
     /** 体检结果：issues 为空才算健康。 */
@@ -58,8 +60,10 @@ class RootfsStore(private val context: Context) {
         val pkg: String,
         /** `repo:tag`，非空表示走 Docker Registry 拉镜像（TarExtractor 按 OCI 白化语义解包）。 */
         val oci: String? = null,
-        /** 分组用：国外 / 国产。 */
-        val region: String = "global"
+        /** 分组用：国外 / 国产 / 需指令转换。 */
+        val region: String = "global",
+        /** 客机指令集；不是 aarch64 的装完会自动配指令转换引擎。 */
+        val arch: String = "aarch64"
     )
 
     companion object {
@@ -93,6 +97,16 @@ class RootfsStore(private val context: Context) {
             Distro(
                 "openkylin2", "openKylin 2.0（开放麒麟）", "nile · apt · 镜像 46 MB · UKUI 桌面（稳）",
                 null, 46, "apt", oci = "openkylin/openkylin:2.0", region = "cn"
+            ),
+            // —— 需要指令转换（x86_64 → arm64）——
+            // 这套的用处有两个：一是给"必须跑 amd64 软件"的场景，二是验证转换链路本身。
+            // 麒麟 / UOS 的公开镜像基本只有 amd64，导入后走的就是同一条路。
+            Distro(
+                "ubuntu-amd64", "Ubuntu 24.04 amd64（需转换）",
+                "noble · x86_64 · 下载 30 MB · 经 qemu-user 逐条翻译，慢 4–8 倍",
+                "https://mirrors.aliyun.com/ubuntu-cdimage/ubuntu-base/releases/24.04/release/" +
+                    "ubuntu-base-24.04.5-base-amd64.tar.gz",
+                30, "apt", region = "emu", arch = "x86_64"
             )
         )
 
@@ -106,6 +120,9 @@ class RootfsStore(private val context: Context) {
             "统信 UOS" to "同上，无公开 arm64 rootfs。导入后会自动识别 UOS 的 apt 源，不覆盖授权源。"
         )
     }
+
+    /** 指令转换引擎的入口（OrtApp 注入，避免这里再造一个它的实例）。 */
+    var engines: EngineStore? = null
 
     private val root = File(context.filesDir, "guest").apply { mkdirs() }
     private val indexFile = File(root, "index.json")
@@ -132,7 +149,8 @@ class RootfsStore(private val context: Context) {
                     dir = o.optString("dir"),
                     distro = o.optString("distro"),
                     installedAt = o.optLong("installedAt"),
-                    bytes = o.optLong("bytes")
+                    bytes = o.optLong("bytes"),
+                    arch = o.optString("arch").ifBlank { GuestArch.of(File(o.optString("dir"))) }
                 )
             }
         }.getOrDefault(emptyList())
@@ -230,10 +248,25 @@ class RootfsStore(private val context: Context) {
                 throw t
             }
             register(id, distro.name, File(root, id), detectDistro(File(root, id)))
+            provisionEngineIfNeeded(File(root, id), onStep)
         } finally {
             _busy.value = null
         }
         reload()
+    }
+
+    /**
+     * 装完/导入后如果客机不是 arm64，顺手把指令转换引擎准备好。
+     * 失败不推翻安装：系统本身是好的，只是暂时跑不了命令，界面会把这条列成"需修复"。
+     */
+    private suspend fun provisionEngineIfNeeded(dir: File, onStep: (String) -> Unit) {
+        val arch = GuestArch.of(dir)
+        if (!GuestArch.needsTranslation(arch)) return
+        _busy.value = "准备 $arch 指令转换"
+        runCatching {
+            engines?.ensure(arch) { onStep(it) }
+                ?: runCatching { onStep("没有引擎管理器，跳过转换引擎") }
+        }.onFailure { onStep("转换引擎没装上：${it.message}（系统页可重试）") }
     }
 
     /**
@@ -340,6 +373,7 @@ class RootfsStore(private val context: Context) {
                     throw t
                 }
                 register(id, clean, File(root, id), detectDistro(File(root, id)))
+                provisionEngineIfNeeded(File(root, id), onStep)
             } finally {
                 _busy.value = null
             }
@@ -371,6 +405,15 @@ class RootfsStore(private val context: Context) {
             if (!File(dir, p).exists()) issues += "缺 $p"
         }
         if (!File(dir, "etc/resolv.conf").isFile) issues += "缺 DNS 配置"
+        // 客机不是 arm64 就必须有指令转换引擎，否则每一条命令都 exec 不了。
+        val arch = GuestArch.of(dir)
+        if (GuestArch.needsTranslation(arch)) {
+            val name = EngineStore.binaryName(arch)
+            val engine = name?.let { File(context.filesDir, "engines/$it") }
+            if (engine == null || !engine.isFile || engine.length() < 1024 * 1024) {
+                issues += "缺 $arch 指令转换引擎（系统页点「准备转换引擎」）"
+            }
+        }
         // 软件源按发行版查，别拿 apk 去要求 Ubuntu。
         val hasSource = when (pkgKindOf(dir)) {
             "apk" -> File(dir, "etc/apk/repositories").isFile
@@ -409,13 +452,15 @@ class RootfsStore(private val context: Context) {
     }
 
     private fun register(id: String, name: String, dir: File, distro: String): Entry {
+        val arch = GuestArch.of(dir)
         val entry = Entry(
             id = id,
             name = name,
             dir = dir.absolutePath,
-            distro = distro,
+            distro = if (arch == GuestArch.AARCH64) distro else "$distro · ${GuestArch.label(arch)}",
             installedAt = System.currentTimeMillis(),
-            bytes = sizeOf(dir)
+            bytes = sizeOf(dir),
+            arch = arch
         )
         val kept = _entries.value.filterNot { it.id == id } + entry
         _entries.value = kept
@@ -430,6 +475,7 @@ class RootfsStore(private val context: Context) {
                 JSONObject()
                     .put("id", e.id).put("name", e.name).put("dir", e.dir)
                     .put("distro", e.distro).put("installedAt", e.installedAt).put("bytes", e.bytes)
+                    .put("arch", e.arch)
             )
         }
         indexFile.writeText(arr.toString())

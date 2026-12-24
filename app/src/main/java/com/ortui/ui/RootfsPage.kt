@@ -85,6 +85,53 @@ fun RootfsPage(app: OrtApp) {
                 MetaRow("执行方式", "ptrace 重映射路径 + 自装 ELF，不经过内核 exec")
                 MetaRow("指令翻译", "无（arm64 → arm64，本机 CPU 原生跑）")
                 MetaRow("宿主开销", "只有 syscall 拦截，通常 3–8%")
+                MetaRow("指令转换", app.engines.summary())
+            }
+        }
+
+        SectionLabel("指令转换", "X86_64 → ARM64")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                BasicText(
+                    "客机是 x86_64 时，本机 CPU 不认识那些指令，需要用户态翻译器逐条翻。",
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                )
+                Spacer(Modifier.height(4.dp))
+                BasicText(
+                    "它不是虚拟机：没有磁盘镜像、没有虚拟设备，系统调用照样直通宿主内核，" +
+                        "画面仍然是本应用自己的 RFB 链路。代价是慢——命令类操作约 4–8 倍，" +
+                        "编译和渲染 10–20 倍。",
+                    style = TextStyle(color = TextMuted.copy(alpha = 0.8f), fontSize = 10.sp, lineHeight = 15.sp)
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionButton(
+                        text = if (app.engines.binary("x86_64") != null) "x86_64 已就绪" else "下载 x86_64 引擎",
+                        modifier = Modifier.weight(1f),
+                        primary = app.engines.binary("x86_64") == null,
+                        enabled = busy == null && app.engines.binary("x86_64") == null,
+                        onClick = {
+                            scope.launch {
+                                runCatching { app.engines.ensure("x86_64") { step -> note = step } }
+                                    .onFailure { note = "引擎下载失败：${it.message}" }
+                                    .onSuccess { note = "x86_64 指令转换引擎就绪" }
+                            }
+                        }
+                    )
+                    ActionButton(
+                        text = if (app.engines.binary("i386") != null) "i386 已就绪" else "下载 i386 引擎",
+                        modifier = Modifier.weight(1f),
+                        primary = false,
+                        enabled = busy == null && app.engines.binary("i386") == null,
+                        onClick = {
+                            scope.launch {
+                                runCatching { app.engines.ensure("i386") { step -> note = step } }
+                                    .onFailure { note = "引擎下载失败：${it.message}" }
+                                    .onSuccess { note = "i386 指令转换引擎就绪" }
+                            }
+                        }
+                    )
+                }
             }
         }
 
@@ -116,10 +163,18 @@ fun RootfsPage(app: OrtApp) {
                         )
                     }
                     Spacer(Modifier.height(3.dp))
-                    BasicText(
-                        entry.distro,
-                        style = TextStyle(color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        BasicText(
+                            entry.distro,
+                            style = TextStyle(
+                                color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace
+                            )
+                        )
+                        if (entry.arch != "aarch64" && entry.arch != "unknown") {
+                            Spacer(Modifier.width(6.dp))
+                            StatusChip("转换中", false, true)
+                        }
+                    }
                     Spacer(Modifier.height(3.dp))
                     BasicText(
                         "装于 ${app.rootfs.installedAtText(entry.installedAt)} · ${entry.dir}",
@@ -185,6 +240,16 @@ fun RootfsPage(app: OrtApp) {
                 }
             }
         }
+        SectionLabel("需指令转换", "AMD64")
+        RootfsStore.DISTROS.filter { it.region == "emu" }.forEach { distro ->
+            DistroCard(distro, busy) {
+                scope.launch {
+                    runCatching { app.rootfs.installDistro(distro) { step -> note = step } }
+                        .onFailure { note = "安装失败：${it.message}" }
+                        .onSuccess { note = "${distro.name} 装好了（已配指令转换）" }
+                }
+            }
+        }
         GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
                 BasicText(
@@ -213,6 +278,7 @@ fun RootfsPage(app: OrtApp) {
         BasicText(
             "下载走国内镜像（阿里云 ubuntu-cdimage / deepin / openkylin、中科大 archlinuxarm）；" +
                 "deepin 与 openKylin 没有单独的 rootfs 包，是从官方 Docker arm64 镜像里逐层解出来的。" +
+                "导入的 rootfs 若是 x86_64（麒麟 / UOS 多为这种），会自动识别并配好指令转换。" +
                 "失败不会动你已经装好的系统。",
             style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
         )
