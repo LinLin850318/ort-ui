@@ -58,6 +58,10 @@ object GuestScripts {
           if command -v apk >/dev/null 2>&1; then echo apk
           elif command -v apt-get >/dev/null 2>&1; then echo apt
           elif command -v pacman >/dev/null 2>&1; then echo pacman
+          elif command -v dnf5 >/dev/null 2>&1; then echo dnf
+          elif command -v dnf >/dev/null 2>&1; then echo dnf
+          elif command -v microdnf >/dev/null 2>&1; then echo dnf
+          elif command -v zypper >/dev/null 2>&1; then echo zypper
           else echo none; fi
         }
 
@@ -183,12 +187,56 @@ object GuestScripts {
           return 1
         }
 
+        # rpm 系列的源：Fedora 走阿里云 fedora 镜像、openSUSE 走清华、Rocky 走阿里云 rockylinux。
+        # 只在能连通时替换，替换前把原文件备份成 .yg-orig，出问题 yg-desktop 里的 status 能看到。
+        rpm_mirror() {
+          k=§(pkg_kind)
+          case "§k" in
+            dnf)
+              id=§(os_id)
+              case "§id" in
+                fedora)
+                  for m in https://mirrors.aliyun.com/fedora https://mirrors.ustc.edu.cn/fedora; do
+                    if curl -fsS --max-time 8 "§m/releases/" >/dev/null 2>&1; then
+                      for f in /etc/yum.repos.d/fedora*.repo; do
+                        [ -f "§f" ] || continue
+                        [ -f "§f.yg-orig" ] || cp "§f" "§f.yg-orig"
+                        sed -i "s|^metalink=|#metalink=|; s|^#baseurl=http://download.example/pub/fedora|baseurl=§m|" "§f" 2>/dev/null
+                        sed -i "s|https\?://download.fedoraproject.org/pub/fedora|§m|g; s|https\?://dl.fedoraproject.org/pub/fedora|§m|g" "§f" 2>/dev/null
+                      done
+                      log "软件源：§m"
+                      return 0
+                    fi
+                    log "换源：§m 不通"
+                  done ;;
+                *)
+                  log "软件源：保持官方（§id）" ;;
+              esac ;;
+            zypper)
+              for m in https://mirrors.ustc.edu.cn/opensuse https://mirrors.tuna.tsinghua.edu.cn/opensuse; do
+                if curl -fsS --max-time 8 "§m/tumbleweed/repo/" >/dev/null 2>&1; then
+                  for f in /etc/zypp/repos.d/*.repo; do
+                    [ -f "§f" ] || continue
+                    [ -f "§f.yg-orig" ] || cp "§f" "§f.yg-orig"
+                    sed -i "s|https\?://download.opensuse.org|§m|g" "§f" 2>/dev/null
+                  done
+                  log "软件源：§m"
+                  return 0
+                fi
+                log "换源：§m 不通"
+              done ;;
+          esac
+          return 0
+        }
+
         pkg_install() {
           k=§(pkg_kind)
           case "§k" in
             apk) apk add -q --no-cache "§@" >/tmp/yg-pkg.log 2>&1 ;;
             apt) DEBIAN_FRONTEND=noninteractive apt-get -o APT::Sandbox::User=root install -y --no-install-recommends "§@" >/tmp/yg-pkg.log 2>&1 ;;
             pacman) pacman -S --noconfirm --needed "§@" >/tmp/yg-pkg.log 2>&1 ;;
+            dnf) dnf install -y --setopt=install_weak_deps=False "§@" >/tmp/yg-pkg.log 2>&1 ;;
+            zypper) zypper --non-interactive --no-gpg-checks install -y "§@" >/tmp/yg-pkg.log 2>&1 ;;
             *) log "这个系统没有认识的包管理器"; return 1 ;;
           esac
           rc=§?
@@ -206,7 +254,8 @@ object GuestScripts {
             apk) apk_mirror || exit 2 ;;
             apt) apt_sources || exit 2 ;;
             pacman) pacman_mirror || exit 2 ;;
-            *) log "找不到 apk/apt/pacman，装不了桌面"; exit 2 ;;
+            dnf|zypper) rpm_mirror || true ;;
+            *) log "找不到 apk/apt/pacman/dnf/zypper，装不了桌面"; exit 2 ;;
           esac
 
           log "装 X 服务器、VNC、基础工具…"
@@ -214,6 +263,8 @@ object GuestScripts {
             apk) pkg_install curl xvfb x11vnc xdotool xkeyboard-config xsetroot || true ;;
             apt) pkg_install ca-certificates curl xvfb x11vnc xdotool x11-utils x11-xserver-utils xkb-data xauth dbus-x11 || true ;;
             pacman) pkg_install xorg-server-xvfb x11vnc xdotool xorg-xsetroot xkeyboard-config dbus curl || true ;;
+            dnf) pkg_install xorg-x11-server-Xvfb x11vnc xdotool xorg-x11-server-utils xkeyboard-config dbus-x11 curl || true ;;
+            zypper) pkg_install xvfb x11vnc xdotool xkeyboard-config dbus-1-x11 curl || true ;;
           esac
 
           # 两条显示路线，哪条通走哪条：
@@ -226,6 +277,8 @@ object GuestScripts {
               apt) pkg_install tigervnc-standalone-server || true ;;
               apk) pkg_install tigervnc || true ;;
               pacman) pkg_install tigervnc || true ;;
+              dnf) pkg_install tigervnc-server-minimal || true ;;
+              zypper) pkg_install tigervnc || true ;;
             esac
           fi
           if ! has Xvfb && ! has Xvnc; then
@@ -296,10 +349,10 @@ object GuestScripts {
           # 字体：DejaVu 保底；中文按体量分档——轻量用文泉驿（9 MB），全套才上 Noto CJK（75 MB）。
           log "装字体…"
           case "§k" in
-            apk)
-              pkg_install font-dejavu || true
-              if [ "§p" = "full" ]; then pkg_install font-noto-cjk || pkg_install font-wqy-zenhei || true
-              else pkg_install font-wqy-zenhei || pkg_install font-noto-cjk || true; fi ;;
+            dnf|zypper)
+              pkg_install dejavu-sans-fonts || pkg_install dejavu-fonts || true
+              if [ "§p" = "full" ]; then pkg_install google-noto-sans-cjk-fonts || pkg_install noto-sans-cjk-fonts || true
+              else pkg_install wqy-zenhei-fonts || pkg_install wqy-zenhei || true; fi ;;
             apt)
               pkg_install fonts-dejavu-core || true
               if [ "§p" = "full" ]; then pkg_install fonts-noto-cjk || pkg_install fonts-wqy-zenhei || true

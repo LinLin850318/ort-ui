@@ -84,6 +84,33 @@ class RootfsStore(private val context: Context) {
                 "https://mirrors.ustc.edu.cn/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz",
                 700, "pacman"
             ),
+            Distro(
+                "debian12", "Debian 12（bookworm）", "glibc · 镜像 47 MB · 最稳的通用底子，apt 生态全",
+                null, 47, "apt", oci = "library/debian:12"
+            ),
+            Distro(
+                "debian13", "Debian 13（trixie）", "glibc · 镜像 50 MB · 内核 6.12 时代的用户空间",
+                null, 50, "apt", oci = "library/debian:13"
+            ),
+            Distro(
+                "kali", "Kali Linux（rolling）", "glibc · 镜像 60 MB · 渗透测试工具链，装完 yg 里能直接 apt 装工具",
+                null, 60, "apt", oci = "kalilinux/kali-rolling:latest"
+            ),
+            // —— rpm 系：Fedora / openSUSE / Rocky，走各自官方 arm64 镜像 ——
+            // 这三个的包名跟 Debian 系不同（xorg-x11-server-Xvfb / xvfb），
+            // 客机脚本里按 pkg_kind 分 dnf 与 zypper 两条路装，缺什么 yg-desktop status 会直接说。
+            Distro(
+                "fedora", "Fedora 42", "dnf · 镜像 70 MB · 最新的 glibc 与内核用户空间",
+                null, 70, "dnf", oci = "library/fedora:42"
+            ),
+            Distro(
+                "opensuse", "openSUSE Tumbleweed", "zypper · 镜像 80 MB · 滚动版，YaST 生态",
+                null, 80, "zypper", oci = "opensuse/tumbleweed:latest"
+            ),
+            Distro(
+                "rocky9", "Rocky Linux 9", "dnf · 镜像 65 MB · RHEL 9 兼容，企业软件首选",
+                null, 65, "dnf", oci = "rockylinux/rockylinux:9"
+            ),
             // —— 国产发行版 ——
             // 这几个只发整机镜像、不发 rootfs 包，所以走 Docker Hub 的 arm64 镜像（官方维护的）。
             Distro(
@@ -809,13 +836,29 @@ class RootfsStore(private val context: Context) {
         }
     }
 
+    /**
+     * 认系统只认 /etc/os-release，不认文件名——`kylin-rootfs.tar.gz` 也可能其实是 Ubuntu。
+     * 顺手把"用哪个包管理器"写进标签，导入完用户就知道哪些命令能用（apt / dnf / zypper / pacman / apk）。
+     */
     private fun detectDistro(dir: File): String = runCatching {
-        val os = File(dir, "etc/os-release")
-        if (!os.isFile) return@runCatching "未知 rootfs"
-        val map = os.readLines().filter { '=' in it }.associate {
-            it.substringBefore('=').trim() to it.substringAfter('=').trim().trim('"')
+        val map = osRelease(dir)
+        if (map.isEmpty()) return@runCatching "未知 rootfs（没有 /etc/os-release）"
+        val id = map["ID"].orEmpty().lowercase()
+        val pretty = map["PRETTY_NAME"] ?: map["NAME"] ?: id
+        val family = when {
+            id == "kylin" || id.contains("kylin") -> "麒麟 · apt · 商业源需授权"
+            id == "uos" || id.contains("uniontech") || id.contains("deepin-union") -> "统信 UOS · apt · 商业源需授权"
+            id == "fedora" -> "Fedora · dnf"
+            id.startsWith("opensuse") || id == "suse" || id == "sles" -> "openSUSE · zypper"
+            id.startsWith("rocky") || id in setOf("rhel", "centos", "almalinux", "ol") -> "RHEL 系 · dnf"
+            id == "debian" -> "Debian · apt"
+            id == "kali" -> "Kali · apt"
+            id == "ubuntu" -> "Ubuntu · apt"
+            id == "arch" || id == "archarm" -> "Arch · pacman"
+            id == "alpine" -> "Alpine · apk"
+            else -> null
         }
-        listOfNotNull(map["PRETTY_NAME"], map["ID"], map["VERSION_ID"]).distinct().joinToString(" ")
+        listOfNotNull(pretty, family).distinct().joinToString(" · ")
     }.getOrDefault("未知 rootfs")
 
     /** 宿主现在能用的 DNS，直接抄给客机，省得 apk 解析不了域名。 */

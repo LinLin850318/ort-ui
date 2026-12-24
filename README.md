@@ -236,6 +236,27 @@ Ubuntu 24.04 base rootfs，同一台机器上交替跑三遍取最小值）：
 6. **字体缓存只扫一次**：`/var/.yg-fc-done` 标记，第一次开桌面时 `fc-cache -f`，以后跳过。
 7. **运行期不再带 `--link2symlink`**：它只在安装/写入阶段有意义。
 
+## 0.0.1 (vc150) 主流发行版补齐：Debian / Kali / Fedora / openSUSE / Rocky
+
+一键装从 4 个扩到 10 个，全部走官方 arm64 镜像（层都是 gzip，解包器直接吃）：
+
+| 系统 | 类别 | 大小 | 包管理 |
+| --- | --- | --- | --- |
+| Debian 12 / 13 | glibc 通用底子 | 47 / 50 MB | apt |
+| Kali Linux rolling | 工具链齐全 | 60 MB | apt |
+| Fedora 42 | 最新用户空间 | 70 MB | dnf |
+| openSUSE Tumbleweed | 滚动版 | 80 MB | zypper |
+| Rocky Linux 9 | RHEL 9 兼容 | 65 MB | dnf |
+
+**rpm 系真的能用**：客机脚本新增 `dnf` / `zypper` 两条路——装 X 用各自包名
+（`xorg-x11-server-Xvfb` / `xvfb`）、`tigervnc-server-minimal` 兜底、字体换成
+`dejavu-sans-fonts` 与 `wqy-zenhei`，换源分别走阿里云 Fedora 镜像与中科大/清华的 openSUSE 镜像
+（换之前把原 `.repo` 备份成 `.yg-orig`，出事能回退）。
+
+**导入只认 os-release**：不再看文件名。`PRETTY_NAME` 加上族别一起标出来
+（`麒麟 · apt · 商业源需授权`、`RHEL 系 · dnf`…），导入后立刻知道哪些命令能用。
+麒麟/UOS 仍然是"导入自己的 rootfs"这条路，因为公开网络没有可匿名拉的 arm64 镜像与源。
+
 ## 0.0.1 (vc149) 桌面是常驻的，断的是线不是系统
 
 以前"重连"= 重开一次桌面：Xvfb 杀干净、窗口全丢。这一版把三件事分清：
