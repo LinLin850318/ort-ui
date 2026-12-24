@@ -236,6 +236,31 @@ Ubuntu 24.04 base rootfs，同一台机器上交替跑三遍取最小值）：
 6. **字体缓存只扫一次**：`/var/.yg-fc-done` 标记，第一次开桌面时 `fc-cache -f`，以后跳过。
 7. **运行期不再带 `--link2symlink`**：它只在安装/写入阶段有意义。
 
+## 0.0.1 (vc146) 声音：客机的 PulseAudio 直接推到手机扬声器
+
+之前桌面是静音的——不是"没做"，是没线路。这一版补上，而且整条链路自己搭：
+
+```
+客机里的任意程序 → PulseAudio null sink `yg`（44100/立体声/s16le）
+   → yg.monitor
+   → module-simple-protocol-tcp 127.0.0.1:4713
+   → App 内 native/GuestAudio（自己实现 Simple Protocol 客户端）
+   → AudioTrack（USAGE_MEDIA）
+```
+
+- **不装 VNC 音频扩展、不走 RDP、不用 WebRTC**：Simple Protocol 就是"连上之后服务端一直吐裸 PCM"，
+  客户端只做 TCP 读 + `AudioTrack.write`，几十行 Kotlin，没有握手套路要维护。
+- **`yg-desktop start` 自己拉起音频**：`pulseaudio -n -D`（不读发行版默认配置，免得 `module-udev-detect`
+  把 null sink 顶掉），加载三条模块后就 `/etc/profile.d/yg-audio.sh` 写 `PULSE_SERVER`，
+  所以客机里 `mpv`、`firefox`、`ffplay` 不改设置就有声。`yg-desktop status` 会回显 pulseaudio 进程与
+  monitor 是否加载；`stop` 一起收掉。
+- **桌面工具条多了「声音」**：点一下静音/取消，右边 3px 电平条显示当前音量——静音时也看得出
+  客机到底有没有在放东西（分辨"没声"是没装 pulseaudio 还是真静音）。
+- **音频跟桌面同生命周期**：`DesktopRuntime` 持有 `GuestAudio`，`connect()` 起、`disconnect()` 停，
+  切页、锁屏、去后台不断，和画面一致。
+- **诚实标注**：`module-simple-protocol-tcp` 若在某个发行版上缺包，`start_audio` 只记一行日志跳过，
+  桌面照常，不会因为音频把整个会话拖死；客户端失败重试两次后报 Failed，界面读得到。
+
 ## 0.0.1 (vc145) "指令速率"这一轮：换成动态重编译，并把比较做成按钮
 
 **换引擎**：x86_64 客机原来只有 qemu-user（逐条解释）。这一版把 **Box64 v0.4.4** 编译进 APK

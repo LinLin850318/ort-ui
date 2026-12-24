@@ -441,6 +441,39 @@ object GuestScripts {
           fi
         }
 
+        # 客机里的声音交给手机：所有程序 → null sink `yg` → 它的 monitor → Simple Protocol → 手机。
+        # PulseAudio 的 Simple Protocol 是"连上就出裸 PCM"，没有握手，客户端那边几十行就能收。
+        start_audio() {
+          if ! has pulseaudio; then
+            log "装 pulseaudio（只装一次，约 20 MB）"
+            pkg_install pulseaudio >/dev/null 2>&1 || pkg_install pulseaudio-utils >/dev/null 2>&1 || true
+          fi
+          if ! has pulseaudio; then
+            log "这台机器的源里没有 pulseaudio，跳过音频（画面不受影响）"
+            return 0
+          fi
+          pgrep -f "pulseaudio -n" >/dev/null 2>&1 && return 0
+          pulseaudio -k 2>/dev/null || true
+          # -n：不读系统默认配置，只加载这三条，免得发行版的 module-udev-detect 把 null sink 顶掉。
+          nohup pulseaudio -n -D --exit-idle-time=-1 --disallow-exit \
+            --log-target=file:"§LOG/yg-pulse.log" \
+            --load="module-null-sink sink_name=yg rate=44100 channels=2" \
+            --load="module-native-protocol-unix auth-anonymous=1 socket=/tmp/yg-pulse.sock" \
+            --load="module-simple-protocol-tcp source=yg.monitor port=4713 listen=127.0.0.1 rate=44100 format=s16le channels=2" \
+            >/dev/null 2>&1 &
+          i=0
+          while [ "§i" -lt 25 ]; do
+            pgrep -f "pulseaudio -n" >/dev/null 2>&1 && break
+            sleep 0.2; i=§((i+1))
+          done
+          printf 'export PULSE_SERVER=unix:/tmp/yg-pulse.sock\n' > /etc/profile.d/yg-audio.sh 2>/dev/null
+          chmod 644 /etc/profile.d/yg-audio.sh 2>/dev/null
+          if has pactl; then
+            PULSE_SERVER=unix:/tmp/yg-pulse.sock pactl set-default-sink yg >/dev/null 2>&1 || true
+          fi
+          log "音频：44100Hz 立体声 → 手机 127.0.0.1:4713"
+        }
+
         cmd_start() {
           load_conf
           GEOM=§{1:-§{YG_GEOM:-1280x800}}
@@ -453,11 +486,13 @@ object GuestScripts {
             start_vnc || exit 1
           fi
           start_wm
+          start_audio
           log "桌面就绪：§DISP §GEOM dpi §DPI · 客户端连 127.0.0.1:§PORT"
           exit 0
         }
 
         cmd_stop() {
+          pulseaudio -k 2>/dev/null || pkill -x pulseaudio 2>/dev/null || true
           pkill -f "x11vnc .*-rfbport §PORT " 2>/dev/null || true
           pkill -f "Xvnc §DISP " 2>/dev/null || true
           load_conf
@@ -476,6 +511,8 @@ object GuestScripts {
           pgrep -a -f "Xvfb §DISP " 2>/dev/null || echo "Xvfb：未运行"
           pgrep -a -f "x11vnc" 2>/dev/null || pgrep -a -f "Xvnc §DISP " 2>/dev/null || echo "VNC 服务：未运行"
           [ -S "/tmp/.X11-unix/X§{DISP#:}" ] && echo "X 套接字：在" || echo "X 套接字：不在"
+          pgrep -a -f "pulseaudio -n" 2>/dev/null || echo "音频：未运行"
+          grep -q "yg.monitor" "§LOG/yg-pulse.log" 2>/dev/null && echo "音频 monitor：已加载"
           [ -f "§LOG/yg-x11vnc.log" ] && { echo "--- x11vnc 日志尾 ---"; tail -5 "§LOG/yg-x11vnc.log"; }
           [ -f "§LOG/yg-xvnc.log" ] && { echo "--- Xvnc 日志尾 ---"; tail -5 "§LOG/yg-xvnc.log"; }
           [ -f "§LOG/yg-xvfb.log" ] && { echo "--- Xvfb 日志尾 ---"; tail -5 "§LOG/yg-xvfb.log"; }

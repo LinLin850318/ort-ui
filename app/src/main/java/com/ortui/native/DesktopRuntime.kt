@@ -15,6 +15,10 @@ class DesktopRuntime(private val app: OrtApp) {
     private val _client = MutableStateFlow<RfbClient?>(null)
     val client: StateFlow<RfbClient?> = _client.asStateFlow()
 
+    /** 客机声音的出口，生命周期跟桌面一致（切页、去后台都不断）。 */
+    private val _audio = MutableStateFlow<GuestAudio?>(null)
+    val audio: StateFlow<GuestAudio?> = _audio.asStateFlow()
+
     /** 连到客机的 x11vnc。已连上就直接复用，正在连的也不重复建。 */
     fun connect(port: Int = 5900): RfbClient {
         val current = _client.value
@@ -31,11 +35,16 @@ class DesktopRuntime(private val app: OrtApp) {
             it.connect()
         }
         _client.value = fresh
+        // 音频跟着桌面走：客机里 yg-desktop 已经把 PulseAudio 的 monitor 推到 4713。
+        _audio.value?.stop()
+        _audio.value = GuestAudio().also { it.start() }
         return fresh
     }
 
     fun disconnect() {
         _client.value?.close()
         _client.value = null
+        _audio.value?.stop()
+        _audio.value = null
     }
 }

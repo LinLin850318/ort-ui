@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ortui.OrtApp
+import com.ortui.native.GuestAudio
 import com.ortui.native.RfbClient
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -81,6 +82,7 @@ fun DesktopPage(app: OrtApp) {
     val entries by app.rootfs.entries.collectAsState()
     val session by app.session.collectAsState()
     val client by app.desktop.client.collectAsState()
+    val audio by app.desktop.audio.collectAsState()
     val keyboard = LocalSoftwareKeyboardController.current
 
     var phase by remember { mutableStateOf(Phase.NONE) }
@@ -334,6 +336,7 @@ fun DesktopPage(app: OrtApp) {
         if (phase == Phase.LIVE && client != null && !immersive) {
             DesktopToolbar(
                 client = client!!,
+                audio = audio,
                 showKeys = showKeys,
                 rightClick = rightClick,
                 onKeyboard = {
@@ -611,6 +614,7 @@ private fun SetupCard(
 @Composable
 private fun DesktopToolbar(
     client: RfbClient,
+    audio: GuestAudio?,
     showKeys: Boolean,
     rightClick: Boolean,
     onKeyboard: () -> Unit,
@@ -647,6 +651,8 @@ private fun DesktopToolbar(
         ToolChip("日志", false, onLogs)
         ToolChip("重连", false, onReconnect)
         ToolChip("全屏", false, onImmersive)
+        // 声音：点一下静音/取消静音；右边那条小电平只说明"客机到底有没有在响"。
+        AudioChip(audio)
         Spacer(Modifier.weight(1f))
         BasicText(
             "${client.updates} 帧 · ${client.bytesIn / 1024} KB",
@@ -654,6 +660,45 @@ private fun DesktopToolbar(
         )
         Spacer(Modifier.width(8.dp))
         ToolChip("断开", false, onClose)
+    }
+}
+
+/** 声音开关 + 电平条。电平条存在的意义：静音时也能确认客机在放东西（而不是没装 pulseaudio）。 */
+@Composable
+private fun AudioChip(audio: GuestAudio?) {
+    val level by (audio?.level ?: remember { kotlinx.coroutines.flow.MutableStateFlow(0f) }).collectAsState()
+    val state by (audio?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow<GuestAudio.State>(GuestAudio.State.Idle) }).collectAsState()
+    var muted by remember(audio) { mutableStateOf(audio?.muted ?: false) }
+    val live = state is GuestAudio.State.Live
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        BasicText(
+            if (muted) "静音" else "声音",
+            Modifier
+                .padding(horizontal = 2.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (live && !muted) Jade.copy(alpha = 0.2f) else Color(0x14FFFFFF))
+                .clickable {
+                    muted = !muted
+                    audio?.muted = muted
+                }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            style = TextStyle(color = if (muted) TextMuted else if (live) Jade else TextMain, fontSize = 11.sp)
+        )
+        Spacer(Modifier.width(4.dp))
+        Box(
+            Modifier
+                .width(26.dp)
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Color(0x22FFFFFF))
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(level.coerceIn(0f, 1f))
+                    .height(3.dp)
+                    .background(if (muted) TextMuted.copy(alpha = 0.4f) else Jade)
+            )
+        }
     }
 }
 
