@@ -453,6 +453,44 @@ object GuestScripts {
           return 1
         }
 
+        # 显示后端：Xvnc 是"X 服务器 + VNC 服务器同一个进程"，画面不用经过一次 X 共享内存往返，
+        # 同分辨率下比 Xvfb + x11vnc 少一份拷贝；代价是 VNC 层崩了桌面也一起崩。
+        # 默认 auto：装了 Xvnc 就优先它，起不来自动退回 Xvfb + x11vnc。
+        start_display() {
+          prelude
+          load_conf
+          case "§{YG_BACKEND:-auto}" in
+            x11vnc)
+              start_x || return 1
+              start_vnc || return 1
+              mark_backend x11vnc ;;
+            xvnc)
+              start_xvnc || return 1
+              mark_backend xvnc ;;
+            *)
+              if pgrep -f "Xvfb §DISP " >/dev/null 2>&1; then
+                start_vnc || return 1
+                mark_backend x11vnc
+              elif has Xvnc && start_xvnc; then
+                mark_backend xvnc
+              else
+                has Xvnc && log "Xvnc 起不来，退回 Xvfb + x11vnc"
+                start_x || return 1
+                start_vnc || return 1
+                mark_backend x11vnc
+              fi ;;
+          esac
+        }
+
+        mark_backend() {
+          [ -f "§CONF" ] || return 0
+          if grep -q "^YG_BACKEND_USED=" "§CONF" 2>/dev/null; then
+            sed -i "s/^YG_BACKEND_USED=.*/YG_BACKEND_USED=§1/" "§CONF"
+          else
+            echo "YG_BACKEND_USED=§1" >> "§CONF"
+          fi
+        }
+
         start_wm() {
           load_conf
           export DISPLAY="§DISP"
@@ -532,12 +570,7 @@ object GuestScripts {
           GEOM=§{1:-§{YG_GEOM:-1280x800}}
           DPI=§{2:-§{YG_DPI:-160}}
           prelude
-          if has Xvnc; then
-            start_xvnc || exit 1
-          else
-            start_x || exit 1
-            start_vnc || exit 1
-          fi
+          start_display || exit 1
           start_wm
           start_audio
           log "桌面就绪：§DISP §GEOM dpi §DPI · 客户端连 127.0.0.1:§PORT"
@@ -558,6 +591,16 @@ object GuestScripts {
             cmd_stop >/dev/null 2>&1
             cmd_start "§@"
             return
+          fi
+          if pgrep -f "Xvnc §DISP " >/dev/null 2>&1; then
+            log "当前是 Xvnc（X 与 VNC 同一进程），只能整体重启，窗口会丢"
+            pkill -f "Xvnc §DISP " 2>/dev/null || true
+            sleep 0.4
+            start_display || exit 1
+            start_wm
+            start_audio
+            log "桌面已重建：127.0.0.1:§PORT"
+            exit 0
           fi
           log "X 还在（§DISP），只重启 VNC 层，窗口不动"
           pkill -f "x11vnc .*-rfbport §PORT " 2>/dev/null || true
@@ -590,6 +633,7 @@ object GuestScripts {
           load_conf
           echo "系统：§(os_id) · 包管理：§(pkg_kind)"
           echo "配置：§{YG_PROFILE:-未安装} · §{YG_WM:-无 WM} · §{YG_GEOM:-默认} · dpi §{YG_DPI:-默认}"
+          echo "显示后端：§{YG_BACKEND_USED:-未启动}（偏好 §{YG_BACKEND:-auto}）"
           pgrep -a -f "Xvfb §DISP " 2>/dev/null || echo "Xvfb：未运行"
           pgrep -a -f "x11vnc" 2>/dev/null || pgrep -a -f "Xvnc §DISP " 2>/dev/null || echo "VNC 服务：未运行"
           [ -S "/tmp/.X11-unix/X§{DISP#:}" ] && echo "X 套接字：在" || echo "X 套接字：不在"
@@ -601,6 +645,23 @@ object GuestScripts {
         }
 
         # 音频自检：一条命令把"有没有声音"拆成四个可判定的问题，别靠猜。
+        # 切显示后端：auto / xvnc / x11vnc。写完提示下次 start 生效，不当场重启桌面。
+        cmd_backend() {
+          want="§{1:-}"
+          case "§want" in
+            auto|xvnc|x11vnc) ;;
+            *) echo "用法: yg-desktop backend auto|xvnc|x11vnc"; return 2 ;;
+          esac
+          load_conf
+          [ -f "§CONF" ] || echo "YG_PROFILE=x" > "§CONF"
+          if grep -q "^YG_BACKEND=" "§CONF" 2>/dev/null; then
+            sed -i "s/^YG_BACKEND=.*/YG_BACKEND=§want/" "§CONF"
+          else
+            echo "YG_BACKEND=§want" >> "§CONF"
+          fi
+          echo "显示后端已设为 §want（下次 yg-desktop restart 生效）"
+        }
+
         cmd_audio() {
           load_conf
           echo "① 客户端环境：PULSE_SERVER=§{PULSE_SERVER:-未设置}"
@@ -641,8 +702,9 @@ object GuestScripts {
           stop)    cmd_stop ;;
           status)  cmd_status ;;
           audio)   shift; cmd_audio "§@" ;;
+          backend) shift; cmd_backend "§@" ;;
           logs)    shift; cmd_logs "§@" ;;
-          *) echo "用法: yg-desktop install [light|full] | start [1280x800] [dpi] | restart | revive | stop | status | audio [tone] | logs [行数]" ;;
+          *) echo "用法: yg-desktop install [light|full] | start [1280x800] [dpi] | restart | revive | stop | status | audio [tone] | backend [auto\|xvnc\|x11vnc] | logs [行数]" ;;
         esac
         """.trimIndent()
     )

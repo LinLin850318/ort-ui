@@ -236,6 +236,22 @@ Ubuntu 24.04 base rootfs，同一台机器上交替跑三遍取最小值）：
 6. **字体缓存只扫一次**：`/var/.yg-fc-done` 标记，第一次开桌面时 `fc-cache -f`，以后跳过。
 7. **运行期不再带 `--link2symlink`**：它只在安装/写入阶段有意义。
 
+## 0.0.1 (vc151) 默认换到更短的显示链路：Xvnc 优先
+
+画面链路原来固定是 `Xvfb → x11vnc`：两个进程，中间靠 X 的共享内存往返一次。
+`Xvnc` 把 X 服务器和 VNC 服务器做成同一个进程，同样的分辨率下就少这一份拷贝。
+
+这一版默认 `auto`：**装了 Xvnc 就优先用它**，起不来（老版本不认 `-CompareFB` 之类参数）自动退回
+`Xvfb + x11vnc`，两条路都在同一份脚本里，日志里能看到实际用的哪条。
+
+代价写清楚：Xvnc 模式下 VNC 层和桌面是一个进程，崩了窗口就一起没；`Xvfb + x11vnc` 模式才能
+"只重启 VNC、窗口留着"（vc149 的 `revive`）。想固定用哪条：
+
+```
+yg-desktop backend auto|xvnc|x11vnc      # 写进配置，下次 restart 生效
+yg-desktop status                        # 回显「显示后端：xvnc（偏好 auto）」
+```
+
 ## 0.0.1 (vc150) 主流发行版补齐：Debian / Kali / Fedora / openSUSE / Rocky
 
 一键装从 4 个扩到 10 个，全部走官方 arm64 镜像（层都是 gzip，解包器直接吃）：
