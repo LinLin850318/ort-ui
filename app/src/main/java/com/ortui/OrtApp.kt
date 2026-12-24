@@ -11,6 +11,7 @@ import com.ortui.native.DesktopRuntime
 import com.ortui.native.EngineStore
 import com.ortui.native.GuestArch
 import com.ortui.native.GuestSessionService
+import com.ortui.native.PerfProfile
 import com.ortui.native.ProotRuntime
 import com.ortui.native.RootfsStore
 import com.ortui.native.ShellSession
@@ -61,6 +62,9 @@ class OrtApp : Application() {
         // 有临时目录才起得来：PRoot 默认往 $TMPDIR 落临时文件，Android 上没有可写的 /tmp。
         ProotRuntime.tmpDir = File(cacheDir, "proot-tmp").apply { mkdirs() }
         CrashGuard.install(this)
+
+        // 性能档位是持久化的（seccomp 能否用取决于这台机器的内核，测一次记一辈子）。
+        PerfProfile.load(this)
 
         rootfs = RootfsStore(this)
         engines = EngineStore(this)

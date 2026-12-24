@@ -38,6 +38,7 @@ import com.ortui.data.CrashGuard
 import com.ortui.data.StorageGuard
 import com.ortui.data.UpdateService
 import com.ortui.native.GuestDiagnostics
+import com.ortui.native.PerfProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -281,6 +282,21 @@ fun SupportPage(app: OrtApp) {
                         BasicText(it, style = TextStyle(color = Jade, fontSize = 11.sp))
                     }
                 }
+            }
+        }
+
+        SectionLabel("性能", "PERF")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                MetaRow("档位", PerfProfile.summary())
+                MetaRow("自测", PerfProfile.note)
+                Spacer(Modifier.height(4.dp))
+                BasicText(
+                    "能说的只有测出来的数：arm64 客机的指令是本机 CPU 直接执行的，纯计算与真机同级，" +
+                        "差别全在 PRoot 的 syscall 拦截上（换来的代价是能装系统、能 apt、能当 root）。" +
+                        "x86_64 客机是逐条翻译，慢几倍是物理事实，本应用不会把它说成接近原生。",
+                    style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp)
+                )
             }
         }
 

@@ -35,7 +35,9 @@ import kotlin.math.min
  */
 class RfbClient(
     private val host: String = "127.0.0.1",
-    private val port: Int = 5900
+    private val port: Int = 5900,
+    /** 是否尝试 ContinuousUpdates（服务端有变化就推，不用每帧一问一答）。 */
+    private val lowLatency: Boolean = true
 ) {
 
     sealed interface State {
@@ -68,6 +70,11 @@ class RfbClient(
     private var width = 0
     private var height = 0
     private var running = false
+    /** 服务端是否已经进入连续推送模式；进了就不再发 FramebufferUpdateRequest。 */
+    private var continuous = false
+    private var triedContinuous = false
+    /** 最近一次收到画面更新的时刻，看门狗用它判断"连续推送是不是真的在工作"。 */
+    @Volatile private var lastUpdateAt = System.currentTimeMillis()
 
     // 统计（界面上显示用，也方便判断到底卡在哪一步）
     @Volatile var bytesIn: Long = 0L
@@ -90,61 +97,125 @@ class RfbClient(
         // zlib 状态是跟着连接走的，断开就得扔掉，否则下一条连接的第一帧会解错。
         runCatching { zlib?.end() }
         zlib = null
+        continuous = false
+        triedContinuous = false
         _state.value = State.Idle
     }
 
     private fun runLoop() {
-        try {
-            runCatching { zlib?.end() }
-            zlib = java.util.zip.Inflater()
-            val s = Socket()
-            s.tcpNoDelay = true
-            s.connect(InetSocketAddress(host, port), 4000)
-            socket = s
-            val input = DataInputStream(BufferedInputStream(s.getInputStream(), 64 * 1024))
-            val output = BufferedOutputStream(s.getOutputStream(), 16 * 1024)
-            out = output
-
-            handshake(input, output)
-
-            // 我们要的像素格式：32 位、三原色各 8 位、小端，落进 ARGB_8888 不用再转。
-            val pf = ByteArray(16)
-            pf[0] = 32                           // bits-per-pixel
-            pf[1] = 24                           // depth
-            pf[2] = 0                            // big-endian
-            pf[3] = 1                            // true-colour
-            pf[4] = 0; pf[5] = 0xFF.toByte()      // red-max   255（u16 大端）
-            pf[6] = 0; pf[7] = 0xFF.toByte()      // green-max 255
-            pf[8] = 0; pf[9] = 0xFF.toByte()      // blue-max  255
-            pf[10] = 16                          // red-shift
-            pf[11] = 8                           // green-shift
-            pf[12] = 0                           // blue-shift
-            synchronized(output) {
-                output.write(byteArrayOf(0, 0, 0, 0))   // SetPixelFormat
-                output.write(pf)
-                output.flush()
-                // SetEncodings：ZRLE(16)、CopyRect(1)、Hextile(5)、Raw(0)、DesktopSize(-223)
-                output.write(byteArrayOf(2, 0, 0, 5))
-                listOf(16, 1, 5, 0, -223).forEach { enc -> writeInt(output, enc) }
-                output.flush()
+        var wantContinuous = lowLatency
+        while (running) {
+            val failure = runCatching { session(wantContinuous) }.exceptionOrNull()
+            if (!running) return
+            if (failure == null) return
+            // 刚连上就断，而且是在发了 EnableContinuousUpdates 之后：多半是服务端不认识这条消息
+            // （libvncserver 对未知客户端消息的处理就是直接关连接）。降级成"一问一答"重连一次，
+            // 用户看到的是"画面短暂重连"，不是"服务端断开"。
+            if (wantContinuous && continuous) {
+                wantContinuous = false
+                continuous = false
+                triedContinuous = false
+                runCatching { socket?.close() }
+                socket = null
+                out = null
+                continue
             }
-            requestUpdate(false)
-
-            while (running) {
-                val type = input.readUnsignedByte()
-                when (type) {
-                    0 -> readFramebufferUpdate(input)
-                    1 -> readColourMap(input)                // SetColourMapEntries
-                    2 -> Unit                              // Bell
-                    3 -> readServerCutText(input)
-                    else -> throw IllegalStateException("未知消息类型 $type")
-                }
+            val reason = when (failure) {
+                is EOFException -> "服务端断开"
+                else -> failure.message ?: failure.javaClass.simpleName
             }
-        } catch (e: EOFException) {
-            fail("服务端断开")
-        } catch (e: Throwable) {
-            if (running) fail(e.message ?: e.javaClass.simpleName)
+            fail(reason)
+            return
         }
+    }
+
+    /** 一条连接从握手到断开。失败时抛异常，由 [runLoop] 决定是降级重连还是报错。 */
+    private fun session(wantContinuous: Boolean) {
+        runCatching { zlib?.end() }
+        zlib = java.util.zip.Inflater()
+        continuous = false
+        triedContinuous = false
+        val s = Socket()
+        s.tcpNoDelay = true
+        s.connect(InetSocketAddress(host, port), 4000)
+        socket = s
+        val input = DataInputStream(BufferedInputStream(s.getInputStream(), 64 * 1024))
+        val output = BufferedOutputStream(s.getOutputStream(), 16 * 1024)
+        out = output
+
+        handshake(input, output)
+
+        // 我们要的像素格式：32 位、三原色各 8 位、小端，落进 ARGB_8888 不用再转。
+        val pf = ByteArray(16)
+        pf[0] = 32                           // bits-per-pixel
+        pf[1] = 24                           // depth
+        pf[2] = 0                            // big-endian
+        pf[3] = 1                            // true-colour
+        pf[4] = 0; pf[5] = 0xFF.toByte()      // red-max   255（u16 大端）
+        pf[6] = 0; pf[7] = 0xFF.toByte()      // green-max 255
+        pf[8] = 0; pf[9] = 0xFF.toByte()      // blue-max  255
+        pf[10] = 16                          // red-shift
+        pf[11] = 8                           // green-shift
+        pf[12] = 0                           // blue-shift
+        synchronized(output) {
+            output.write(byteArrayOf(0, 0, 0, 0))   // SetPixelFormat
+            output.write(pf)
+            output.flush()
+            // SetEncodings：ZRLE(16)、CopyRect(1)、Hextile(5)、Raw(0)、DesktopSize(-223)，
+            // 低延迟模式再带上 ContinuousUpdates(-313)：服务端就不再等我们问，画面一变就推。
+            val encodings = mutableListOf(16, 1, 5, 0, -223)
+            if (wantContinuous) encodings += -313
+            output.write(byteArrayOf(2, 0, 0, encodings.size.toByte()))
+            encodings.forEach { enc -> writeInt(output, enc) }
+            output.flush()
+        }
+        requestUpdate(false)
+        startWatchdog()
+
+        while (running) {
+            val type = input.readUnsignedByte()
+            when (type) {
+                0 -> readFramebufferUpdate(input)
+                1 -> readColourMap(input)                // SetColourMapEntries
+                2 -> Unit                              // Bell
+                3 -> readServerCutText(input)
+                // EndOfContinuousUpdates：服务端说"我不推了"，老老实实退回一问一答。
+                150 -> {
+                    continuous = false
+                    requestUpdate(true)
+                }
+                // ServerFence：必须回一条 ClientFence，否则服务端会一直等（拖动会卡住）。
+                248 -> replyFence(input)
+                else -> throw IllegalStateException("未知消息类型 $type")
+            }
+        }
+    }
+
+    /**
+     * 连续推送的保命绳。
+     *
+     * 服务端接受了 -313 也未必真的推（有的版本只在有输入时才刷新），这时画面会停在最后一帧，
+     * 表现成"点了没反应、过一会儿才动"。看门狗发现 2.5 秒没有任何更新就补一条普通请求；
+     * 连着两次还不动，就认定这条路走不通，退回全程一问一答。
+     */
+    private fun startWatchdog() {
+        val t = Thread(Runnable {
+            var misses = 0
+            while (running) {
+                Thread.sleep(700)
+                if (!continuous) { misses = 0; continue }
+                val idle = System.currentTimeMillis() - lastUpdateAt
+                if (idle < 2500) { misses = 0; continue }
+                misses++
+                if (misses >= 2) {
+                    continuous = false
+                    break
+                }
+                requestUpdate(false)
+            }
+        }, "rfb-watchdog")
+        t.isDaemon = true
+        t.start()
     }
 
     private fun handshake(input: DataInputStream, output: OutputStream) {
@@ -273,13 +344,51 @@ class RfbClient(
             }
         }
         updates++
+        lastUpdateAt = System.currentTimeMillis()
         if (dx1 >= dx0 && dy1 >= dy0) {
             val bw = dx1 - dx0 + 1
             val bh = dy1 - dy0 + 1
             bitmap?.setPixels(pixels, dy0 * width + dx0, width, dx0, dy0, bw, bh)
         }
         _frame.value++
-        requestUpdate(true)
+        if (!continuous && !triedContinuous) {
+            // 第一帧拿到之后再开连续推送：协议要求先有一次正常的取帧，某些服务端才认。
+            triedContinuous = true
+            enableContinuous()
+        }
+        if (!continuous) requestUpdate(true)
+    }
+
+    /** EnableContinuousUpdates：u8 类型 150、u8 开关、u16 x/y/w/h（全屏）。 */
+    private fun enableContinuous() {
+        val output = out ?: return
+        if (width <= 0 || height <= 0) return
+        synchronized(output) {
+            runCatching {
+                output.write(byteArrayOf(150.toByte(), 1))
+                writeShort(output, 0); writeShort(output, 0)
+                writeShort(output, width); writeShort(output, height)
+                output.flush()
+            }.onSuccess { continuous = true }
+        }
+    }
+
+    /** ServerFence → 回 ClientFence（类型同为 248，语义按方向区分）。 */
+    private fun replyFence(input: DataInputStream) {
+        readExactly(input, ByteArray(3))            // padding
+        val flags = input.readUnsignedByte()
+        val length = input.readInt().coerceIn(0, 64)
+        val payload = ByteArray(length)
+        if (length > 0) readExactly(input, payload)
+        val output = out ?: return
+        synchronized(output) {
+            runCatching {
+                output.write(byteArrayOf(248.toByte(), 0, 0, 0, flags.toByte()))
+                writeInt(output, payload.size)
+                if (payload.isNotEmpty()) output.write(payload)
+                output.flush()
+            }
+        }
     }
 
     /** 越界矩形的数据也要读掉，不然流就错位了；这些像素直接丢弃。 */

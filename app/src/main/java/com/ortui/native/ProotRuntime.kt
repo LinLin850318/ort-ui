@@ -57,7 +57,8 @@ object ProotRuntime {
         extraBinds: List<String> = emptyList(),
         workDir: String = "/root",
         shareDir: File? = null,
-        engine: File? = null
+        engine: File? = null,
+        link2symlink: Boolean = true
     ): List<String> {
         // -q 是"指令转换"的挂钩：PRoot 会把每条要执行的命令前缀成 `<engine> /bin/sh ...`。
         // 它只影响 exec 的那一层，路径翻译、绑定、系统调用都还是原来的 PRoot 行为。
@@ -65,8 +66,9 @@ object ProotRuntime {
         engine?.let { base += listOf("-q", it.absolutePath) }
         base += listOf(
             "-r", root.absolutePath,
+            // 注意：这里不加 --kill-on-exit。会话退出时它会把客机里 nohup 起来的 Xvfb / VNC
+            // 一起带走，表现成"关掉终端桌面就黑"。残留进程由 killStrays 统一收。
             "-0",
-            "--link2symlink",
             // 客机里 uname -r 看到的是这个。apk 与部分软件会拿内核版本做判断，
             // 太老的版本号（Android 的 5.10）会触发一些没必要的兼容分支。
             "--kernel-release=6.8.0-youguest",
@@ -77,6 +79,10 @@ object ProotRuntime {
             "-b", "/dev/null:/dev/null",
             "-w", workDir
         )
+        // --link2symlink 只在"安装/写入"阶段需要（dpkg/rpm 会在同一文件系统里做硬链接，
+        // 有些环境下内核不允许，PRoot 用符号链接兜住）。跑起来之后它只会让 link/rename
+        // 多走一次改写，所以在运行期关掉。
+        if (link2symlink) base += listOf("--link2symlink")
         File("/dev/shm").takeIf { it.isDirectory }?.let { base += listOf("-b", "/dev/shm") }
         // 共享目录：手机的 files/share 绑到客机 /mnt/share，两边读写同一份文件。
         shareDir?.let {
@@ -88,7 +94,7 @@ object ProotRuntime {
         return base
     }
 
-    fun environment(): Map<String, String> {
+    fun environment(seccomp: Boolean = PerfProfile.seccomp): Map<String, String> {
         val env = mutableMapOf(
             "HOME" to "/root",
             "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -100,10 +106,12 @@ object ProotRuntime {
             "USER" to "root",
             "LOGNAME" to "root",
             // 关门打狗：客机里跑的 GUI 程序（icewm 等）不该去连宿主的总线。
-            "XDG_RUNTIME_DIR" to "/tmp/.xdg",
-            // PRoot 的 seccomp 加速在部分国产内核上会被拦，关掉它只慢一点，但不会莫名 SIGSYS。
-            "PROOT_NO_SECCOMP" to "1"
+            "XDG_RUNTIME_DIR" to "/tmp/.xdg"
         )
+        // PRoot 的 seccomp 快路径：开着能少走一部分 ptrace 往返，但在少数内核/安全模块上装过滤器
+        // 会被拒（表现是 SIGSYS 或直接退出）。这里只是"按当前结论设置"，结论本身来自 PerfProbe
+        // 在真机上跑出来的结果，见 PerfProfile。
+        if (!seccomp) env["PROOT_NO_SECCOMP"] = "1"
         tmpDir?.let {
             runCatching { it.mkdirs() }
             // 这一行决定"能不能起来"，见上面字段注释。
@@ -119,14 +127,18 @@ object ProotRuntime {
         root: File,
         command: String,
         timeoutMs: Long = 20_000,
-        engine: File? = null
+        engine: File? = null,
+        seccomp: Boolean = PerfProfile.seccomp,
+        link2symlink: Boolean = true
     ): Result<String> =
         runCatching {
             val exe = binary(context) ?: error("APK 里没有 libproot.so")
             val builder = ProcessBuilder(
-                listOf(exe.absolutePath) + command(root, engine = engine) + listOf("/bin/sh", "-c", command)
+                listOf(exe.absolutePath) +
+                    command(root, engine = engine, link2symlink = link2symlink) +
+                    listOf("/bin/sh", "-c", command)
             )
-            builder.environment().putAll(environment())
+            builder.environment().putAll(environment(seccomp))
             builder.redirectErrorStream(true)
             val process = builder.start()
             val output = StringBuilder()
@@ -155,12 +167,15 @@ object ProotRuntime {
         exe: File,
         script: String,
         timeoutMs: Long = 25_000,
-        engine: File? = null
+        engine: File? = null,
+        seccomp: Boolean = PerfProfile.seccomp
     ): String = runCatching {
         val builder = ProcessBuilder(
-            listOf(exe.absolutePath) + command(root, engine = engine) + listOf("/bin/sh", "-c", script)
+            listOf(exe.absolutePath) +
+                command(root, engine = engine, link2symlink = false) +
+                listOf("/bin/sh", "-c", script)
         )
-        builder.environment().putAll(environment())
+        builder.environment().putAll(environment(seccomp))
         builder.redirectErrorStream(true)
         val process = builder.start()
         val text = process.inputStream.bufferedReader().readText()

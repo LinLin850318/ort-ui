@@ -247,3 +247,47 @@ proot -q /data/data/com.ortui.vm/files/engines/qemu-x86_64 \
 - 32 位 x86（i386）要单独装 `qemu-i386`；不打 `-cpu` 参数，走 qemu 默认 CPU 模型。
 - 引擎缺失时 `OrtApp.startGuest` 直接拒绝启动并记日志，不会给用户一个"ENOEXEC 但不知道为什么"的黑屏。
 - 麒麟 / UOS 的 rootfs 仍需用户自备（无公开 arm64 镜像、无公开 apt 源），导入后由本层接管。
+
+## vc144：性能层
+
+### 测量方法（可复现）
+
+宿主（x86_64 Ubuntu）安装 `proot 5.1.0`，解开 `ubuntu-base-24.04.5-base-amd64.tar.gz`，三组负载
+各跑 3 轮取最小值，宿主与客机交替执行，避免缓存单边受益：
+
+```
+# 纯计算
+sh -c 'i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done'
+# 进程创建
+sh -c 'i=0; while [ $i -lt 60 ]; do /bin/true; i=$((i+1)); done'
+# 文件遍历（客机里 /usr/lib 与宿主 /tmp/rootfs-x/usr/lib 是同一棵树）
+find /usr/lib -maxdepth 3 -name '*.so*' | wc -l
+```
+
+结果见 README 的表格。要点：**CPU 为 0 开销，系统调用每次几十微秒**。这条结论决定了界面上
+能写什么：可以写"纯计算和真机同级"，不能写"整机只慢 5%"。
+
+### 为什么不做"5% 承诺"
+
+PRoot 的模型是 ptrace 拦截 + 路径改写：每个需要改写的系统调用都要停下来、改、再放行。
+这部分开销与"做了多少系统调用"成正比，与 CPU 快慢无关。要把它压到 5% 以内只有三条路：
+内核模块（Android 不允许）、`bwrap`/`chroot`（需要 root）、或者干脆不要路径虚拟化（那就不叫装系统了）。
+所以本项目选择：把开销尽量压小 + 把真实数字写在界面上。
+
+### seccomp 快路径的自动决策
+
+`PerfProbe.calibrate()`：
+1. 宿主基线：`/system/bin/sh` 跑 12 次 `/system/bin/true`；
+2. 客机：同一循环，分别用 `seccomp=on` / `seccomp=off` 各跑 3 轮取中位；
+3. 判定：`on` 跑得通且不比 `off` 慢 → 用 `on`；否则用 `off`；
+4. 结论写入 `SharedPreferences`（键 `yg_perf`），`PerfProfile.load()` 在 `OrtApp.onCreate` 里读。
+
+### RFB 连续推送的降级路径
+
+```
+SetEncodings(+ (-313))
+  → 第一帧后 EnableContinuousUpdates(全屏)
+    → 服务端支持：不再发 FramebufferUpdateRequest
+    → 服务端不认识这条消息（关连接）→ runLoop 捕获 → 降级重连（wantContinuous=false）
+    → 服务端接受但不推 → 看门狗 2.5s 补一次普通请求 → 连续两次 → 退回一问一答
+```

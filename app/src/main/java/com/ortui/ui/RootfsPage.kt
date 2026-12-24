@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ortui.OrtApp
 import com.ortui.data.StorageGuard
+import com.ortui.native.PerfProfile
+import com.ortui.native.PerfProbe
 import com.ortui.native.ProotRuntime
 import com.ortui.native.RootfsStore
 import kotlinx.coroutines.launch
@@ -50,6 +52,8 @@ fun RootfsPage(app: OrtApp) {
     var note by remember { mutableStateOf<String?>(null) }
     var confirmId by remember { mutableStateOf<String?>(null) }
     val prootOk = remember { ProotRuntime.isAvailable(context) }
+    // PerfProfile 里是普通字段而不是 State，改完用这个计数器触发重组。
+    var perfTick by remember { mutableStateOf(0) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -84,7 +88,7 @@ fun RootfsPage(app: OrtApp) {
                 MetaRow("版本", ProotRuntime.version(context))
                 MetaRow("执行方式", "ptrace 重映射路径 + 自装 ELF，不经过内核 exec")
                 MetaRow("指令翻译", "无（arm64 → arm64，本机 CPU 原生跑）")
-                MetaRow("宿主开销", "只有 syscall 拦截，通常 3–8%")
+                MetaRow("宿主开销", "只有 syscall 拦截 · 见下方性能面板")
                 MetaRow("指令转换", app.engines.summary())
             }
         }
@@ -132,6 +136,70 @@ fun RootfsPage(app: OrtApp) {
                         }
                     )
                 }
+            }
+        }
+
+        SectionLabel("性能", "PERF")
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                perfTick.let {
+                    MetaRow("当前档位", PerfProfile.summary())
+                    MetaRow("自测结论", PerfProfile.note)
+                }
+                Spacer(Modifier.height(6.dp))
+                BasicText(
+                    "arm64 客机是指令级原生：编译、解码、计算这类纯 CPU 的活和真机一样快，开销只在" +
+                        "系统调用这一层。seccomp 快路径让 PRoot 只拦需要改写的调用，其余直接放行，" +
+                        "apt、解包、桌面启动这些 syscall 密集的动作差别最大；纯计算的活它一分钱都不收。" +
+                        "x86_64 客机另算——" +
+                        "那是逐条翻译指令，快不了，界面上不会假装它快。",
+                    style = TextStyle(color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp)
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionButton(
+                        text = "校准性能",
+                        modifier = Modifier.weight(1f),
+                        primary = !PerfProfile.calibrated,
+                        enabled = busy == null && entries.isNotEmpty(),
+                        onClick = {
+                            val entry = entries.firstOrNull()
+                            if (entry != null) {
+                                scope.launch {
+                                    note = "正在测：客机跑 12 次命令 vs 宿主跑 12 次…"
+                                    val report = PerfProbe.calibrate(context, File(entry.dir), null)
+                                    note = report.text
+                                    perfTick++
+                                }
+                            }
+                        }
+                    )
+                    ActionButton(
+                        text = if (PerfProfile.seccomp) "seccomp 开" else "seccomp 关",
+                        modifier = Modifier.weight(1f),
+                        primary = false,
+                        enabled = busy == null,
+                        onClick = {
+                            PerfProfile.setSeccomp(context, !PerfProfile.seccomp)
+                            note = if (PerfProfile.seccomp) "已打开 seccomp 快路径（下次启动生效）"
+                            else "已关闭 seccomp 快路径（兼容优先）"
+                            perfTick++
+                        }
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                ActionButton(
+                    text = if (PerfProfile.lowLatency) "低延迟画面：开" else "低延迟画面：关",
+                    modifier = Modifier.fillMaxWidth(),
+                    primary = false,
+                    enabled = busy == null,
+                    onClick = {
+                        PerfProfile.setLowLatency(context, !PerfProfile.lowLatency)
+                        note = if (PerfProfile.lowLatency) "已开启连续推送（拖动更跟手），重连桌面生效"
+                        else "已改回一问一答模式，重连桌面生效"
+                        perfTick++
+                    }
+                )
             }
         }
 

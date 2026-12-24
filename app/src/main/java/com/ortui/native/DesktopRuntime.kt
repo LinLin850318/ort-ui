@@ -24,7 +24,8 @@ class DesktopRuntime(private val app: OrtApp) {
                 else -> current.close()
             }
         }
-        val fresh = RfbClient("127.0.0.1", port).also {
+        // 低延迟：服务端有变化就推，不用每帧一问一答。服务端不认这条扩展时客户端会自己降级重连。
+        val fresh = RfbClient("127.0.0.1", port, lowLatency = PerfProfile.lowLatency).also {
             // 客机里复制了东西：顺手同步到手机剪贴板，粘到别的应用里就能用。
             it.onServerCut = { text -> app.bridge.pushClipboard(text) }
             it.connect()

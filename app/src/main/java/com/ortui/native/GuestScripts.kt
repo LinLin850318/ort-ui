@@ -45,6 +45,11 @@ object GuestScripts {
           mkdir -p "§LOG" /tmp/.X11-unix /tmp/.xdg 2>/dev/null
           chmod 1777 /tmp/.X11-unix 2>/dev/null
           chmod 777 /tmp 2>/dev/null
+          # 字体扫描是桌面第一次启动最大的一块磁盘开销，做过一次就落标记，之后直接跳过。
+          if [ ! -f /var/.yg-fc-done ] && command -v fc-cache >/dev/null 2>&1; then
+            log "第一次启动：预热字体缓存（只做一次）"
+            fc-cache -f >/dev/null 2>&1 && : >/var/.yg-fc-done 2>/dev/null
+          fi
         }
 
         load_conf() { [ -f "§CONF" ] && . "§CONF"; return 0; }
@@ -348,7 +353,7 @@ object GuestScripts {
           log "启动 x11vnc :§PORT（§1）"
           nohup x11vnc -display "§DISP" -rfbport "§PORT" -nopw -forever -shared \
             -noxdamage -noxrecord -noxfixes -norc -noremoteedb \
-            -wait 10 -defer 10 -repeat -encodings "§1" \
+            -wait 5 -defer 10 -repeat -encodings "§1" \
             >"§LOG/yg-x11vnc.log" 2>&1 &
           i=0
           while [ "§i" -lt 40 ]; do
@@ -372,20 +377,26 @@ object GuestScripts {
           fi
           n=§{DISP#:}
           rm -f "/tmp/.X§{n}-lock" "/tmp/.X11-unix/X§{n}" 2>/dev/null
-          log "启动 Xvnc §DISP §{GEOM}x24 dpi §{DPI} · rfb :§PORT"
-          nohup Xvnc "§DISP" -geometry "§GEOM" -depth 24 -dpi "§DPI" \
-            -rfbport "§PORT" -SecurityTypes None -AlwaysShared -localhost \
-            -nolisten tcp -ac -noreset >"§LOG/yg-xvnc.log" 2>&1 &
-          i=0
-          while [ "§i" -lt 60 ]; do
-            grep -q "PORT=§PORT" "§LOG/yg-xvnc.log" 2>/dev/null && return 0
-            [ -S "/tmp/.X11-unix/X§{n}" ] && pgrep -f "Xvnc §DISP " >/dev/null 2>&1 && return 0
-            sleep 0.25
-            i=§((i+1))
+          # 两轮：先带调优参数（只发变化的像素、限 30 帧、zlib 级别 1——软件渲染下解压更快），
+          # 老版本 Xvnc 不认识这些开关会直接退出，那就退回全默认。少了这一步，用户看到的就是黑屏。
+          for tune in "-CompareFB=2 -FrameRate=30 -ZlibLevel=1" ""; do
+            rm -f "§LOG/yg-xvnc.log" 2>/dev/null
+            log "启动 Xvnc §DISP §{GEOM}x24 dpi §DPI · rfb :§PORT §{tune:+（调优）}"
+            nohup Xvnc "§DISP" -geometry "§GEOM" -depth 24 -dpi "§DPI" \
+              -rfbport "§PORT" -SecurityTypes None -AlwaysShared -localhost \
+              -nolisten tcp -ac -noreset §tune >"§LOG/yg-xvnc.log" 2>&1 &
+            i=0
+            while [ "§i" -lt 60 ]; do
+              grep -q "PORT=§PORT" "§LOG/yg-xvnc.log" 2>/dev/null && return 0
+              [ -S "/tmp/.X11-unix/X§{n}" ] && pgrep -f "Xvnc §DISP " >/dev/null 2>&1 && return 0
+              sleep 0.25
+              i=§((i+1))
+            done
+            pkill -f "Xvnc §DISP " 2>/dev/null || true
+            [ -n "§tune" ] && log "带调优参数没起来，退回默认参数"
           done
           log "Xvnc 没起来，日志："
           tail -8 "§LOG/yg-xvnc.log" 2>/dev/null
-          pkill -f "Xvnc §DISP " 2>/dev/null || true
           return 1
         }
 
