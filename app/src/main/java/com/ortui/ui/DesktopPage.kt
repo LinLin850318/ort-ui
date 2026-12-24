@@ -164,8 +164,10 @@ fun DesktopPage(app: OrtApp) {
     fun startDesktop() {
         if (entries.isEmpty()) return
         phase = Phase.STARTING
-        note = "在客机里起 Xvfb 与 x11vnc…"
-        runInGuest("/usr/local/bin/yg-desktop start $geometry $dpi; echo __YG_START_DONE__")
+        note = "接上客机里的桌面（没有就起一个）…"
+        // revive 而不是 start：X 还活着、只是 VNC 那层没了的时候，只重启 VNC，
+        // 正在跑的窗口和程序原样留着——这才是"和在自己电脑上一样"。
+        runInGuest("/usr/local/bin/yg-desktop revive $geometry $dpi; echo __YG_START_DONE__")
         scope.launch {
             // x11vnc 起来要一两秒，连不上就重试，最多 30 秒。
             repeat(30) { attempt ->
@@ -186,6 +188,20 @@ fun DesktopPage(app: OrtApp) {
         if (phase == Phase.INSTALLED && app.desktop.client.value == null && !autoTried) {
             autoTried = true
             delay(300)
+            // 先纯连一次：App 被系统杀掉过、客机里的 X 还活着的场景，这样能原样接回去，
+            // 不用重启桌面、也不会丢掉刚才开着的窗口。
+            phase = Phase.STARTING
+            note = "看看之前的桌面还在不在…"
+            val probe = app.desktop.connect()
+            repeat(4) {
+                delay(400)
+                if (probe.state.value is RfbClient.State.Live) {
+                    note = null
+                    return@LaunchedEffect
+                }
+            }
+            if (probe.state.value is RfbClient.State.Live) return@LaunchedEffect
+            app.desktop.disconnect()
             startDesktop()
         }
     }

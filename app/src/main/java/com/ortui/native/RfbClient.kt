@@ -82,6 +82,11 @@ class RfbClient(
     @Volatile var updates: Int = 0
         private set
 
+    /** 曾经连上过（拿到过画面）。只有这种连接断线才值得自动重试，初次连不上就照实报错。 */
+    @Volatile private var everLive = false
+    @Volatile var reconnects: Int = 0
+        private set
+
     // 时延采样：最近 64 帧。wait = 发出请求到收到第一字节；paint = 读到像素到真的画进 Bitmap。
     // 两个数分开看才有意义：wait 大是服务端/网络的事，paint 大才是我们解码的锅。
     private var dirtySum = 0L
@@ -169,6 +174,17 @@ class RfbClient(
                 is EOFException -> "服务端断开"
                 else -> failure.message ?: failure.javaClass.simpleName
             }
+            // 画面本来是通的，掉线多半是 x11vnc 被系统或客机脚本重启了。静默重连三次，
+            // 界面上只是"连接中"闪一下，免得用户正在拖窗口时被迫点一次「重连」。
+            if (everLive && reconnects < 3 && running) {
+                reconnects++
+                _state.value = State.Connecting
+                runCatching { socket?.close() }
+                socket = null
+                out = null
+                Thread.sleep(400L * reconnects)
+                continue
+            }
             fail(reason)
             return
         }
@@ -189,6 +205,7 @@ class RfbClient(
         out = output
 
         handshake(input, output)
+        releaseHeldKeys(output)
 
         // 我们要的像素格式：32 位、三原色各 8 位、小端，落进 ARGB_8888 不用再转。
         val pf = ByteArray(16)
@@ -305,6 +322,8 @@ class RfbClient(
         if (nameBytes.isNotEmpty()) readExactly(input, nameBytes)
         val name = String(nameBytes, Charsets.UTF_8)
         resize(w, h)
+        everLive = true
+        reconnects = 0
         _state.value = State.Live(w, h, name)
     }
 
@@ -361,6 +380,22 @@ class RfbClient(
         runCatching {
             synchronized(output) { writeEncodings(output, continuous) }
         }
+    }
+
+    /** 新连接上第一件事：把上一条连接遗留的"按住的键"全部抬起（服务端收到的是 key-up）。 */
+    private fun releaseHeldKeys(output: OutputStream) {
+        val keys = synchronized(heldKeys) { heldKeys.toList() }
+        if (keys.isEmpty()) return
+        synchronized(output) {
+            runCatching {
+                keys.forEach {
+                    output.write(byteArrayOf(4, 0, 0, 0))
+                    writeInt(output, it)
+                }
+                output.flush()
+            }
+        }
+        heldKeys.clear()
     }
 
     private fun requestUpdate(incremental: Boolean) {
@@ -855,7 +890,11 @@ class RfbClient(
     }
 
     /** X keysym；ASCII 直接用码点，特殊键用固定值（见 [Keys]）。 */
+    /** 当前按住的键。断线重连时客机的 X 还认为它们按着，必须补发抬起，否则 Shift 一直"粘住"。 */
+    private val heldKeys = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+
     fun key(keysym: Int, down: Boolean) {
+        if (down) heldKeys.add(keysym) else heldKeys.remove(keysym)
         val output = out ?: return
         synchronized(output) {
             runCatching {

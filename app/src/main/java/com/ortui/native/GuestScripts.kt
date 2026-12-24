@@ -491,6 +491,35 @@ object GuestScripts {
           exit 0
         }
 
+        # 保命：X 还在、只是 VNC 那层没了，就只重启 VNC，窗口和正在跑的程序全留着。
+        # 这是"进后台被系统掐掉连接"和"桌面整体崩了"的分界线，别让它白重启一次桌面。
+        cmd_revive() {
+          load_conf
+          if ! pgrep -f "Xvfb §DISP " >/dev/null 2>&1 && ! pgrep -f "Xvnc §DISP " >/dev/null 2>&1; then
+            log "X 不在了，完整启动"
+            cmd_start "§@"
+            return
+          fi
+          if [ ! -S "/tmp/.X11-unix/X§{DISP#:}" ]; then
+            log "X 进程在但套接字不在，完整启动"
+            cmd_stop >/dev/null 2>&1
+            cmd_start "§@"
+            return
+          fi
+          log "X 还在（§DISP），只重启 VNC 层，窗口不动"
+          pkill -f "x11vnc .*-rfbport §PORT " 2>/dev/null || true
+          pkill -f "Xvnc §DISP " 2>/dev/null || true
+          sleep 0.3
+          if has Xvnc; then
+            start_xvnc || exit 1
+          else
+            start_vnc || exit 1
+          fi
+          start_audio
+          log "VNC 已恢复：127.0.0.1:§PORT"
+          exit 0
+        }
+
         cmd_stop() {
           pulseaudio -k 2>/dev/null || pkill -x pulseaudio 2>/dev/null || true
           pkill -f "x11vnc .*-rfbport §PORT " 2>/dev/null || true
@@ -555,11 +584,12 @@ object GuestScripts {
           install) shift; cmd_install "§@" ;;
           start)   shift; cmd_start "§@" ;;
           restart) shift; cmd_stop >/dev/null 2>&1; sleep 0.5; cmd_start "§@" ;;
+          revive)  shift; cmd_revive "§@" ;;
           stop)    cmd_stop ;;
           status)  cmd_status ;;
           audio)   shift; cmd_audio "§@" ;;
           logs)    shift; cmd_logs "§@" ;;
-          *) echo "用法: yg-desktop install [light|full] | start [1280x800] [dpi] | restart | stop | status | audio [tone] | logs [行数]" ;;
+          *) echo "用法: yg-desktop install [light|full] | start [1280x800] [dpi] | restart | revive | stop | status | audio [tone] | logs [行数]" ;;
         esac
         """.trimIndent()
     )
