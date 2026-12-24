@@ -4,6 +4,7 @@ package com.ortui.native
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTimestamp
 import android.media.AudioTrack
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -65,6 +66,17 @@ class GuestAudio(private val port: Int = 4713) {
             runCatching { track?.setVolume(if (muted) 0f else field) }
         }
 
+    /** 写进 AudioTrack 的帧数（1 帧 = 左右各 1 个采样）。跟 getTimestamp 比，就知道还有多少没放出去。 */
+    @Volatile private var writtenFrames = 0L
+
+    /** 估算的"现在送进去的声音，多久之后才从扬声器出来"，毫秒。 */
+    @Volatile var latencyMs: Int = 0
+        private set
+
+    /** 硬件缓冲本身有多长（毫秒）。小缓冲 = 低延迟，太小会噼啪。 */
+    @Volatile var bufferMs: Int = 0
+        private set
+
     private var socket: Socket? = null
     private var reader: Thread? = null
     private var track: AudioTrack? = null
@@ -118,8 +130,10 @@ class GuestAudio(private val port: Int = 4713) {
                     val peak = peakOf(frame)
                     _level.value = peak
                     if (!muted && out.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                        out.write(frame, 0, frame.size)
+                        val w = out.write(frame, 0, frame.size)
+                        if (w > 0) writtenFrames += w / (CHANNELS * 2)
                     }
+                    if (total % (1764 * CHANNELS * 2 * 25).toLong() < frame.size) sample(out)
                     if (total % (1764 * CHANNELS * 2 * 50).toLong() < frame.size) {
                         _state.value = State.Live(total)
                     }
@@ -138,6 +152,18 @@ class GuestAudio(private val port: Int = 4713) {
                 Thread.sleep(1000)
             }
         }
+    }
+
+    /**
+     * 用 AudioTrack.getTimestamp 反推队列深度：已经写进去、但还没被硬件播出去的帧数，
+     * 除以采样率就是这段声音还要等多久。设备不报时间戳时退回"缓冲长度一半"的保守估计。
+     */
+    private fun sample(track: AudioTrack) {
+        val ts = AudioTimestamp()
+        val ok = runCatching { track.getTimestamp(ts) }.getOrDefault(false)
+        val queued = if (ok && ts.framePosition >= 0) (writtenFrames - ts.framePosition).coerceAtLeast(0L)
+        else (bufferMs / 2).toLong() * RATE / 1000
+        latencyMs = (queued * 1000 / RATE).toInt().coerceIn(0, 2000)
     }
 
     private fun buildTrack(): AudioTrack {
@@ -160,10 +186,12 @@ class GuestAudio(private val port: Int = 4713) {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build()
             )
-            // 给 4 倍最小缓冲：客机编码/调度抖动比真机大，缓冲太小会噼啪。
-            .setBufferSizeInBytes(minBuf * 4)
+            // 2 倍最小缓冲：再小容易在客机抖动时欠载出噼啪，再大声音就明显滞后于画面。
+            .setBufferSizeInBytes(minBuf * 2)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+        // AudioTrack 没暴露 bufferSizeInBytes 的稳定接口，用我们自己申请的字节数算。
+        bufferMs = minBuf * 2 * 1000 / (RATE * CHANNELS * 2)
         track.setVolume(if (muted) 0f else volume)
         runCatching { track.setPreferredDevice(null) }
         return track
@@ -187,7 +215,7 @@ class GuestAudio(private val port: Int = 4713) {
     fun summary(): String = when (val s = _state.value) {
         State.Idle -> "未启动"
         State.Waiting -> "等客机开音频（127.0.0.1:$port）"
-        is State.Live -> "在播（${s.bytes / 1024} KB 已送达）"
+        is State.Live -> "在播（${s.bytes / 1024} KB 已送达 · 延迟 ${latencyMs}ms）"
         is State.Failed -> "不可用：${s.reason}"
     }
 

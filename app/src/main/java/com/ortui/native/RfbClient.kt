@@ -82,6 +82,41 @@ class RfbClient(
     @Volatile var updates: Int = 0
         private set
 
+    // 时延采样：最近 64 帧。wait = 发出请求到收到第一字节；paint = 读到像素到真的画进 Bitmap。
+    // 两个数分开看才有意义：wait 大是服务端/网络的事，paint 大才是我们解码的锅。
+    private val waitRing = IntArray(64)
+    private val paintRing = IntArray(64)
+    private var waitIdx = 0
+    private var paintIdx = 0
+    private var waitCnt = 0
+    private var paintCnt = 0
+    @Volatile private var requestedAt = 0L
+
+    /** 中位时延（毫秒），样本不足时返回 0。 */
+    val waitP50: Int get() = percentile(waitRing, waitCnt, 50)
+    val waitP95: Int get() = percentile(waitRing, waitCnt, 95)
+    val paintP50: Int get() = percentile(paintRing, paintCnt, 50)
+    val paintP95: Int get() = percentile(paintRing, paintCnt, 95)
+    val samples: Int get() = paintCnt
+
+    private fun record(ring: IntArray, count: Int, value: Int): Int {
+        ring[count % ring.size] = value
+        return count + 1
+    }
+
+    private fun percentile(ring: IntArray, count: Int, p: Int): Int {
+        if (count <= 0) return 0
+        val n = min(count, ring.size)
+        val copy = IntArray(n) { ring[(count - n + it) % ring.size] }
+        copy.sort()
+        return copy[((n - 1) * p / 100).coerceIn(0, n - 1)]
+    }
+
+    /** 给界面的一行字：画面要多久才看得见。 */
+    fun latencyText(): String =
+        if (samples == 0) "还没测到"
+        else "等待 ${waitP50}ms / 绘制 ${paintP50}ms（p95 ${paintP50 + (paintP95 - paintP50)}ms，${samples} 帧）"
+
     fun connect() {
         if (running) return
         running = true
@@ -281,6 +316,7 @@ class RfbClient(
 
     private fun requestUpdate(incremental: Boolean) {
         val output = out ?: return
+        requestedAt = System.currentTimeMillis()
         synchronized(output) {
             output.write(byteArrayOf(3))                 // FramebufferUpdateRequest
             output.write(byteArrayOf(if (incremental) 1 else 0))
@@ -302,6 +338,9 @@ class RfbClient(
     }
 
     private fun readFramebufferUpdate(input: DataInputStream) {
+        val msgStart = System.currentTimeMillis()
+        waitCnt = record(waitRing, waitCnt, (msgStart - requestedAt).toInt().coerceIn(0, 9999))
+        requestedAt = 0L
         input.readUnsignedByte()                          // padding
         val rects = input.readUnsignedShort()
         var dx0 = width
@@ -350,6 +389,7 @@ class RfbClient(
             val bh = dy1 - dy0 + 1
             bitmap?.setPixels(pixels, dy0 * width + dx0, width, dx0, dy0, bw, bh)
         }
+        paintCnt = record(paintRing, paintCnt, (System.currentTimeMillis() - msgStart).toInt().coerceIn(0, 9999))
         _frame.value++
         if (!continuous && !triedContinuous) {
             // 第一帧拿到之后再开连续推送：协议要求先有一次正常的取帧，某些服务端才认。

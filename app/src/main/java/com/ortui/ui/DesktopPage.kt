@@ -362,8 +362,12 @@ fun DesktopPage(app: OrtApp) {
                     note = "客机里 Ctrl+C 的内容会自动写进手机剪贴板；直接用手机的粘贴即可"
                 },
                 onStatus = {
+                    val c = client!!
+                    val a = audio
+                    note = "画面：等待 ${c.waitP50}ms · 绘制 ${c.paintP50}ms（p95 ${c.paintP95}ms）" +
+                        " ｜ 声音：延迟 ${a?.latencyMs ?: 0}ms · 缓冲 ${a?.bufferMs ?: 0}ms" +
+                        " ｜ 诊断已打到「终端」页"
                     runInGuest("/usr/local/bin/yg-desktop status; echo __YG_STATUS_DONE__")
-                    note = "诊断输出已打到「终端」页：Xvfb、x11vnc、窗口管理器、日志尾都在里面"
                 },
                 onLogs = {
                     runInGuest("/usr/local/bin/yg-desktop logs 12; echo __YG_LOGS_DONE__")
@@ -655,7 +659,8 @@ private fun DesktopToolbar(
         AudioChip(audio)
         Spacer(Modifier.weight(1f))
         BasicText(
-            "${client.updates} 帧 · ${client.bytesIn / 1024} KB",
+            "${client.updates} 帧 · ${client.bytesIn / 1024} KB · 画面 ${client.paintP50}ms" +
+                (audio?.let { " · 声 ${it.latencyMs}ms" } ?: ""),
             style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
         )
         Spacer(Modifier.width(8.dp))

@@ -518,6 +518,37 @@ object GuestScripts {
           [ -f "§LOG/yg-xvfb.log" ] && { echo "--- Xvfb 日志尾 ---"; tail -5 "§LOG/yg-xvfb.log"; }
         }
 
+        # 音频自检：一条命令把"有没有声音"拆成四个可判定的问题，别靠猜。
+        cmd_audio() {
+          load_conf
+          echo "① 客户端环境：PULSE_SERVER=§{PULSE_SERVER:-未设置}"
+          [ -f /etc/profile.d/yg-audio.sh ] && echo "   profile：§(cat /etc/profile.d/yg-audio.sh)"
+          if has pulseaudio; then echo "② 服务端：§(command -v pulseaudio)"; else echo "② 服务端：未安装（yg-desktop start 会试装，源里没有就跳过）"; fi
+          if pgrep -f "pulseaudio -n" >/dev/null 2>&1; then echo "   进程：在跑"; else echo "   进程：没在跑"; fi
+          if has pactl; then
+            echo "③ 默认 sink："
+            PULSE_SERVER=unix:/tmp/yg-pulse.sock pactl info 2>&1 | sed 's/^/   /' | head -4
+            PULSE_SERVER=unix:/tmp/yg-pulse.sock pactl list short sinks 2>&1 | sed 's/^/   /' | head -4
+          fi
+          if grep -qE "simple-protocol|4713" "§LOG/yg-pulse.log" 2>/dev/null; then
+            echo "④ 4713 端口：日志里有 simple-protocol 加载记录"
+          else
+            echo "④ 4713 端口：日志里没看到（§LOG/yg-pulse.log）"
+          fi
+          if [ "§{1:-}" = "tone" ] || [ "§{1:-}" = "test" ]; then
+            echo "--- 放 1 秒 440Hz（手机应该响）---"
+            if has speaker-test; then
+              PULSE_SERVER=unix:/tmp/yg-pulse.sock speaker-test -t sine -f 440 -c 2 -l 1 >/dev/null 2>&1 && echo "speaker-test 完成"
+            elif has paplay; then
+              PULSE_SERVER=unix:/tmp/yg-pulse.sock timeout 3 paplay /usr/share/sounds/alsa/Front_Center.wav 2>/dev/null && echo "paplay 完成"
+            else
+              echo "没有 speaker-test / paplay，装一个：yg-desktop audio 自己不会装"
+            fi
+          else
+            echo "提示：yg-desktop audio tone 可以放一声测试音"
+          fi
+        }
+
         cmd_logs() { tail -n "§{1:-20}" "§LOG/yg-x11vnc.log" 2>/dev/null; tail -n "§{1:-20}" "§LOG/yg-xvnc.log" 2>/dev/null; tail -n "§{1:-20}" "§LOG/yg-xvfb.log" 2>/dev/null; }
 
         case "§1" in
@@ -526,8 +557,9 @@ object GuestScripts {
           restart) shift; cmd_stop >/dev/null 2>&1; sleep 0.5; cmd_start "§@" ;;
           stop)    cmd_stop ;;
           status)  cmd_status ;;
+          audio)   shift; cmd_audio "§@" ;;
           logs)    shift; cmd_logs "§@" ;;
-          *) echo "用法: yg-desktop install [light|full] | start [1280x800] [dpi] | restart | stop | status | logs [行数]" ;;
+          *) echo "用法: yg-desktop install [light|full] | start [1280x800] [dpi] | restart | stop | status | audio [tone] | logs [行数]" ;;
         esac
         """.trimIndent()
     )
