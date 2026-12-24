@@ -84,6 +84,16 @@ class RfbClient(
 
     // 时延采样：最近 64 帧。wait = 发出请求到收到第一字节；paint = 读到像素到真的画进 Bitmap。
     // 两个数分开看才有意义：wait 大是服务端/网络的事，paint 大才是我们解码的锅。
+    private var dirtySum = 0L
+    private var dirtyCnt = 0
+
+    @Volatile private var _dirtyPermille = 0
+    /** 最近一帧真正变化的面积占比（千分比）。 */
+    val dirtyPermille: Int get() = _dirtyPermille
+
+    /** 平均脏区占比（千分比），用它判断编码策略是不是选错了。 */
+    val dirtyAvg: Int get() = if (dirtyCnt == 0) 0 else (dirtySum / dirtyCnt).toInt()
+
     private val waitRing = IntArray(64)
     private val paintRing = IntArray(64)
     private var waitIdx = 0
@@ -198,11 +208,7 @@ class RfbClient(
             output.flush()
             // SetEncodings：ZRLE(16)、CopyRect(1)、Hextile(5)、Raw(0)、DesktopSize(-223)，
             // 低延迟模式再带上 ContinuousUpdates(-313)：服务端就不再等我们问，画面一变就推。
-            val encodings = mutableListOf(16, 1, 5, 0, -223)
-            if (wantContinuous) encodings += -313
-            output.write(byteArrayOf(2, 0, 0, encodings.size.toByte()))
-            encodings.forEach { enc -> writeInt(output, enc) }
-            output.flush()
+            writeEncodings(output, wantContinuous)
         }
         requestUpdate(false)
         startWatchdog()
@@ -314,6 +320,49 @@ class RfbClient(
         _frame.value++
     }
 
+    /**
+     * 编码顺序 = 服务端的优先级。ZRLE 省带宽但客户端要 inflate；Hextile 带宽大些、解起来几乎是 memcpy。
+     * 手机 CPU 富余而链路窄时选前者，反过来选后者。
+     */
+    private var preferFastDecode = false
+    private var adaptSwitches = 0
+
+    val encodingName: String get() = if (preferFastDecode) "Hextile" else "ZRLE"
+
+    private fun writeEncodings(output: OutputStream, wantContinuous: Boolean) {
+        val encodings = if (preferFastDecode) mutableListOf(5, 1, 0, 16, -223)
+        else mutableListOf(16, 1, 5, 0, -223)
+        if (wantContinuous) encodings += -313
+        output.write(byteArrayOf(2, 0, 0, encodings.size.toByte()))
+        encodings.forEach { enc -> writeInt(output, enc) }
+        output.flush()
+    }
+
+    /** 每 90 帧看一次：解码比等待还慢就换成好解的编码，反之换回省带宽的。 */
+    private fun maybeAdaptEncoding() {
+        if (paintCnt < 40 || adaptSwitches >= 4) return
+        if (paintCnt % 90 != 0) return
+        val w = waitP50
+        val p = paintP50
+        if (!preferFastDecode && p >= 14 && p >= w) {
+            preferFastDecode = true
+            adaptSwitches++
+            renegotiate()
+        } else if (preferFastDecode && p <= 6 && w >= 20) {
+            preferFastDecode = false
+            adaptSwitches++
+            renegotiate()
+        }
+    }
+
+    /** 往同一条连接上重发 SetEncodings；服务端下一次编码就按新优先级来。 */
+    private fun renegotiate() {
+        val output = out ?: return
+        runCatching {
+            synchronized(output) { writeEncodings(output, continuous) }
+        }
+    }
+
     private fun requestUpdate(incremental: Boolean) {
         val output = out ?: return
         requestedAt = System.currentTimeMillis()
@@ -380,16 +429,25 @@ class RfbClient(
             if (w > 0 && h > 0) {
                 dx0 = min(dx0, x); dy0 = min(dy0, y)
                 dx1 = max(dx1, x + w - 1); dy1 = max(dy1, y + h - 1)
+                // 只把这一块真变了的像素搬进 Bitmap：一屏散着十个小区块时，
+                // 原先按外接矩形拷等于每次都拷接近整屏，白白多一次 5 MB 的读写。
+                // 服务端偶尔会给出贴边的矩形，按位图边界裁一下，别让 setPixels 抛越界。
+                val cw = min(w, width - x)
+                val ch = min(h, height - y)
+                if (cw > 0 && ch > 0) bitmap?.setPixels(pixels, y * width + x, width, x, y, cw, ch)
             }
         }
         updates++
         lastUpdateAt = System.currentTimeMillis()
+        // 脏区比例：整块外接矩形 ÷ 全屏。它决定"这一帧到底值不值得整帧重画"。
         if (dx1 >= dx0 && dy1 >= dy0) {
-            val bw = dx1 - dx0 + 1
-            val bh = dy1 - dy0 + 1
-            bitmap?.setPixels(pixels, dy0 * width + dx0, width, dx0, dy0, bw, bh)
+            val dirty = (dx1 - dx0 + 1).toLong() * (dy1 - dy0 + 1)
+            _dirtyPermille = (dirty * 1000 / (width.toLong() * height)).toInt()
+            dirtySum += _dirtyPermille
+            dirtyCnt++
         }
         paintCnt = record(paintRing, paintCnt, (System.currentTimeMillis() - msgStart).toInt().coerceIn(0, 9999))
+        maybeAdaptEncoding()
         _frame.value++
         if (!continuous && !triedContinuous) {
             // 第一帧拿到之后再开连续推送：协议要求先有一次正常的取帧，某些服务端才认。
@@ -749,7 +807,42 @@ class RfbClient(
     // ---------------------------------------------------------------- 发送
 
     /** buttonMask 位：1 左、2 中、4 右；滚轮用 4→8(上) / 5→16(下)。 */
+    /**
+     * 指针事件合流。
+     *
+     * 触摸屏一次拖动每秒能报 120+ 个点，而服务端最多按帧消费；全发出去只会在服务端队列里堆积，
+     * 抬手的瞬间还在处理几百毫秒前的坐标，表现成"手指停了、画面还在追"。这里限制到 ~140Hz，
+     * 保证"最后一次一定发出去"，中间的点直接丢掉。
+     */
+    private var lastPointerAt = 0L
+    private var pendingPointer: Triple<Int, Int, Int>? = null
+    private var flushScheduled = false
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
     fun pointer(x: Int, y: Int, buttonMask: Int) {
+        val now = System.currentTimeMillis()
+        if (now - lastPointerAt < 7) {
+            pendingPointer = Triple(x, y, buttonMask)
+            if (!flushScheduled) {
+                flushScheduled = true
+                main.postDelayed({
+                    flushScheduled = false
+                    val p = pendingPointer
+                    pendingPointer = null
+                    if (p != null) {
+                        lastPointerAt = System.currentTimeMillis()
+                        sendPointer(p.first, p.second, p.third)
+                    }
+                }, 7)
+            }
+            return
+        }
+        lastPointerAt = now
+        pendingPointer = null
+        sendPointer(x, y, buttonMask)
+    }
+
+    private fun sendPointer(x: Int, y: Int, buttonMask: Int) {
         val output = out ?: return
         synchronized(output) {
             runCatching {

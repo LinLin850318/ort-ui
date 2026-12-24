@@ -364,7 +364,7 @@ fun DesktopPage(app: OrtApp) {
                 onStatus = {
                     val c = client!!
                     val a = audio
-                    note = "画面：等待 ${c.waitP50}ms · 绘制 ${c.paintP50}ms（p95 ${c.paintP95}ms）" +
+                    note = "画面：等待 ${c.waitP50}ms · 绘制 ${c.paintP50}ms（p95 ${c.paintP95}ms）· 编码 ${c.encodingName} · 脏区 ${c.dirtyAvg / 10}%" +
                         " ｜ 声音：延迟 ${a?.latencyMs ?: 0}ms · 缓冲 ${a?.bufferMs ?: 0}ms" +
                         " ｜ 诊断已打到「终端」页"
                     runInGuest("/usr/local/bin/yg-desktop status; echo __YG_STATUS_DONE__")
@@ -659,7 +659,7 @@ private fun DesktopToolbar(
         AudioChip(audio)
         Spacer(Modifier.weight(1f))
         BasicText(
-            "${client.updates} 帧 · ${client.bytesIn / 1024} KB · 画面 ${client.paintP50}ms" +
+            "${client.updates}f · ${client.bytesIn / 1024}KB · ${client.encodingName} · 脏 ${client.dirtyAvg / 10}% · 画 ${client.paintP50}ms" +
                 (audio?.let { " · 声 ${it.latencyMs}ms" } ?: ""),
             style = TextStyle(color = TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
         )
