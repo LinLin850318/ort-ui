@@ -1,29 +1,29 @@
 {
   "schemaVersion": 1,
-  "versionName": "0.0.6",
-  "versionCode": 161,
-  "latestVersion": "0.0.6",
-  "title": "YouGuest 0.0.6",
-  "changelog": "**0.0.6（vc161）· 下载不再卡死、占用按实际量、启动不冻界面**\n\n**\"一直下载中\"的两个真因**\n- 分片下载里有一条**死循环**：连接\"正常结束\"但一个字节都没拿到时，旧代码不算失败，直接\n  拿着同一个偏移重连 —— 服务器一直不给数据，它就无限重连，界面上永远是\"下载中\"。\n  现在这种\"零进展\"也计入重试，4 次后明确报\"偏移 N 处服务器一直不回数据\"。\n- 探测超时从 45 秒缩到 8 秒（取长度 / 试分段），读超时 20 秒。一个死镜像最多耽误十几秒，\n  不会让界面卡几分钟。下载过程加了心跳：每 2 秒推一次，服务器忽然不回数据时显示\n  「服务器暂时没数据，在等」，而不是数字僵在那里。\n\n**系统大小**\n- 占用改成**现场量**（后台线程走一遍树，10 分钟内复用结果），装完软件后会自己更新，\n  不再永远停在安装那一刻的数字。后台算完会自动写回索引，冷启动也不用再算。\n\n**启动系统**\n- 起 proot 换成后台线程。以前 `ProcessBuilder.start()` 在 UI 线程上，点「打开桌面」或切系统\n  会把界面冻住几秒到十几秒，看起来像\"启动不了\"。\n- 会话对象立刻可用，握手前发出的命令进队列、就绪后补发，不会\"点了没反应\"。\n- 「PRoot 二进制」自检现在把 **退出码** 带出来：`无输出｜exit=139` 是被信号杀掉，\n  `exit=127` 是找不到解释器，`exit=0` 但没输出是进程一句话没说 —— 这比\"没输出\"能定位得多。\n\n**其它**\n- 校验大包时文案改成「校验完整性（整包解一遍，大包要等一会儿）」，不会让人以为卡住。\n",
+  "versionName": "0.0.7",
+  "versionCode": 162,
+  "latestVersion": "0.0.7",
+  "title": "YouGuest 0.0.7",
+  "changelog": "# YouGuest 0.0.7（vc162）\n\n这一版只做一件事：把\"装好了也用不了\"的根因挖出来、换掉，并把所有失败变成能看懂的话。\n\n## 根因：PRoot 二进制是 glibc 静态包，在 Android 上根本跑不起来\n\n0.0.6 及之前打进 APK 的 `libproot.so` 是在 Ubuntu 上用 glibc 静态链接编出来的\n（二进制里能看到 `Fatal glibc error: Cannot allocate TLS block`、`GLIBC_TUNABLES`、\n`glibc-ld.so.cach` 这些字符串，`.comment` 是 `GCC: (Ubuntu 15.2.0-16ubuntu1)`）。\n\nglibc 静态程序在 Android 的 bionic 环境里会死在初始化阶段：**任何参数都零输出、退出码 1**。\n在 x86 主机上用它自己的 qemu-aarch64 复现，结果一模一样：\n\n```\n$ qemu-aarch64-static libproot.so --version    # 旧包\n（无输出，exit=1）\n```\n\n这一条解释了你看到的全部现象：\n\n- 自检里「PRoot 二进制 PASS（有执行位）」但版本号是空的 —— 它确实有执行位，也确实一句话不说；\n- 所有客机命令（`/bin/sh`、`apk`、`df`、`uname`）全部无输出 —— proot 没起来，命令根本没进客机；\n- 「系统」装完、点「桌面」永远在等 —— 会话拿不到握手，`/bin/sh` 从来没回话；\n- 应用页「底座系统不存在：alpine」—— 同一件事的另一种说法。\n\n## 换成 NDK + bionic 静态构建的 PRoot\n\n用 Android NDK (clang, API 31) 交叉编译 `termux/proot` 5.1.107（原生支持 Android）：\n\n- 静态链接 bionic，不依赖宿主任何 `.so`；\n- `-march=armv8-a`，不用 ARMv8.2 的 LSE 指令，老机型不会 SIGILL；\n- `-Wl,-z,max-page-size=16384`，LOAD 段 16 KB 对齐，16 KB 页的设备也能 exec；\n- 内嵌 loader（`-Ttext=0x5400000000`，16 KB 对齐），不需要外部 loader 文件；\n- 版本号写死成 `v5.1.107-youguest`，自检里能直接看到。\n\n新包在 qemu 下验证通过：\n\n```\n$ qemu-aarch64-static libproot.so --version\n|__|  |__|__\\_____/\\_____/\\____| v5.1.107-youguest\nbuilt-in accelerators: process_vm = yes, seccomp_filter = yes\nexit=0\n```\n\nAPK 里的这一份和本地编译产物 sha256 一致：`c51cb8cf79f91a81…`（746,480 B）。\n\n## 下载：不会再\"一直下载中\"\n\n- 多镜像测速改并行，每个 3 秒超时（以前串行探 5 个镜像最坏能卡一分钟，界面就停在「测速」）；\n- 下载熔断：**连续 60 秒一个字节都没进来**，主动断开所有连接，报\n  「下载停滞：60 秒没有新数据（已收 X MB / Y MB），换下一个镜像」，然后自动换镜像；\n- 单个分片连续 4 次拿不到数据也会抛错，不再拿同一个偏移无限重连；\n- 全部镜像都失败时，错误信息里带上每个镜像的原因（谁回了 403、谁断了流）。\n\n## 系统大小：按实际文件算，还能手动重算\n\n- 占用改成走文件树实测（不依赖客机里的 `df`，那个本来就读不到）；\n- 每套系统卡片上标明这个数字是「按实际文件量」还是「安装时量的」；\n- 新增「重算占用」按钮，装完软件点一下就是真实体积。\n\n## 启动系统：失败要看得见\n\n- 每条会话 15 秒握手看门狗：proot 进程在但 `/bin/sh` 不回话，直接把\n  「15 秒没等到客机握手」写到桌面页，不再无限转圈；\n- PRoot 自己的报错（`proot error: ...`）在终端里标红显示，不再混在正文里；\n- 桌面页失败时会显示具体原因，并给「重试」「终端里看 status」「去系统页看自检」三个出口。\n\n## 诊断：一次点击，把事实带走\n\n「设备」页新增 **PRoot 诊断**：\n\n- ABI、页大小、内核、`libproot.so` 的路径/大小/可执行位/sha256；\n- `/system/bin/sh` 能不能 exec（对照实验，排除设备策略问题）；\n- `proot --version` / `--help` 的退出码、耗时、stdout、stderr 原文；\n- 「复制诊断」和「复制日志」两个按钮，日志来自 `files/logs/`（每次 proot 调用一份）。\n\n以后再有\"跑不起来\"，点这两下把文字发出来就能定位，不用再猜。\n\n## 版本\n\n- versionName `0.0.7`，versionCode `162`；\n- 签名不变：`CN=MOYUN` / SHA-256 `cccd3c6a…`。\n",
   "describe": "PC 用户空间：PRoot 直接跑发行版（无 QEMU），自研 RFB 图形，应用容器与 Wine 底座。",
   "force": false,
   "channel": "stable",
-  "downloadUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.6/YouGuest-0.0.6-vc161-arm64.apk",
-  "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.6/YouGuest-0.0.6-vc161-arm64.apk",
-  "apkUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.6/YouGuest-0.0.6-vc161-arm64.apk",
-  "size": 58576014,
-  "sha256": "940a6066fbfe61cb5cb33ea33d07506ade7315679ec8900c1bc881e96883027d",
+  "downloadUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.7/YouGuest-0.0.7-vc162-arm64.apk",
+  "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.7/YouGuest-0.0.7-vc162-arm64.apk",
+  "apkUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.7/YouGuest-0.0.7-vc162-arm64.apk",
+  "size": 58543246,
+  "sha256": "72c4c3a1ae932b70c4f89512d13973d705bbbb78cb7d071f9f110dac22e2adb6",
   "announcement": "",
-  "releaseNotes": "0.0.6：见 changelog",
+  "releaseNotes": "0.0.7：见 changelog",
   "downloadLinks": [
     {
       "name": "GitHub 直连",
-      "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.6/YouGuest-0.0.6-vc161-arm64.apk"
+      "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.7/YouGuest-0.0.7-vc162-arm64.apk"
     },
     {
       "name": "直链（国内）",
-      "url": "https://aka.doubaocdn.com/s/bhGd3y4cyS"
+      "url": "https://aka.doubaocdn.com/s/BBXPndDaZ6"
     }
   ],
-  "releasePage": "https://github.com/LinLin850318/youguest-release/releases/tag/v0.0.6"
+  "releasePage": "https://github.com/LinLin850318/youguest-release/releases/tag/v0.0.7"
 }

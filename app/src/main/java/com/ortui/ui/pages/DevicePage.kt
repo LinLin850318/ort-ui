@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryFull
@@ -24,9 +25,11 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -233,6 +236,57 @@ fun DevicePage(onBack: () -> Unit) {
                 KeyValue("隔离", "文件系统视图隔离；进程与网络与 App 共用")
                 KeyValue("挂载", "/dev /proc /sys 与宿主共享，另加 /mnt/share")
                 KeyValue("权限", "缺哪个，对应接口只返回原因，不会崩")
+            }
+        }
+
+        // 这一块是给"跑不起来"准备的：ABI、页大小、/system/bin/sh 能不能跑、proot 的
+        // stdout/stderr 原文。用户不用装 adb，点一下复制就能把事实发出来。
+        item { SectionTitle("PRoot 诊断", "点一下复制") }
+        item {
+            var lines by remember { mutableStateOf<List<String>>(emptyList()) }
+            var running by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                running = true
+                lines = runCatching {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.ortui.native.ProotRuntime.diagnose(context)
+                    }
+                }.getOrDefault(listOf("诊断跑不起来"))
+                running = false
+            }
+            Panel {
+                if (running) {
+                    Text("正在跑诊断…", style = TextStyle(fontSize = 12.sp))
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                } else {
+                    lines.forEach { line ->
+                        Text(
+                            line,
+                            style = TextStyle(fontSize = 11.5.sp, lineHeight = 17.sp),
+                            modifier = Modifier.padding(vertical = 1.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryButton("复制诊断", Modifier.weight(1f), enabled = !running) {
+                        copy("PRoot 诊断", lines.joinToString("\n"))
+                    }
+                    GhostButton("复制日志", Modifier.weight(1f), enabled = !running) {
+                        val dir = com.ortui.native.ProotRuntime.logDir(context)
+                        val tail = dir.listFiles()?.sortedByDescending { it.lastModified() }?.take(3)
+                            ?.joinToString("\n\n") { f ->
+                                "### ${f.name}\n" + runCatching { f.readText().take(6000) }.getOrDefault("（读不了）")
+                            } ?: "还没有日志"
+                        copy("PRoot 日志", tail)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "日志目录：files/logs（应用私有）",
+                    style = TextStyle(fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                )
             }
         }
     }

@@ -47,6 +47,16 @@ class ShellSession(
     private val _ready = MutableStateFlow(false)
     val ready = _ready.asStateFlow()
 
+    /**
+     * 会话起不来时的人话原因。
+     *
+     * 以前这里没有这个字段：proot 秒退时只留一行"客机会话已结束（退出码 1）"，界面继续
+     * 转圈，用户看到的是"点了没反应"。现在把原因、以及 proot 自己的 stderr 原文一起挂在这里，
+     * 桌面页和终端页直接显示。
+     */
+    private val _failure = MutableStateFlow<String?>(null)
+    val failure = _failure.asStateFlow()
+
     private val _lastExit = MutableStateFlow<Int?>(null)
     val lastExit = _lastExit.asStateFlow()
 
@@ -69,11 +79,22 @@ class ShellSession(
         )
         builder.environment().putAll(ProotRuntime.environment(engine = engine))
         builder.redirectErrorStream(true)
-        val proc = builder.start()
+        val proc = try {
+            builder.start()
+        } catch (t: Throwable) {
+            // exec 本身就失败了（ENOEXEC / EACCES / 二进制坏了）。这是"点了没反应"的
+            // 一种来源，必须当场说清楚，而不是把异常丢给后台线程吞掉。
+            val why = t.message ?: t.javaClass.simpleName
+            _failure.value = "启动 PRoot 失败：$why"
+            append(Line("启动 PRoot 失败：$why", Kind.ERR))
+            append(Line("到「系统」页点「体检」，把「PRoot 二进制」那几行发我。", Kind.NOTE))
+            return
+        }
         process = proc
         writer = OutputStreamWriter(proc.outputStream, Charsets.UTF_8)
         _running.value = true
         _ready.value = false
+        _failure.value = null
         _exitCode.value = null
         append(
             Line(
@@ -98,10 +119,17 @@ class ShellSession(
                 }
             }
             val code = runCatching { proc.waitFor() }.getOrDefault(-1)
+            val everReady = _ready.value
             _running.value = false
             _ready.value = false
             queued.clear()
             _exitCode.value = code
+            if (!everReady) {
+                // 一次握手都没成功，这就是"点了没反应"：把最后几行（通常正是 proot 的报错）
+                // 拼成一句人话挂到 failure 上。
+                val tail = _lines.value.takeLast(6).joinToString(" ⏎ ") { it.text }.take(320)
+                _failure.value = "客机没起来（退出码 $code）" + if (tail.isBlank()) "" else "：$tail"
+            }
             append(Line("—— 客机会话已结束（退出码 $code）", Kind.NOTE))
             onEnd?.invoke()
         }.apply { isDaemon = true; start() }
@@ -110,6 +138,20 @@ class ShellSession(
             "export PS1=''; export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; " +
                 "cd /root 2>/dev/null; printf '\\n__YG_READY__\\n'\n"
         )
+        // 握手看门狗：进程活着但 15 秒不回话，基本是 rootfs 的 shell 坏了或 ptrace 被拦，
+        // 不能让界面一直"正在问客机"。
+        Thread({
+            runCatching { Thread.sleep(15_000) }
+            if (_running.value && !_ready.value) {
+                _failure.value = "15 秒没等到客机握手（proot 进程在，但 /bin/sh 没回话）"
+                append(
+                    Line(
+                        "客机 15 秒没有回应。到「系统」页点「体检」，把「PRoot 执行客机命令」那行原文发我。",
+                        Kind.ERR
+                    )
+                )
+            }
+        }, "yg-guest-watch").apply { isDaemon = true }.start()
     }
 
     /** 重启同一条会话（rootfs 不变，进程重建）。 */
@@ -189,6 +231,7 @@ class ShellSession(
         val line = stripAnsi(raw).trimEnd()
         if (line.trim() == "__YG_READY__") {
             _ready.value = true
+            _failure.value = null
             queued.forEach { pending ->
                 val body = if (pending.contains('\n')) "{\n$pending\n}" else pending
                 writeRaw(body + "\nprintf '\\n__YG__%s__%s__\\n' \"\$?\" \"\$PWD\"\n")
@@ -205,7 +248,12 @@ class ShellSession(
             return
         }
         if (line.isBlank()) return
-        append(Line(line))
+        // 握手之前的输出基本都是 PRoot 自己的抱怨（proot error: ...），标红比混在正文里有用。
+        val looksLikeProotFailure = !_ready.value && listOf(
+            "proot error", "proot warning", "fatal error", "can't ", "cannot ",
+            "Permission denied", "not found", "No such file"
+        ).any { line.contains(it, ignoreCase = true) }
+        append(Line(line, if (looksLikeProotFailure) Kind.ERR else Kind.OUT))
     }
 
     private fun append(line: Line) {

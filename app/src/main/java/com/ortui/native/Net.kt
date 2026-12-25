@@ -77,18 +77,22 @@ object Net {
     /**
      * 并行探测多个镜像，返回最快那个的地址；全都不行就退回第一个（让真正下载时报出它的错，
      * 比在这里编一个"网络不好"更有用）。
+     *
+     * 0.0.7 改成并行：以前串行探 5 个镜像 × 最坏 12 秒 = 界面上「测速」卡一分钟，
+     * 用户看到的就是"点了安装一直没动静"。
      */
     fun pickFastest(urls: List<String>, onStep: (String) -> Unit = {}): String {
         if (urls.size <= 1) return urls.first()
-        onStep("测速：${urls.size} 个镜像")
-        val results = urls.map { url ->
-            val speed = try {
-                probe(url)
-            } catch (_: Throwable) {
-                0.0
-            }
-            url to speed
+        onStep("并行测速：${urls.size} 个镜像")
+        val results = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Double>>())
+        val threads = urls.map { url ->
+            Thread {
+                val speed = runCatching { probe(url, bytes = 64 * 1024, timeoutMs = 3_000) }
+                    .getOrDefault(0.0)
+                results += url to speed
+            }.apply { isDaemon = true; name = "yg-probe"; start() }
         }
+        threads.forEach { runCatching { it.join(4_500) } }
         val best = results.filter { it.second > 0 }.maxByOrNull { it.second }
         val host = { u: String -> u.substringAfter("://").substringBefore('/') }
         if (best == null) {
@@ -137,6 +141,12 @@ object Net {
         val done = AtomicLong(0)
         val lastByteAt = AtomicLong(System.currentTimeMillis())
         val startedAt = System.currentTimeMillis()
+        // 熔断：60 秒一个字节都没进，就把连接全部掐掉、如实报"停滞"。
+        // 没有这条，遇到"服务器收下请求但不吐数据"的镜像，界面会永远停在"下载中"——
+        // 用户上一版反馈里的那一屏就是它。
+        val stallLimitMs = 60_000L
+        val conns = java.util.Collections.synchronizedList(mutableListOf<HttpURLConnection>())
+        val stalled = java.util.concurrent.atomic.AtomicBoolean(false)
         onStage("分 $threads 段并行下载")
 
         // 心跳：服务器忽然不回数据时，界面上的数字就不动了。每 2 秒推一次（速度 0 表示
@@ -146,9 +156,14 @@ object Net {
                 runCatching { Thread.sleep(2_000) }.getOrNull() ?: break
                 val now = System.currentTimeMillis()
                 val got = done.get()
-                val stale = now - lastByteAt.get() > 9_000
+                val idle = now - lastByteAt.get()
+                val stale = idle > 9_000
                 val elapsed = (now - startedAt).coerceAtLeast(1)
                 onProgress(got, total, if (stale) 0.0 else got * 1000.0 / elapsed)
+                if (idle > stallLimitMs && !stalled.getAndSet(true)) {
+                    // disconnect 会让正在 read 的线程立刻抛异常，worker 随后把错误带回来。
+                    runCatching { conns.toList().forEach { runCatching { it.disconnect() } } }
+                }
             }
         }.apply { isDaemon = true; name = "yg-dl-beat"; start() }
 
@@ -162,7 +177,7 @@ object Net {
                     Thread {
                         if (start > end) return@Thread
                         try {
-                            fetchRange(url, headers, raf, start, end, done, lastByteAt) { got ->
+                            fetchRange(url, headers, raf, start, end, done, lastByteAt, conns) { got ->
                                 val now = System.currentTimeMillis()
                                 val speed = got * 1000.0 / (now - startedAt).coerceAtLeast(1)
                                 onProgress(got, total, speed)
@@ -173,6 +188,11 @@ object Net {
                     }.apply { isDaemon = true; name = "yg-dl-$index"; start() }
                 }
                 workers.forEach { it.join() }
+                if (stalled.get()) {
+                    throw IOException(
+                        "下载停滞：${stallLimitMs / 1000} 秒没有新数据（已收 ${done.get() / 1048576} MB / ${total / 1048576} MB），换下一个镜像"
+                    )
+                }
                 if (errors.isNotEmpty()) {
                     // 只要有一个分片被"服务器无视 Range"顶掉，整包数据都不可信 → 整包重下。
                     errors.filterIsInstance<RangeIgnored>().firstOrNull()?.let { throw it }
@@ -205,6 +225,7 @@ object Net {
         end: Long,
         done: AtomicLong,
         lastByteAt: AtomicLong,
+        conns: MutableList<HttpURLConnection>,
         onProgress: (Long) -> Unit
     ) {
         var pos = start
@@ -217,6 +238,7 @@ object Net {
                 h["Range"] = "bytes=$pos-$end"
                 // 20 秒没数据就断掉重连：默认 45 秒会把"服务器半死"拖成"一直下载中"。
                 c = open(url, h, readMs = 20_000)
+                conns += c
                 val code = c.responseCode
                 if (code == HttpURLConnection.HTTP_OK) {
                     // 整包回来了：绝不能往 pos 这个偏移写。
@@ -252,6 +274,7 @@ object Net {
                 if (tries > 4) throw t
                 Thread.sleep(400L * tries)
             } finally {
+                runCatching { c?.let { conns.remove(it) } }
                 runCatching { c?.disconnect() }
             }
             // 连接"正常结束"但一个字节都没拿到（服务器提前掐断 body）：这不算成功，

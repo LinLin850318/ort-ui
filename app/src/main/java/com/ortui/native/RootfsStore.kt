@@ -371,6 +371,7 @@ class RootfsStore(private val context: Context) {
         val start = Net.pickFastest(urls, onStep)
         val ordered = listOf(start) + urls.filter { it != start }
         var last: Throwable? = null
+        val failures = mutableListOf<String>()
         for ((index, url) in ordered.withIndex()) {
             try {
                 val host = url.substringAfter("://").substringBefore('/')
@@ -402,12 +403,15 @@ class RootfsStore(private val context: Context) {
                 return
             } catch (t: Throwable) {
                 last = t
+                val host = url.substringAfter("://").substringBefore('/')
+                failures += "$host: ${t.message ?: t.javaClass.simpleName}"
                 runCatching { target.delete() }
-                if (index < ordered.lastIndex) onStep("这个镜像不行（${t.message}），换下一个")
+                if (index < ordered.lastIndex) onStep("$host 不行（${t.message}），换下一个")
             }
         }
         throw IllegalStateException(
-            "下载失败：${last?.message ?: "所有镜像都连不上"}。可以换个系统，或稍后重试。"
+            "下载失败：${last?.message ?: "所有镜像都连不上"}。" +
+                if (failures.size > 1) "（${failures.joinToString("；").take(240)}）" else ""
         )
     }
 

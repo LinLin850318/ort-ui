@@ -192,6 +192,16 @@ fun DesktopPage(app: OrtApp) {
         )
     }
 
+    // 会话自己报错（proot 起不来 / 15 秒没握手）就别干等了，直接把原因摆到页面上。
+    val sessionFailure = session?.failure?.collectAsState()?.value
+    LaunchedEffect(sessionFailure) {
+        val f = sessionFailure ?: return@LaunchedEffect
+        note = f
+        if (phase == Phase.CHECKING || phase == Phase.STARTING || phase == Phase.INSTALLING) {
+            phase = Phase.FAILED
+        }
+    }
+
     val lines = session?.lines?.collectAsState()?.value.orEmpty()
     LaunchedEffect(lines.size) {
         val tail = lines.takeLast(3).joinToString("\n") { it.text }
@@ -361,6 +371,8 @@ fun DesktopPage(app: OrtApp) {
                         UiNav.go(Tab.TERMINAL)
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                GhostButton("去系统页看自检", Modifier.fillMaxWidth()) { UiNav.go(Tab.SYSTEMS) }
             }
         }
 

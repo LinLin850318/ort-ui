@@ -238,7 +238,11 @@ fun SystemsPage(app: OrtApp) {
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                KeyValue("占用", "${(if (health.bytes > 0) health.bytes else entry.bytes) / 1024 / 1024} MB")
+                KeyValue(
+                    "占用",
+                    "${(if (health.bytes > 0) health.bytes else entry.bytes) / 1024 / 1024} MB" +
+                        if (health.bytes <= 0) "（安装时量的）" else "（按实际文件量）"
+                )
                 KeyValue("安装于", app.rootfs.installedAtText(entry.installedAt))
                 if (!health.ok) {
                     Spacer(Modifier.height(4.dp))
@@ -288,6 +292,15 @@ fun SystemsPage(app: OrtApp) {
                             else "已修：${done.joinToString("、")}"
                         )
                         app.guestSessionFor(java.io.File(entry.dir))
+                    }
+                    // 装过软件之后占用会变；这里的数字以前一直停在安装那一刻。
+                    GhostButton("重算占用", Modifier.weight(1f)) {
+                        scope.launch {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                app.rootfs.recountSizes()
+                            }
+                            snack("已按实际文件重算占用")
+                        }
                     }
                 }
             }

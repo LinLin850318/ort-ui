@@ -74,14 +74,27 @@ object GuestDiagnostics {
             // 有执行位 ≠ 能跑。`--version` 一个字都打不出来，说明这个二进制在这台机器上
             // 根本 exec 不了（页大小/ABI/SELinux 都会这样），后面每条命令都会"静默无输出"。
             val ver = runCatching { ProotRuntime.version(context) }.getOrDefault("")
-            val runnable = ProotRuntime.isAvailable(context) && ver.isNotBlank() &&
-                ver.contains("roo", ignoreCase = true)
+            // 0.0.7 的 version() 会带上 `｜exit=N`；只有真的 exit=0 且打出了版本号才算能跑。
+            val runnable = !ver.startsWith("无输出") && !ver.startsWith("跑不起来") &&
+                (ver.contains("exit=0") || ver.contains("help:"))
             Check(
                 "proot", "PRoot 二进制",
                 if (runnable) Level.PASS else Level.FAIL,
                 if (runnable) "$ver · ${exe.length() / 1024} KB"
                 else "有执行位但跑不出结果：$ver · ${exe.length() / 1024} KB",
                 if (runnable) null else "卸载重装 APK；仍失败说明设备内核/安全策略拦了 ptrace，换一套内核再试"
+            )
+        }
+        // 运行环境：ABI、页大小、exec 通路。这三样决定了"为什么同一个 APK 在别的机器上能跑"。
+        val env = runCatching { ProotRuntime.diagnose(context) }.getOrDefault(emptyList())
+        if (env.isNotEmpty()) {
+            val head = env.take(3).joinToString(" · ")
+            val shLine = env.firstOrNull { it.startsWith("/system/bin/sh") }
+            checks += Check(
+                "env", "运行环境",
+                if (shLine == null || shLine.contains("exit=0")) Level.PASS else Level.FAIL,
+                (head + (shLine?.let { " · $it" } ?: "")).take(220),
+                if (shLine != null && !shLine.contains("exit=0")) "连 /system/bin/sh 都起不来，设备策略异常" else null
             )
         }
         checks += if (ProotRuntime.tmpDir == null) {
