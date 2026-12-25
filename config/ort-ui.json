@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "versionName": "0.0.9",
+  "versionCode": 164,
+  "latestVersion": "0.0.9",
+  "title": "YouGuest 0.0.9",
+  "changelog": "# YouGuest 0.0.9（vc164）\n\n0.0.8 之后又顺着\"客机里跑不通\"的路径把四个脚本全导出、在真实 proot + 真实 Alpine 里\n逐条跑了一遍，发现 `yg` 工具里还有一处只在 Alpine 上成立的写法。\n\n## 修：yg 工具把包管理器写死成 apk\n\n`yg` 是客机里直接调手机的小工具（`yg ping` / `yg clip` / `yg notify` ……）。它第一次\n用的时候要装 curl，原来这一句是：\n\n```sh\napk add -q --no-cache curl || { echo \"装不上 curl，检查网络\"; exit 3; }\n```\n\n在 Alpine 上没问题；在 Ubuntu、Debian、Arch、Fedora 上根本没有 `apk`，于是 `yg ping`\n第一句就是「装不上 curl，检查网络」——**网络明明是通的**。`yg turbo` 里的 ccache 是同一\n个毛病（`apk || apt-get || pacman` 串着写，漏了 dnf / zypper）。\n\n修法：加一个 `pkg_install_quiet()`，按 `apk / apt-get / pacman / dnf / zypper` 分派，\n`need_curl` 和 `yg turbo` 都走它；错误文案也改成「看系统页的体检，或先手动装 curl」。\n\n## 一致性检查（这一版顺带验的）\n\n四份客机脚本全部导出后过 `sh -n`，没有语法错；`yg help` / `yg ping` 在真实环境里跑通\n（桥没起时正确报「桥不通」，而不是报装包失败）。\n\n另外把发行版源与 rootfs 直链逐个探了一遍（HTTP 状态 + 是否能取到真实字节）：\n\n| 目标 | 结果 |\n| --- | --- |\n| 阿里云 / 华为云 ubuntu-base 24.04 arm64 | 200 |\n| 阿里云 ArchLinuxARM aarch64 | 200 |\n| 阿里云 / 中科大 ubuntu-ports noble | 200 |\n| 阿里云 / 中科大 debian bookworm | 200 |\n| 中科大 / 阿里云 / 上交 archlinuxarm aarch64 core.db | 200 |\n| 清华（rootfs 与 archlinuxarm） | 403（防盗链，已不在首选） |\n| cdimage.ubuntu.com / mirror.archlinuxarm.org | 503（网络侧，仅作末位兜底） |\n\n也就是每个发行版都至少有一条能真下到东西的路径，换源脚本的候选顺序是按这个顺序排的。\n\n## 版本\n\n- versionName `0.0.9`，versionCode `164`；\n- PRoot：`v5.1.107-youguest`（bionic 静态、16KB 页对齐，sha256 `c51cb8cf…`）；\n- 签名不变：`CN=MOYUN` / SHA-256 `cccd3c6a…`。\n",
+  "describe": "PC 用户空间：PRoot 直接跑发行版（无 QEMU），自研 RFB 图形，应用容器与 Wine 底座。",
+  "force": false,
+  "channel": "stable",
+  "downloadUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.9/YouGuest-0.0.9-vc164-arm64.apk",
+  "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.9/YouGuest-0.0.9-vc164-arm64.apk",
+  "apkUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.9/YouGuest-0.0.9-vc164-arm64.apk",
+  "size": 58547342,
+  "sha256": "946cd8e5cd116caa3eeea92d36433a221bcec6ca05204556382fa9b666c24bbf",
+  "announcement": "",
+  "releaseNotes": "0.0.9：见 changelog",
+  "downloadLinks": [
+    {
+      "name": "GitHub 直连",
+      "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.9/YouGuest-0.0.9-vc164-arm64.apk"
+    },
+    {
+      "name": "直链（国内）",
+      "url": "https://aka.doubaocdn.com/s/lI332rDD32"
+    }
+  ],
+  "releasePage": "https://github.com/LinLin850318/youguest-release/releases/tag/v0.0.9"
+}
