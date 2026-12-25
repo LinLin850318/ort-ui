@@ -42,11 +42,17 @@ object TarExtractor {
         // PAX 扩展头（type 'x'）里的真名，长路径 / 非 ASCII 名（中文 locale 文件）都靠它。
         var paxName: String? = null
         var count = 0
+        // 见到全零块 = tar 正常收尾。没见到就走完输入流，说明包被截断了（下载断流、
+        // 缓存里留了半个文件都长这样）。以前这里默默返回，解出来的系统"能装上、啥都跑不了"，
+        // 现在一律报错，让调用方换镜像/重下。
+        var sawEnd = false
         // 硬链接的目标可能排在后面，先记下来，全部解完再补。
         val pendingLinks = mutableListOf<Pair<File, File>>()
         while (true) {
             val read = readFully(stream, header)
-            if (read < 512 || header.all { it == 0.toByte() }) break
+            if (read == 0) break
+            if (read < 512) break
+            if (header.all { it == 0.toByte() }) { sawEnd = true; break }
             val name = paxName ?: longName ?: readName(header)
             longName = null
             paxName = null
@@ -84,7 +90,12 @@ object TarExtractor {
                 if (oci && handleWhiteout(target, clean, stream, size)) continue
                 val dest = File(target, clean)
                 when (type) {
-                    '5' -> dest.mkdirs()
+                    '5' -> {
+                        dest.mkdirs()
+                        // 目录也要给权限：tar 里的 0755 不落盘的话，proot 进不去子目录，
+                        // 表现成"每条命令都没有输出"。
+                        runCatching { Os.chmod(dest.absolutePath, 0x1ED) }
+                    }
                     '2' -> {
                         dest.parentFile?.mkdirs()
                         runCatching { dest.delete() }
@@ -118,6 +129,9 @@ object TarExtractor {
         }
         pendingLinks.forEach { (source, dest) ->
             if (!dest.exists()) runCatching { source.copyTo(dest, overwrite = true) }
+        }
+        if (!sawEnd) {
+            throw java.io.IOException("tar 包不完整：没有结束块（下载被截断，已解出 $count 个文件）")
         }
         onProgress(-1)
     }

@@ -7,15 +7,22 @@ import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.GZIPInputStream
 
 /**
- * 下载层：分片并发 + 镜像择优 + 断点续传。
+ * 下载层：分片并发 + 镜像择优 + 断点续传 + 完整性校验。
  *
  * 为什么值得专门写一层：手机上下一个 30 MB 的 rootfs，单连接经常只能跑到 200–400 KB/s，
  * 因为单个 TCP 流在跨境/跨运营商链路上会被丢包按着打。同一台机器开 6 条 Range 连接各拉一段，
  * 吞吐基本能顶到套餐带宽上限——这不是玄学，是拥塞窗口并行。
  *
- * 只对**支持 Range** 的服务器分片；不支持就老实单流，别在那儿反复 416。
+ * 三个必须守住的纪律（都踩过）：
+ * 1. 只有真回 206 才按"分段"处理。有的 CDN 前面一层把 Range 吃掉、把 200 整包吐回来，
+ *    照分段写法写盘会得到"长度对、内容错"的文件，解包时表现成
+ *    `Unexpected end of ZLIB input stream`。
+ * 2. 下完必须验：gz 包整体走一遍解压（CRC 由 GZIPInputStream 报），校验不过就当这张
+ *    镜像坏了，换下一个，而不是把坏包留在缓存里反复解。
+ * 3. 坏缓存必须清。以前只在解包成功后删缓存，于是"上一版下坏了"会一直复用到天荒地老。
  */
 object Net {
 
@@ -112,8 +119,8 @@ object Net {
     ): Long {
         target.parentFile?.mkdirs()
         val total = lengthOf(url, headers)
-        // 服务器不认 Range（家里那种老 nginx、部分对象存储）就别硬分片，分片请求会返回整包。
-        if (total <= 0 || !supportsRange(url, headers)) {
+        // 服务器不认 Range（家里那种老 nginx、部分对象存储）就别硬分片。
+        if (total <= 0 || connections <= 1 || !supportsRange(url, headers)) {
             return stream(url, target, headers, onProgress)
         }
 
@@ -121,40 +128,52 @@ object Net {
         val part = (total + threads - 1) / threads
         val done = AtomicLong(0)
         val startedAt = System.currentTimeMillis()
-        var lastReport = 0L
 
-        RandomAccessFile(target, "rw").use { raf ->
-            raf.setLength(total)
-            val errors = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
-            val workers = (0 until threads).map { index ->
-                val start = index * part
-                val end = minOf(total, start + part) - 1
-                Thread {
-                    if (start > end) return@Thread
-                    try {
-                        fetchRange(url, headers, raf, start, end, done) { got ->
-                            val now = System.currentTimeMillis()
-                            if (now - lastReport > 400 || got >= total) {
-                                lastReport = now
-                                val speed = got * 1000.0 / (now - startedAt).coerceAtLeast(1)
-                                onProgress(got, total, speed)
+        try {
+            RandomAccessFile(target, "rw").use { raf ->
+                raf.setLength(total)
+                val errors = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
+                var lastReport = 0L
+                val workers = (0 until threads).map { index ->
+                    val start = index * part
+                    val end = minOf(total, start + part) - 1
+                    Thread {
+                        if (start > end) return@Thread
+                        try {
+                            fetchRange(url, headers, raf, start, end, done) { got ->
+                                val now = System.currentTimeMillis()
+                                if (now - lastReport > 400 || got >= total) {
+                                    lastReport = now
+                                    val speed = got * 1000.0 / (now - startedAt).coerceAtLeast(1)
+                                    onProgress(got, total, speed)
+                                }
                             }
+                        } catch (t: Throwable) {
+                            errors += t
                         }
-                    } catch (t: Throwable) {
-                        errors += t
-                    }
-                }.apply { isDaemon = true; name = "yg-dl-$index"; start() }
+                    }.apply { isDaemon = true; name = "yg-dl-$index"; start() }
+                }
+                workers.forEach { it.join() }
+                if (errors.isNotEmpty()) {
+                    // 只要有一个分片是被"服务器无视 Range"顶掉的，整包数据都不可信 → 整包重下。
+                    errors.filterIsInstance<RangeIgnored>().firstOrNull()?.let { throw it }
+                    throw IOException("下载中断：${errors.first().message ?: errors.first().javaClass.simpleName}")
+                }
             }
-            workers.forEach { it.join() }
-            if (errors.isNotEmpty()) {
-                throw IOException("下载中断：${errors.first().message ?: errors.first().javaClass.simpleName}")
-            }
+        } catch (ignored: RangeIgnored) {
+            onProgress(0, total, 0.0)
+            target.delete()
+            return stream(url, target, headers, onProgress)
         }
+
         val got = target.length()
         if (got < total) throw IOException("下载不完整：$got/$total 字节")
         onProgress(got, total, got * 1000.0 / (System.currentTimeMillis() - startedAt).coerceAtLeast(1))
         return got
     }
+
+    /** 服务器无视 Range（回 200 而不是 206）：不是失败，是"换个方式下"。 */
+    private class RangeIgnored(msg: String) : IOException(msg)
 
     private fun fetchRange(
         url: String,
@@ -174,7 +193,18 @@ object Net {
                 h["Range"] = "bytes=$pos-$end"
                 c = open(url, h)
                 val code = c.responseCode
-                if (code !in 200..299) throw IOException("HTTP $code")
+                if (code == HttpURLConnection.HTTP_OK) {
+                    // 整包回来了：绝不能往 pos 这个偏移写。
+                    throw RangeIgnored("$url 无视 Range（HTTP 200）")
+                }
+                if (code != HttpURLConnection.HTTP_PARTIAL) throw IOException("HTTP $code")
+                // 再核一次起点：有些代理会"礼尚往来"地回 206 + 错误的 Content-Range。
+                val range = c.getHeaderField("Content-Range")
+                if (range != null && !range.contains("bytes $pos-", ignoreCase = true) &&
+                    !range.contains("bytes $pos/", ignoreCase = true)
+                ) {
+                    throw RangeIgnored("$url 的 Content-Range 与请求不符（$range）")
+                }
                 c.inputStream.use { input ->
                     val buf = ByteArray(64 * 1024)
                     while (pos <= end) {
@@ -190,6 +220,7 @@ object Net {
                     }
                 }
             } catch (t: Throwable) {
+                if (t is RangeIgnored) throw t
                 tries++
                 if (tries > 4) throw t
                 Thread.sleep(400L * tries)
@@ -211,6 +242,7 @@ object Net {
         try {
             c = open(url, headers)
             if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
+            val expect = c.contentLengthLong
             var got = 0L
             target.outputStream().use { out ->
                 c.inputStream.use { input ->
@@ -220,9 +252,12 @@ object Net {
                         if (n <= 0) break
                         out.write(buf, 0, n)
                         got += n
-                        onProgress(got, -1, got * 1000.0 / (System.currentTimeMillis() - startedAt).coerceAtLeast(1))
+                        onProgress(got, expect, got * 1000.0 / (System.currentTimeMillis() - startedAt).coerceAtLeast(1))
                     }
                 }
+            }
+            if (expect > 0 && got != expect) {
+                throw IOException("下载不完整：$got/$expect 字节")
             }
             return got
         } finally {
@@ -270,6 +305,36 @@ object Net {
             return -1
         } finally {
             runCatching { g?.disconnect() }
+        }
+    }
+
+    /**
+     * 把 gz 包整体解一遍，什么都不写盘：只为让 GZIPInputStream 校验 CRC 与长度。
+     * 返回 null 表示包是好的；否则是失败原因（缺尾、CRC 错、不是 gz）。
+     *
+     * 这是"解包报 Unexpected end of ZLIB input stream"的止血点：坏包在这里就被拦下，
+     * 不会再进到解包、安装、然后变成一个"装了但什么都跑不了"的系统。
+     */
+    fun verifyGzip(file: File): String? = runCatching {
+        if (!file.isFile) return "文件不存在"
+        if (file.length() < 1024) return "文件太小（${file.length()} 字节）"
+        var total = 0L
+        file.inputStream().use { raw ->
+            GZIPInputStream(raw, 256 * 1024).use { gz ->
+                val buf = ByteArray(256 * 1024)
+                while (true) {
+                    val n = gz.read(buf)
+                    if (n <= 0) break
+                    total += n
+                }
+            }
+        }
+        if (total < 512L * 1024) "解压后只有 ${total / 1024} KB，不像一套系统" else null
+    }.getOrElse { t ->
+        when (t) {
+            is java.util.zip.ZipException -> "包被截断或损坏（${t.message}）"
+            is java.io.EOFException -> "包被截断（提前结束）"
+            else -> t.message ?: t.javaClass.simpleName
         }
     }
 }

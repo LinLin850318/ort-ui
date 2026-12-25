@@ -1,33 +1,29 @@
 {
   "schemaVersion": 1,
-  "versionName": "0.0.4",
-  "versionCode": 159,
-  "latestVersion": "0.0.4",
-  "title": "YouGuest 0.0.4",
-  "changelog": "**0.0.4（vc159）· GitHub 仓库内更新服务**\n\n- 新增独立更新服务仓库 `LinLin850318/youguest-release`：**更新配置（config/ort-ui.json）\n  与发行版（Releases 里的 APK）放在同一个 GitHub 仓库**，不再依赖外部更新服务。\n- 应用取配置改为六源，GitHub 新仓优先：新仓 raw → 新仓 jsDelivr → 主仓 jsDelivr →\n  主仓 raw → Gitee raw → Gitee API。任一源可用即可，全失败时仍会把每源原因展示出来。\n- 仓库内提供 `tools/publish.py`：一条命令完成 建 Release → 传 APK → 算 SHA-256 →\n  回写配置（走 Contents API，不依赖本地 git）。\n- 系统页版本条、设置页「更新」的行为不变；只是数据来源更稳。\n",
+  "versionName": "0.0.5",
+  "versionCode": 160,
+  "latestVersion": "0.0.5",
+  "title": "YouGuest 0.0.5",
+  "changelog": "**0.0.5（vc160）· 修掉\"下载坏包 / 装完什么都跑不了 / 桌面一直转圈\"**\n\n**下载层（这是 `Unexpected end of ZLIB input stream` 的真因）**\n- 分片下载只认 **206**。有的 CDN 会把 Range 吃掉、吐回 200 整包，旧代码按\"从 pos 开始写\"\n  处理，得到长度对、内容全错的文件 —— 解包时就报 ZLIB 错。现在遇到 200 立即整包单流重下，\n  并且核对 `Content-Range` 起点。\n- 下完先**整包解压验 CRC**，不过就当这个镜像坏了换下一个；坏包不再留在缓存里反复复用\n  （以前只在解包成功后才删缓存，于是坏包能一直复用到天荒地老）。\n\n**解包层**\n- tar 走完没见到结束块 = 截断，现在抛错而不是默默返回；目录补 0755（否则 proot 进不去子目录）。\n- 解包后统一归一权限：`bin/sbin/usr/bin/usr/sbin` 全部 0755，`/tmp` 0777，`/etc /var /opt` 0755。\n- 新增\"shell 能不能真跑\"校验：把 `/bin/sh` 的符号链接一路解到真文件，要求在 rootfs 内部、\n  非空、有执行位。给 Alpine 那种 `/bin/sh → /bin/busybox` 绝对链接做的。\n- 系统页新增「修复」：重摆权限、重建缺失的 sh 链接、重写 DNS/软件源/yg 工具。\n\n**自检不再骗人**\n- 「PRoot 二进制」以前只看执行位就 PASS，现在真跑 `--version`；无输出判 FAIL。\n- 一条探测都解析不出来时，直接把 proot 的原文贴在「PRoot 执行客机命令」一行里 —— 不再是一排\n  \"WARN 没有输出\"。\n\n**桌面按系统分开**\n- 顶部多系统选择条：每套系统自己的会话、自己的显示号（5900、5901…，记在配置里不挪位）、\n  自己一条 x11vnc；切系统不会踢掉另一套正在跑的桌面。\n- 「正在问客机」加了 12 秒超时，到点直接给失败原因和「重试 / 看终端」，不再无限转圈。\n\n**底座判断**\n- 容器与 Wine 底座不再用 `File.exists()` 判 `/bin/sh`（Alpine 绝对符号链接必然判 false，\n  于是永远提示\"底座系统不存在：alpine\"），改用同一套 ldd 式解析。\n\n**更新源按网络选**\n- 国外网络：GitHub（youguest-release 仓库）优先；国内网络：Gitee / jsDelivr 优先，GitHub 只兜底。\n- 六个源**并发**取配置，谁先成功用谁；下载链接也按网络挑（国外走 GitHub Release，国内走直链）。\n",
   "describe": "PC 用户空间：PRoot 直接跑发行版（无 QEMU），自研 RFB 图形，应用容器与 Wine 底座。",
   "force": false,
   "channel": "stable",
-  "downloadUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.4/YouGuest-0.0.4-vc159-arm64.apk",
-  "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.4/YouGuest-0.0.4-vc159-arm64.apk",
-  "apkUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.4/YouGuest-0.0.4-vc159-arm64.apk",
-  "size": 58551438,
-  "sha256": "28f4f35c6c75bcd5084a08848772844bba75732cb6d1124379941bbf92599626",
+  "downloadUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.5/YouGuest-0.0.5-vc160-arm64.apk",
+  "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.5/YouGuest-0.0.5-vc160-arm64.apk",
+  "apkUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.5/YouGuest-0.0.5-vc160-arm64.apk",
+  "size": 58571918,
+  "sha256": "d87c90a96f178703a804f18546a266487217a195b2da219c7011137a46f25f5d",
   "announcement": "",
-  "releaseNotes": "0.0.4：见 changelog",
+  "releaseNotes": "0.0.5：见 changelog",
   "downloadLinks": [
     {
       "name": "GitHub 直连",
-      "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.4/YouGuest-0.0.4-vc159-arm64.apk"
+      "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.5/YouGuest-0.0.5-vc160-arm64.apk"
     },
     {
       "name": "直链（国内）",
-      "url": "https://aka.doubaocdn.com/s/33ivxqHoUM"
-    },
-    {
-      "name": "GitHub",
-      "url": "https://github.com/LinLin850318/ort-ui/releases/download/v0.0.3/YouGuest-0.0.3-vc158-arm64.apk"
+      "url": "https://aka.doubaocdn.com/s/hAU9YNvyXN"
     }
   ],
-  "releasePage": "https://github.com/LinLin850318/youguest-release/releases/tag/v0.0.4"
+  "releasePage": "https://github.com/LinLin850318/youguest-release/releases/tag/v0.0.5"
 }

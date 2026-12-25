@@ -67,8 +67,9 @@ class WineStore(private val app: OrtApp) {
             return null
         }
         val base = app.rootfs.dirOf(baseId)
-        if (!File(base, "bin/sh").exists()) {
-            say("底座系统不存在：$baseId")
+        // 同 BoxRuntime：必须按 lstat/符号链接解析判，不能 exists()。
+        if (!app.rootfs.hasRunnableShell(base)) {
+            say("底座系统不可用：$baseId（没有能跑的 /bin/sh，先在「系统」页装好并自检通过）")
             return null
         }
         val exe = ProotRuntime.binary(app) ?: run {

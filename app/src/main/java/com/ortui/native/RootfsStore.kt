@@ -234,6 +234,7 @@ class RootfsStore(private val context: Context) {
                         if (count > 0 && count % 200 == 0) onStep("已解出 $count 个文件")
                     }
                 }
+                normalizePermissions(staging)
                 val problem = sanity(staging)
                 if (problem != null) throw IllegalStateException("解包结果不完整：$problem")
                 onStep("写入 DNS、apk 镜像、yg 工具")
@@ -275,10 +276,18 @@ class RootfsStore(private val context: Context) {
                     installOciInto(staging, distro, onStep)
                 } else {
                     val cache = File(context.cacheDir, "rootfs-$id.tar.gz")
-                    if (!cache.isFile || cache.length() < 5L * 1024 * 1024) {
-                        download(distro, cache, onStep)
-                    } else {
-                        onStep("用上次下好的包（${cache.length() / 1024 / 1024} MB）")
+                    var reuse = cache.isFile && cache.length() > 1024 * 1024
+                    if (reuse) {
+                        // 上次下坏了的包必须丢掉，否则解包每次都报同一个 ZLIB 错，用户怎么点都好不了。
+                        val bad = Net.verifyGzip(cache)
+                        if (bad != null) {
+                            onStep("上次的包是坏的（$bad），重新下")
+                            runCatching { cache.delete() }
+                            reuse = false
+                        }
+                    }
+                    if (!reuse) download(distro, cache, onStep) else {
+                        onStep("用上次下好的包（${cache.length() / 1024 / 1024} MB，已校验）")
                     }
                     onStep("解包…")
                     cache.inputStream().use { input ->
@@ -287,6 +296,7 @@ class RootfsStore(private val context: Context) {
                         }
                     }
                     runCatching { cache.delete() }
+                    normalizePermissions(staging)
                 }
                 val problem = sanity(staging)
                 if (problem != null) throw IllegalStateException("解包结果不完整：$problem")
@@ -369,6 +379,12 @@ class RootfsStore(private val context: Context) {
                 if (bytes < 1024 * 1024) {
                     throw IllegalStateException("只下到 $bytes 字节，镜像返回的不是 rootfs")
                 }
+                // 下完先整包解一遍验 CRC：坏包在这里换镜像，不要留给解包去报 ZLIB 错。
+                onStep("校验完整性…")
+                val bad = Net.verifyGzip(target)
+                if (bad != null) {
+                    throw IllegalStateException("包是坏的：$bad")
+                }
                 onStep("下载完成：${mb(bytes)}（$host）")
                 return
             } catch (t: Throwable) {
@@ -409,6 +425,7 @@ class RootfsStore(private val context: Context) {
                             }
                         }
                     } ?: throw IllegalStateException("读不到所选文件")
+                    normalizePermissions(staging)
                     val problem = sanity(staging)
                     if (problem != null) throw IllegalStateException("这不是一套能跑的 rootfs：$problem")
                     prepare(staging)
@@ -480,6 +497,10 @@ class RootfsStore(private val context: Context) {
         val done = mutableListOf<String>()
         runCatching {
             if (!dir.isDirectory) return listOf("目录不存在，修不了")
+            normalizePermissions(dir)
+            val shell = verifyShell(dir)
+            if (shell != null) return listOf("这套 rootfs 的 shell 是坏的：$shell（建议删掉重装）")
+            done += "权限与 shell"
             ensureDirs(dir)
             writeGuestScripts(dir)
             writeDns(dir); done += "DNS"
@@ -557,12 +578,52 @@ class RootfsStore(private val context: Context) {
      */
     private fun sanity(dir: File): String? = when {
         !existsEntry(dir, "bin/sh") && !existsEntry(dir, "usr/bin/sh") -> "没有 /bin/sh"
-        !existsEntry(dir, "bin/busybox") && !existsEntry(dir, "usr/bin/busybox") &&
-            !existsEntry(dir, "usr/bin/bash") && !existsEntry(dir, "bin/bash") ->
-            "没有可用的 shell 本体（busybox/bash 都缺）"
         !File(dir, "etc").isDirectory -> "没有 /etc"
         dir.walkTopDown().take(64).count() < 8 -> "文件太少，解包不完整"
-        else -> null
+        // 关键一步：符号链接存在 ≠ 能跑。Alpine 的 /bin/sh → /bin/busybox，如果 busybox
+        // 没解出来、或者没有执行位，proot 会"启动成功但一个字都不输出"。
+        else -> verifyShell(dir)
+    }
+
+    /** 这套 rootfs 的 shell 到底能不能跑（实现在 [RootfsCheck]，这里只是给实例用）。 */
+    fun verifyShell(dir: File): String? = RootfsCheck.shellIssue(dir)
+
+    /** 便宜版判断：给容器/底座用，不去做完整校验。 */
+    fun hasRunnableShell(dir: File, allowRepair: Boolean = true): Boolean {
+        if (!dir.isDirectory) return false
+        if (verifyShell(dir) == null) return true
+        if (!allowRepair) return false
+        normalizePermissions(dir)
+        return verifyShell(dir) == null
+    }
+
+    /**
+     * 把 bin/sbin/usr/bin/usr/sbin 里的文件权限摆正。
+     *
+     * 为什么要专门干这件事：tar 里的 mode 我们已经照搬了，但 Android 的应用目录在某些
+     * 文件系统/存储层上会丢位；一旦 busybox 丢了 0755，整套系统就是"装上了、按什么都没反应"。
+     * 这一步是幂等的，装完、修的时候都跑一次，代价只是几百次 chmod。
+     */
+    fun normalizePermissions(dir: File) {
+        val execDirs = listOf("bin", "sbin", "usr/bin", "usr/sbin", "usr/local/bin", "usr/local/sbin")
+        runCatching {
+            File(dir, "tmp").mkdirs()
+            runCatching { Os.chmod(File(dir, "tmp").absolutePath, 0x1FF) }
+            runCatching { Os.chmod(File(dir, "root").absolutePath, 0x1C0) }
+            execDirs.forEach { rel ->
+                val d = File(dir, rel)
+                if (!d.isDirectory) return@forEach
+                runCatching { Os.chmod(d.absolutePath, 0x1ED) }
+                d.listFiles()?.forEach { f ->
+                    if (f.isFile && f.length() > 0) runCatching { Os.chmod(f.absolutePath, 0x1ED) }
+                }
+            }
+            // /etc、/var、/opt 至少要让 root 能写，否则 apt/apk 的第一次写入就失败。
+            listOf("etc", "var", "opt", "usr", "home", "mnt").forEach { rel ->
+                val d = File(dir, rel)
+                if (d.isDirectory) runCatching { Os.chmod(d.absolutePath, 0x1ED) }
+            }
+        }
     }
 
     /** 连符号链接本身算存在（lstat），不管它指向的目标在宿主上解不解析得到。 */
@@ -922,4 +983,40 @@ class RootfsStore(private val context: Context) {
 
     fun installedAtText(millis: Long): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(millis))
+}
+
+/**
+ * rootfs 本体校验（不依赖 context，自检和容器都能用）。
+ *
+ * 判"shell 能不能跑"而不是"文件在不在"：Alpine 的 /bin/sh 是绝对符号链接，
+ * 目标没解出来、或丢了执行位，proot 启动后会一个字都不输出——这种"装上了但全哑"的状态
+ * 只看 exists() 是抓不到的。
+ */
+object RootfsCheck {
+
+    fun existsEntry(dir: File, path: String): Boolean {
+        val f = File(dir, path)
+        if (f.exists()) return true
+        return runCatching { android.system.Os.lstat(f.absolutePath); true }.getOrDefault(false)
+    }
+
+    fun shellIssue(dir: File): String? {
+        if (!dir.isDirectory) return "rootfs 目录不存在"
+        var cur = File(dir, "bin/sh")
+        if (!existsEntry(dir, "bin/sh")) cur = File(dir, "usr/bin/sh")
+        if (!existsEntry(dir, "bin/sh") && !existsEntry(dir, "usr/bin/sh")) return "没有 /bin/sh"
+        repeat(8) {
+            val target = runCatching { android.system.Os.readlink(cur.absolutePath) }.getOrNull()
+                ?: return@repeat
+            cur = if (target.startsWith("/")) File(dir, target.trimStart('/'))
+            else File(cur.parentFile, target)
+        }
+        if (!cur.isFile || cur.length() == 0L) {
+            return "shell 链接指向的文件不存在或为空（${cur.absolutePath.removePrefix(dir.absolutePath)}）"
+        }
+        if (!cur.canExecute() && !runCatching { cur.setExecutable(true, false) }.getOrElse { false }) {
+            return "shell 本体没有执行位（${cur.name}）"
+        }
+        return null
+    }
 }

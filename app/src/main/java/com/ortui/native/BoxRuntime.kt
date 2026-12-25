@@ -91,8 +91,10 @@ class BoxRuntime(private val app: OrtApp) {
         val baseDir = app.rootfs.dirOf(boxIn.baseId)
         val box = ensureFree(boxIn, baseDir)
         val base = baseDir
-        if (!File(base, "bin/sh").exists()) {
-            say("底座系统不在：${box.baseId}，先到「系统」页装一套")
+        // 注意：不能用 File.exists() —— Alpine 的 /bin/sh 是指向 /bin/busybox 的绝对符号
+        // 链接，在宿主上解析会跑到 Android 自己的 /bin 去，永远判 false（"底座系统不存在"）。
+        if (!app.rootfs.hasRunnableShell(base)) {
+            say("底座系统不可用：${box.baseId}（${base.name} 里没有能跑的 /bin/sh），先到「系统」页自检并修复/重装")
             return null
         }
         val exe = ProotRuntime.binary(app) ?: run {

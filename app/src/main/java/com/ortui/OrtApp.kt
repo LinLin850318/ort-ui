@@ -3,6 +3,7 @@ package com.ortui
 
 import android.app.Application
 import android.content.pm.ApplicationInfo
+import com.ortui.data.UpdateStore
 import com.ortui.data.CrashGuard
 import com.ortui.data.DeviceCapabilities
 import com.ortui.data.StorageGuard
@@ -109,6 +110,8 @@ class OrtApp : Application() {
         // reload 之前 entries 还是空的，所以这里再补一次，确保每套 rootfs 都有最新 token。
         runCatching { rootfs.writeBridgeEnv(bridge.status.guestUrl, bridge.status.token) }
 
+        // 更新检查要知道当前网络：国外走 GitHub，国内走镜像/Gitee。
+        UpdateStore.attach(this)
         appScope.launch { runCatching { StorageGuard.sweep(this@OrtApp) } }
 
         // 上次正在用哪套系统？自动接上，点开就是提示符。
@@ -140,8 +143,38 @@ class OrtApp : Application() {
         return if (prefs.getString("engine-x86_64", null) == "qemu") qemu else box
     }
 
-    /** 起一条客机 shell；已经有一条在跑时先停掉旧的，避免两条抢同一个 rootfs。 */
-    fun startGuest(dir: File): ShellSession? {
+    /**
+     * 每套系统自己一条常驻 shell，互不影响。
+     *
+     * 以前全局只有一条：切到第二套系统就会把第一套的桌面进程一起带走（连它的 Xvfb 都算在
+     * 那条会话的进程树里）。现在按目录名分别持有，切页只是换"前台看哪一条"。
+     */
+    private val guests = java.util.concurrent.ConcurrentHashMap<String, ShellSession>()
+
+    /** 拿这套系统的会话；没有就起一条（不打断别的系统）。 */
+    fun guestSessionFor(dir: File, focus: Boolean = false): ShellSession? {
+        val key = dir.name
+        guests[key]?.let { live ->
+            if (live.running.value) {
+                if (focus) attachSession(live)
+                return live
+            }
+            guests.remove(key)
+        }
+        val fresh = buildSession(dir) ?: return null
+        guests[key] = fresh
+        fresh.start()
+        if (focus) attachSession(fresh)
+        prefs.edit().putString("last-rootfs", dir.name).apply()
+        runCatching { GuestSessionService.start(this, dir.name) }
+        CrashGuard.note(this, "guest", "会话启动：${dir.name}")
+        return fresh
+    }
+
+    /** 起一条客机 shell，并把它设为「终端」页当前看的那一条。 */
+    fun startGuest(dir: File): ShellSession? = guestSessionFor(dir, focus = true)
+
+    private fun buildSession(dir: File): ShellSession? {
         val exe = ProotRuntime.binary(this) ?: run {
             CrashGuard.note(this, "guest", "找不到 libproot.so，无法启动")
             return null
@@ -153,14 +186,14 @@ class OrtApp : Application() {
             CrashGuard.note(this, "guest", "客机是 $needed，但指令转换引擎还没装")
             return null
         }
-        _session.value?.stop()
         val share = File(filesDir, "share").apply { mkdirs() }
         val fresh = ShellSession(dir, exe, share, engine)
         val startedAt = System.currentTimeMillis()
         val usedBox = EngineStore.isBox64(engine)
         fresh.onEnd = {
-            // 会话自己结束（被系统杀、或者 exit）时，前台服务必须跟着收，否则通知会赖着不走。
-            runCatching { GuestSessionService.stop(this) }
+            guests.remove(dir.name)
+            // 只有一条会话都不剩了才收前台服务，否则通知会被别的系统误收掉。
+            if (guests.isEmpty()) runCatching { GuestSessionService.stop(this) }
             CrashGuard.note(this, "guest", "会话结束：${dir.name}")
             // Box64 在这套发行版上起不来（比如它依赖的 glibc 版本太新、或者 x86_64 库布局怪）：
             // 3 秒内非零退出就认定不兼容，退回 qemu-user 并记住，下次直接用兜底引擎。
@@ -169,18 +202,11 @@ class OrtApp : Application() {
             if (usedBox && quickDeath && (code == null || code != 0)) {
                 prefs.edit().putString("engine-x86_64", "qemu").apply()
                 CrashGuard.note(this, "engine", "Box64 启动失败（code=$code），已切回 qemu-user")
-                // 用户不该为"引擎不兼容"手动点第二次：这里直接拿兜底引擎再起一遍。
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     runCatching { startGuest(dir) }
                 }
             }
         }
-        fresh.start()
-        _session.value = fresh
-        prefs.edit().putString("last-rootfs", dir.name).apply()
-        // 前台服务跟着会话活：屏幕关掉、切到微信，编译也不会被冻住。
-        runCatching { GuestSessionService.start(this, dir.name) }
-        CrashGuard.note(this, "guest", "会话启动：${dir.name}")
         return fresh
     }
 
@@ -197,6 +223,23 @@ class OrtApp : Application() {
         _session.value?.stop()
         _session.value = null
         runCatching { GuestSessionService.stop(this) }
+    }
+
+    /**
+     * 每套系统的桌面端口：5900 起顺号，记在 prefs 里，装第二套、删第一套都不会挪位。
+     * 容器用的是 6000+，两边不打架。
+     */
+    fun deskPortOf(id: String): Int {
+        val key = "desk-port-$id"
+        val saved = prefs.getInt(key, 0)
+        if (saved in 5900..5999) return saved
+        // 已经分出去的号码不能再用（否则两套系统会往同一个端口起 VNC）。
+        val used = prefs.all.mapNotNull { (k, v) ->
+            if (k.startsWith("desk-port-") && v is Int) v else null
+        }.toSet()
+        val free = (5900..5999).firstOrNull { it !in used } ?: 5900
+        prefs.edit().putInt(key, free).apply()
+        return free
     }
 
     /** 调试期一个开关：是否允许在非 debuggable 包上跑（保留给后续灰度）。 */

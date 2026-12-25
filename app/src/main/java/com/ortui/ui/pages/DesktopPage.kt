@@ -92,9 +92,17 @@ fun DesktopPage(app: OrtApp) {
     val snack = LocalSnack.current
     val scope = rememberCoroutineScope()
     val entries by app.rootfs.entries.collectAsState()
-    val session by app.session.collectAsState()
     val client by app.desktop.client.collectAsState()
     val audio by app.desktop.audio.collectAsState()
+
+    // 桌面按系统分开：每套系统有自己的会话、自己的显示号（5900+n）、自己的画面。
+    // 选中的这套决定"这一页看谁"，切走别的系统的桌面不会被踢掉。
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    val selected = entries.firstOrNull { it.id == selectedId } ?: entries.firstOrNull()
+    val session by remember(selected?.id) {
+        val s = selected?.let { app.guestSessionFor(java.io.File(it.dir)) }
+        mutableStateOf(s)
+    }
 
     var phase by remember { mutableStateOf(Phase.NONE) }
     var note by remember { mutableStateOf<String?>(null) }
@@ -103,6 +111,8 @@ fun DesktopPage(app: OrtApp) {
     var typed by remember { mutableStateOf("") }
     var autoTried by remember { mutableStateOf(false) }
     var attempt by remember { mutableStateOf(0) }
+
+    val port = selected?.let { app.deskPortOf(it.id) } ?: 5900
 
     val dm = androidx.compose.ui.platform.LocalContext.current.resources.displayMetrics
     var geometry by remember(dm.widthPixels, dm.heightPixels) {
@@ -117,21 +127,22 @@ fun DesktopPage(app: OrtApp) {
     val frameStats = client?.let { c -> "画 ${c.paintP50}ms · 等 ${c.waitP50}ms" } ?: ""
 
     fun runInGuest(command: String) {
-        val s = app.session.value ?: entries.firstOrNull()?.let {
-            app.startGuest(java.io.File(it.dir))
-        } ?: return
-        s.send(command)
+        val s = app.session.value ?: return
+        // 端口跟系统绑定：同一台手机上开两套系统的桌面，不会抢 5900。
+        s.send("export YG_RFB_PORT=$port; " + command)
     }
 
     fun startDesktop() {
-        if (entries.isEmpty()) return
+        if (selected == null) return
         phase = Phase.STARTING
-        note = "接上客机里的桌面（没有就起一个）…"
+        note = "接上 ${selected.name} 里的桌面（没有就起一个）…"
+        app.guestSessionFor(java.io.File(selected.dir), focus = true)
+        app.desktop.activePort = port
         runInGuest("/usr/local/bin/yg-desktop revive $geometry $dpi; echo __YG_START_DONE__")
         scope.launch {
             repeat(30) { i ->
                 attempt = i + 1
-                val c = app.desktop.connect(app.desktop.activePort)
+                val c = app.desktop.connect(port)
                 delay(1000)
                 if (c.state.value is RfbClient.State.Live) {
                     phase = Phase.LIVE
@@ -140,23 +151,33 @@ fun DesktopPage(app: OrtApp) {
                 }
                 if (i == 29) {
                     note = (c.state.value as? RfbClient.State.Failed)?.reason
-                        ?: "连不上 127.0.0.1:${app.desktop.activePort}"
+                        ?: "连不上 127.0.0.1:$port"
                     phase = Phase.FAILED
                 }
             }
         }
     }
 
-    // 一进来就问一次客机：桌面装了没有。
-    LaunchedEffect(entries.size) {
-        if (entries.isEmpty()) {
+    // 一进来就问一次客机：这套系统的桌面装了没有。选别的系统要重新问。
+    LaunchedEffect(selected?.id) {
+        autoTried = false
+        app.desktop.disconnect()
+        if (entries.isEmpty() || selected == null) {
             phase = Phase.NONE
             return@LaunchedEffect
         }
-        if (app.session.value == null) {
-            entries.firstOrNull()?.let { app.startGuest(java.io.File(it.dir)) }
-        }
+        app.desktop.activePort = port
+        // 选中哪套就把哪套接到前面来（别的系统的会话不动，它的桌面继续跑）。
+        app.guestSessionFor(java.io.File(selected.dir), focus = true)
         phase = Phase.CHECKING
+        // 客机要是根本不出声（rootfs 坏了 / proot 起不来），这里必须自己超时收场，
+        // 不能把用户永远留在"正在问客机…"那条进度条上。
+        delay(12_000)
+        if (phase == Phase.CHECKING) {
+            val tail = app.session.value?.lines?.value?.takeLast(2)?.joinToString(" / ") { it.text }
+            note = "客机 12 秒没有回话" + if (tail.isNullOrBlank()) "（终端里也没有输出）" else "：${tail.take(120)}"
+            phase = Phase.FAILED
+        }
     }
 
     LaunchedEffect(session) {
@@ -190,12 +211,12 @@ fun DesktopPage(app: OrtApp) {
     }
 
     // 装过就直接连（先纯连一次，能接回旧会话）。
-    LaunchedEffect(phase) {
+    LaunchedEffect(phase, selected?.id) {
         if (phase == Phase.INSTALLED && app.desktop.client.value == null && !autoTried) {
             autoTried = true
             phase = Phase.STARTING
-            note = "看看之前的桌面还在不在…"
-            val probe = app.desktop.connect(app.desktop.activePort)
+            note = "看看 ${selected?.name ?: ""} 之前的桌面还在不在…"
+            val probe = app.desktop.connect(port)
             repeat(4) {
                 delay(400)
                 if (probe.state.value is RfbClient.State.Live) {
@@ -231,6 +252,38 @@ fun DesktopPage(app: OrtApp) {
         val keepOn = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         if (phase == Phase.LIVE) window?.addFlags(keepOn) else window?.clearFlags(keepOn)
         onDispose { window?.clearFlags(keepOn) }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+    if (entries.isNotEmpty()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            entries.forEach { e ->
+                val on = e.id == selected?.id
+                val p = app.deskPortOf(e.id)
+                Surface(
+                    onClick = { if (!on) selectedId = e.id },
+                    shape = RoundedCornerShape(50),
+                    color = if (on) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Text(
+                        "${e.name} · :${p}",
+                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        style = TextStyle(
+                            fontSize = 11.5.sp,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    )
+                }
+            }
+        }
     }
 
     when (phase) {
@@ -411,6 +464,7 @@ fun DesktopPage(app: OrtApp) {
                 }
             }
         }
+    }
     }
 }
 

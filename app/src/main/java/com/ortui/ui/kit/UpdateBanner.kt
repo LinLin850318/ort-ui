@@ -97,7 +97,7 @@ fun UpdateBanner(modifier: Modifier = Modifier) {
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PrimaryButton("下载更新", Modifier.weight(1.2f)) {
-                val target = release.downloadUrl.ifBlank { release.releasePage }
+                val target = release.bestDownload().ifBlank { release.releasePage }
                 runCatching {
                     context.startActivity(
                         Intent(Intent.ACTION_VIEW, Uri.parse(target))

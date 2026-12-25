@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.ortui.data
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +27,14 @@ object UpdateStore {
             release != null && release.newerThan(currentCode)
     }
 
+    /** 应用上下文：判断当前网络是国外（GitHub 优先）还是国内（镜像/Gitee 优先）。 */
+    @Volatile
+    private var appContext: Context? = null
+
+    fun attach(context: Context) {
+        appContext = context.applicationContext
+    }
+
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
@@ -41,7 +50,7 @@ object UpdateStore {
 
     suspend fun check(@Suppress("UNUSED_PARAMETER") currentCode: Int) {
         _state.value = _state.value.copy(checking = true, error = null)
-        val result = withContext(Dispatchers.IO) { UpdateService.fetch() }
+        val result = withContext(Dispatchers.IO) { UpdateService.fetch(appContext) }
         _state.value = result.fold(
             onSuccess = { release ->
                 State(checking = false, release = release, checkedAt = System.currentTimeMillis())

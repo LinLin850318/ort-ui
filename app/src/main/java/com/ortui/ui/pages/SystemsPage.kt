@@ -249,8 +249,9 @@ fun SystemsPage(app: OrtApp) {
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryButton("打开桌面", Modifier.weight(1f)) {
-                        app.startGuest(java.io.File(entry.dir))
-                        app.desktop.activePort = 5900
+                        app.guestSessionFor(java.io.File(entry.dir), focus = true)
+                        // 每套系统自己的端口，别都往 5900 挤。
+                        app.desktop.activePort = app.deskPortOf(entry.id)
                         snack("正在进桌面…")
                         // 桌面页自己会 revive + 连接；这里只负责把会话和页签准备好。
                         com.ortui.ui.UiNav.go(com.ortui.ui.Tab.DESKTOP)
@@ -275,6 +276,18 @@ fun SystemsPage(app: OrtApp) {
                     GhostButton("删除", Modifier.weight(1f)) {
                         app.rootfs.remove(entry.id)
                         snack("${entry.name} 已删除")
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // 修一遍能修的：权限（执行位）、/bin/sh 链接、DNS、软件源、yg 工具。
+                    GhostButton("修复", Modifier.weight(1f)) {
+                        val done = app.rootfs.repair(entry)
+                        snack(
+                            if (done.any { it.contains("坏的") }) done.joinToString("；")
+                            else "已修：${done.joinToString("、")}"
+                        )
+                        app.guestSessionFor(java.io.File(entry.dir))
                     }
                 }
             }

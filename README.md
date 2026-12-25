@@ -539,3 +539,12 @@ GH_TOKEN=... python3 ../youguest-release/tools/publish.py \
   --version-name 0.0.5 --version-code 160 \
   --apk ../YouGuest-0.0.5-vc160-arm64.apk --notes-file ../CHANGELOG-0.0.5.md
 ```
+
+## 0.0.5（vc160）· 下载/解包/桌面/更新源
+
+- 分片下载只认 206，遇 200 整包重下；下完整包验 CRC，坏包换镜像并丢缓存。
+- tar 截断检测、目录 0755、装完统一归一权限；新增 `RootfsCheck.shellIssue()`（解符号链接到真文件再判可执行）。
+- 自检的「PRoot 二进制」改为真跑 `--version`；解析不到任何探测项时把 proot 原文贴出来。
+- 桌面按系统分开（独立会话 + 独立显示号 5900+x + 独立 x11vnc），"问客机"12 秒超时不再无限转圈。
+- 容器/Wine 底座判 `/bin/sh` 改用 lstat 解析（修"底座系统不存在：alpine"）。
+- 更新源按网络挑顺序：国外 GitHub 优先，国内 Gitee/镜像优先；六源并发取配置，下载链接也按网络选。

@@ -71,11 +71,17 @@ object GuestDiagnostics {
         checks += if (exe == null) {
             Check("proot", "PRoot 二进制", Level.FAIL, "安装包里找不到 libproot.so", "重装 APK")
         } else {
+            // 有执行位 ≠ 能跑。`--version` 一个字都打不出来，说明这个二进制在这台机器上
+            // 根本 exec 不了（页大小/ABI/SELinux 都会这样），后面每条命令都会"静默无输出"。
+            val ver = runCatching { ProotRuntime.version(context) }.getOrDefault("")
+            val runnable = ProotRuntime.isAvailable(context) && ver.isNotBlank() &&
+                ver.contains("roo", ignoreCase = true)
             Check(
                 "proot", "PRoot 二进制",
-                if (ProotRuntime.isAvailable(context)) Level.PASS else Level.FAIL,
-                "${ProotRuntime.version(context)} · ${exe.length() / 1024} KB",
-                if (ProotRuntime.isAvailable(context)) null else "文件没有执行位，卸载重装"
+                if (runnable) Level.PASS else Level.FAIL,
+                if (runnable) "$ver · ${exe.length() / 1024} KB"
+                else "有执行位但运行不出结果（--version 无输出）· ${exe.length() / 1024} KB",
+                if (runnable) null else "卸载重装 APK；仍失败说明设备内核/安全策略拦了 ptrace，换一套内核再试"
             )
         }
         checks += if (ProotRuntime.tmpDir == null) {
@@ -102,9 +108,30 @@ object GuestDiagnostics {
             ProotRuntime.runScript(dir, it, probe.replace("__URL__", url), timeoutMs = 30_000)
         } ?: ""
         val map = parse(raw)
+        if (map.isEmpty()) {
+            // 一条都没解析出来 = 客机里的 shell 根本没启动。这时候把 proot 的原文摆出来，
+            // 比给一排"WARN 没有输出"有用得多（用户能直接看着这段告诉我原因）。
+            checks += Check(
+                "proot-run", "PRoot 执行客机命令", Level.FAIL,
+                raw.take(400).ifBlank { "没有任何输出，进程也没给退出码" },
+                "把这段原文发我；同时确认「PRoot 二进制」是 PASS"
+            )
+        } else {
+            checks += Check(
+                "proot-run", "PRoot 执行客机命令", Level.PASS,
+                "客机 shell 已回话（${map.size} 项探测有值）"
+            )
+        }
 
         fun v(key: String) = map[key]?.trim().orEmpty()
 
+        // shell 本体能不能跑：比 /bin/sh 在不在更关键（符号链接在，目标没解出来一样白搭）。
+        val shellIssue = RootfsCheck.shellIssue(dir)
+        checks += if (shellIssue == null) {
+            Check("shellfile", "shell 本体", Level.PASS, "/bin/sh → busybox 可执行")
+        } else {
+            Check("shellfile", "shell 本体", Level.FAIL, shellIssue, "到「系统」页点「删除」后重装这一套")
+        }
         checks += archCheck(v("ARCH"))
         checks += kernelCheck(v("KERNEL"))
         checks += simple("shell", "客机 /bin/sh", v("SH") == "ok", v("SH").ifBlank { "没有输出" }, "rootfs 解包不完整，重新安装")
