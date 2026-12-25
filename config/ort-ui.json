@@ -1,29 +1,29 @@
 {
   "schemaVersion": 1,
-  "versionName": "0.0.8",
-  "versionCode": 163,
-  "latestVersion": "0.0.8",
-  "title": "YouGuest 0.0.8",
-  "changelog": "# YouGuest 0.0.8（vc163）\n\n0.0.7 把 PRoot 二进制换对了，但\"装桌面\"这一步还有两个必死的坑。这一版是拿真实的\nproot + 真实的 Alpine 在主机上端到端跑出来才发现并修掉的——不是看代码猜的。\n\n## 修 1：换源地址少了一个 `v`，四个镜像全\"不通\"，安装当场中止\n\n`yg-desktop install` 第一步是换软件源。它从 `/etc/apk/repositories` 里抽版本号：\n\n```\nver=$(sed -n 's#.*/alpine/v\\([0-9][0-9.]*\\)/.*#\\1#p' /etc/apk/repositories)\n```\n\n正则把 `v3.20` 抓成 `3.20`（`v` 被吃掉了），下一行却直接用 `$m/$ver/main` 拼地址：\n\n```\nprintf '%s\\n%s\\n' \"$m/$ver/main\" \"$m/$ver/community\"\n```\n\n生成出来是 `https://mirrors.aliyun.com/alpine/3.20/main` —— 没有这个路径，404。\n四个镜像依次 404，函数返回 1，`cmd_install` 里 `apk_mirror || exit 2` 直接退出：\n**桌面组件一个都没装，用户看到的就是\"启动系统有问题\"。**\n\n修法：\n\n- 拼地址时把 `v` 补回去（`$m/v$ver/main`），fallback 里的 `v3.20` 也改成 `3.20`；\n- 换源前把原 `repositories` 备份到 `/tmp/yg-repos.bak`，全部镜像都不通时**放回原源继续装**，\n  不再 `exit 2`。系统自带的源在很多网络里反而是通的；\n- 候选镜像里补两条 `http://`（阿里云、官方）。apk 的包本身带签名，传输层用 http\n  不会让包失去校验，但能让\"中间设备换证书\"的网络也能装上。\n\n同一处策略也应用到了 apt / pacman：换源失败先备份恢复再试一次，不再掐死安装。\n\n## 修 2：x11vnc 的两个参数在新版里被删了，传过去它当场退出\n\n脚本原来这样起 VNC：\n\n```\nx11vnc ... -noxdamage -noxrecord -noxfixes -norc -noremoteedb \\\n  -wait 5 -defer 10 -repeat -encodings \"zrle,hextile,copyrect,raw\"\n```\n\nAlpine 3.20/3.21、Debian 12 带的都是 **x11vnc 0.9.16**，而 0.9.16 已经把\n`-noremoteedb` 和 `-encodings` 删了。日志原文：\n\n```\n*** unrecognized option(s) ***\n\t[1]  -noremoteedb\n\t[2]  -encodings\n\t[3]  hextile,copyrect,raw\n```\n\nx11vnc 遇到不认识的参数直接退出，于是：Xvfb 起来了、屏幕有了，**5900 端口上没有 VNC**，\n客户端连不上，桌面永远转圈。而脚本第一轮还\"聪明\"地先试 `zrle,hextile` 再退回 `hextile`，\n两轮都带着这两个死参数，所以两轮都失败。\n\n修法：\n\n- 去掉 `-noremoteedb` 和 `-encodings`。0.9.16 起编码由客户端 `SetEncodings` 决定，\n  服务端默认 ZRLE / Hextile / Raw 全支持，不需要（也不能）在命令行钉死；\n- 保留 `-noxdamage -noxrecord -noxfixes -norc -wait -defer -repeat`（0.9.16 仍认）；\n- 再加一层兜底：带参数起不来时，用**最小参数**（只有 display / rfbport / nopw / forever / shared）\n  再起一次。老版本 x11vnc 不认某个新开关时也能救回来；\n- 应用容器（yg-box）里那份 x11vnc 启动同样改了，否则容器里的 Windows/Linux 应用桌面一样黑。\n\n## 这次是怎么验的（不是\"看代码觉得对\"）\n\n在云主机上用 NDK 同源代码编了一份 x86_64 的 termux/proot，把 Kotlin 里的脚本原样导出，\n按 `ProotRuntime.command()` 的 argv 逐字跑真实 Alpine rootfs：\n\n```\n-- 会话协议\n$ proot -r root -0 --kernel-release=6.8.0-youguest -b /dev -b /proc -b /sys ... /bin/sh\n> export PS1=''; ...; printf '\\n__YG_READY__\\n'\n< __YG_READY__\n> uname -r ; printf '\\n__YG__%s__%s__\\n' \"$?\" \"$PWD\"\n< 6.8.0-youguest\n< __YG__0__/root__\n\n-- 桌面\n$ yg-desktop install      → 换源 → 装 xvfb/x11vnc/icewm/xterm/字体\n$ yg-desktop start        → Xvfb :0 1280x800 dpi160 → x11vnc :5999 → icewm-session → xterm\n$ RFB 客户端（协议与自研客户端一致）\n< RFB 003.008 / SecurityTypes [None] / 1280x800 bpp32 depth24 truecolour shift 16,8,0\n> SetEncodings [ZRLE, Hextile, Raw, CopyRect, DesktopSize]\n< FramebufferUpdate: 1 rect, ZRLE\n```\n\n抓下来的一帧就是真桌面：icewm 任务栏（四个工作区、时钟）、xterm（`/root #`）、壁纸。\n截图见发布的 `YouGuest-0.0.8-桌面实测.png`。\n\n这些都跑在 x86_64 上（云主机没有 KVM，跑不了 arm64 真机/模拟器），但**用的是同一份脚本、\n同一组参数、同一套 proot 源码**。真机上仍然只剩一个变量：内核/SELinux 允不允许 app\n对子进程 ptrace。这一点 0.0.7 的「PRoot 诊断」已经能把它变成一行可读的文字。\n\n## 版本\n\n- versionName `0.0.8`，versionCode `163`；\n- PRoot：`v5.1.107-youguest`（NDK bionic 静态，16KB 页对齐，746,480 B，sha256 `c51cb8cf…`）；\n- 签名不变：`CN=MOYUN` / SHA-256 `cccd3c6a…`。\n",
+  "versionName": "0.0.9",
+  "versionCode": 164,
+  "latestVersion": "0.0.9",
+  "title": "YouGuest 0.0.9",
+  "changelog": "# YouGuest 0.0.9（vc164）\n\n0.0.8 之后又顺着\"客机里跑不通\"的路径把四个脚本全导出、在真实 proot + 真实 Alpine 里\n逐条跑了一遍，发现 `yg` 工具里还有一处只在 Alpine 上成立的写法。\n\n## 修：yg 工具把包管理器写死成 apk\n\n`yg` 是客机里直接调手机的小工具（`yg ping` / `yg clip` / `yg notify` ……）。它第一次\n用的时候要装 curl，原来这一句是：\n\n```sh\napk add -q --no-cache curl || { echo \"装不上 curl，检查网络\"; exit 3; }\n```\n\n在 Alpine 上没问题；在 Ubuntu、Debian、Arch、Fedora 上根本没有 `apk`，于是 `yg ping`\n第一句就是「装不上 curl，检查网络」——**网络明明是通的**。`yg turbo` 里的 ccache 是同一\n个毛病（`apk || apt-get || pacman` 串着写，漏了 dnf / zypper）。\n\n修法：加一个 `pkg_install_quiet()`，按 `apk / apt-get / pacman / dnf / zypper` 分派，\n`need_curl` 和 `yg turbo` 都走它；错误文案也改成「看系统页的体检，或先手动装 curl」。\n\n## 一致性检查（这一版顺带验的）\n\n四份客机脚本全部导出后过 `sh -n`，没有语法错；`yg help` / `yg ping` 在真实环境里跑通\n（桥没起时正确报「桥不通」，而不是报装包失败）。\n\n另外把发行版源与 rootfs 直链逐个探了一遍（HTTP 状态 + 是否能取到真实字节）：\n\n| 目标 | 结果 |\n| --- | --- |\n| 阿里云 / 华为云 ubuntu-base 24.04 arm64 | 200 |\n| 阿里云 ArchLinuxARM aarch64 | 200 |\n| 阿里云 / 中科大 ubuntu-ports noble | 200 |\n| 阿里云 / 中科大 debian bookworm | 200 |\n| 中科大 / 阿里云 / 上交 archlinuxarm aarch64 core.db | 200 |\n| 清华（rootfs 与 archlinuxarm） | 403（防盗链，已不在首选） |\n| cdimage.ubuntu.com / mirror.archlinuxarm.org | 503（网络侧，仅作末位兜底） |\n\n也就是每个发行版都至少有一条能真下到东西的路径，换源脚本的候选顺序是按这个顺序排的。\n\n## 版本\n\n- versionName `0.0.9`，versionCode `164`；\n- PRoot：`v5.1.107-youguest`（bionic 静态、16KB 页对齐，sha256 `c51cb8cf…`）；\n- 签名不变：`CN=MOYUN` / SHA-256 `cccd3c6a…`。\n",
   "describe": "PC 用户空间：PRoot 直接跑发行版（无 QEMU），自研 RFB 图形，应用容器与 Wine 底座。",
   "force": false,
   "channel": "stable",
-  "downloadUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.8/YouGuest-0.0.8-vc163-arm64.apk",
-  "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.8/YouGuest-0.0.8-vc163-arm64.apk",
-  "apkUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.8/YouGuest-0.0.8-vc163-arm64.apk",
+  "downloadUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.9/YouGuest-0.0.9-vc164-arm64.apk",
+  "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.9/YouGuest-0.0.9-vc164-arm64.apk",
+  "apkUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.9/YouGuest-0.0.9-vc164-arm64.apk",
   "size": 58547342,
-  "sha256": "e7f3371e2439e421dc133d4919f7645b22c5a027bcacd30cef463c390e61de91",
+  "sha256": "946cd8e5cd116caa3eeea92d36433a221bcec6ca05204556382fa9b666c24bbf",
   "announcement": "",
-  "releaseNotes": "0.0.8：见 changelog",
+  "releaseNotes": "0.0.9：见 changelog",
   "downloadLinks": [
     {
       "name": "GitHub 直连",
-      "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.8/YouGuest-0.0.8-vc163-arm64.apk"
+      "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.9/YouGuest-0.0.9-vc164-arm64.apk"
     },
     {
       "name": "直链（国内）",
-      "url": "https://aka.doubaocdn.com/s/s9msAzHgzL"
+      "url": "https://aka.doubaocdn.com/s/lI332rDD32"
     }
   ],
-  "releasePage": "https://github.com/LinLin850318/youguest-release/releases/tag/v0.0.8"
+  "releasePage": "https://github.com/LinLin850318/youguest-release/releases/tag/v0.0.9"
 }

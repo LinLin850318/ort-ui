@@ -1138,10 +1138,22 @@ object GuestScripts {
         BASE=§{YG_URL:-http://127.0.0.1:7801}
         TOKEN=§{YG_TOKEN:-}
 
+        # 装个包，按发行版分派。早先这里写死了 apk，Ubuntu / Debian / Arch / Fedora
+        # 上 `yg ping` 第一句就是"装不上 curl，检查网络"——明明网是通的，只是没有 apk。
+        pkg_install_quiet() {
+          if command -v apk >/dev/null 2>&1; then apk add -q --no-cache "$@" >/dev/null 2>&1 && return 0
+          elif command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null 2>&1 && return 0
+          elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm --needed "$@" >/dev/null 2>&1 && return 0
+          elif command -v dnf >/dev/null 2>&1; then dnf install -y "$@" >/dev/null 2>&1 && return 0
+          elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install -y "$@" >/dev/null 2>&1 && return 0
+          fi
+          return 1
+        }
+
         need_curl() {
           command -v curl >/dev/null 2>&1 && return 0
           echo "首次使用，先装 curl…" >&2
-          apk add -q --no-cache curl >/dev/null 2>&1 || { echo "装不上 curl，检查网络" >&2; exit 3; }
+          pkg_install_quiet curl || { echo "装不上 curl：看「系统」页的体检，或先手动装 curl" >&2; exit 3; }
         }
 
         # JSON 字符串转义：内容里有引号也能发出去。
@@ -1187,7 +1199,7 @@ object GuestScripts {
             n=§(nproc 2>/dev/null || echo 4)
             mkdir -p /dev/shm/ccache 2>/dev/null
             if command -v ccache >/dev/null 2>&1; then :; else
-              (apk add -q --no-cache ccache || apt-get install -y -qq ccache || pacman -S --noconfirm --needed ccache) >/dev/null 2>&1 || true
+              pkg_install_quiet ccache || true
             fi
             cat > /etc/profile.d/yg-turbo.sh <<EOF2
         export MAKEFLAGS="-j§n"
