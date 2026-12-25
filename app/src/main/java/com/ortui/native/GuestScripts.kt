@@ -831,6 +831,139 @@ object GuestScripts {
         """.trimIndent()
     )
 
+    /**
+     * 客机里的 `yg-wine`：把 amd64 的 Wine 装成"底座"，让 Windows 的 exe 能在 arm64 上跑起来。
+     *
+     * 链路（每一段都是用户态，没有虚拟机）：
+     * ```
+     * exe/x86_64 PE → Wine（amd64 用户空间）→ Box64 把 x86_64 指令重编译成 arm64 → 本机 CPU
+     * ```
+     * 所以它能跑，但它不是原生：2D 办公类（WPS、记事本、老版 AutoCAD）能到"用手指点点就走"的程度，
+     * 三维建模那类重负载会掉帧。这套脚本不吹，`status` 会把每一段的真实情况摆出来。
+     */
+    val wine: String get() = unescape(
+        """
+        #!/bin/sh
+        # yg-wine — Wine 底座：setup / status / prefix / run
+        STATE=/usr/local/share/yg-wine
+        LOG=/var/log/yg-wine.log
+        WINE_ROOT=/opt/wine-amd64
+        mkdir -p "§STATE" /var/log 2>/dev/null
+        log() { echo "[yg-wine] §*"; echo "[yg-wine] §*" >> "§LOG"; }
+        has() { command -v "§1" >/dev/null 2>&1; }
+        arch_ok() { dpkg --print-foreign-architectures 2>/dev/null | grep -qx amd64; }
+
+        # box64 是这一整套的地基：没有它，amd64 的 wine 连一条指令都执行不了。
+        check_box64() {
+          if has box64; then echo "box64：§(command -v box64)"; return 0; fi
+          if [ -x /usr/local/bin/box64 ]; then echo "box64：/usr/local/bin/box64"; return 0; fi
+          echo "box64：缺失（应用会把内置引擎拷到 /usr/local/bin/box64）"
+          return 1
+        }
+
+        wine_bin() {
+          for c in wine64 wine; do
+            if has "§c"; then echo "§c"; return 0; fi
+          done
+          for f in /usr/lib/wine/wine64 /usr/lib/x86_64-linux-gnu/wine/wine64 /opt/wine-amd64/bin/wine; do
+            [ -x "§f" ] && { echo "§f"; return 0; }
+          done
+          return 1
+        }
+
+        cmd_setup() {
+          log "== Wine 底座安装开始 =="
+          if ! check_box64; then
+            log "先放 box64 到 /usr/local/bin/box64 再跑我"
+            return 2
+          fi
+          k=""
+          if command -v apt-get >/dev/null 2>&1; then k=apt
+          elif command -v dnf >/dev/null 2>&1; then k=dnf
+          elif command -v apk >/dev/null 2>&1; then k=apk
+          fi
+          case "§k" in
+            apt)
+              log "开启 amd64 多架构（只为了让 apt 认得 wine64:amd64）"
+              dpkg --add-architecture amd64 2>/dev/null || true
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get -o APT::Sandbox::User=root update >/dev/null 2>&1 || log "apt update 有告警，继续"
+              log "装 wine64:amd64 + libwine:amd64（约 200–400 MB，慢是正常的）"
+              apt-get -o APT::Sandbox::User=root install -y --no-install-recommends \
+                wine64:amd64 libwine:amd64 fontconfig:amd64 libfreetype6:amd64 >>"§LOG" 2>&1 \
+                || log "第一次装失败，去掉 fontconfig 重试"
+              if ! wine_bin >/dev/null; then
+                apt-get -o APT::Sandbox::User=root install -y --no-install-recommends \
+                  wine64:amd64 libwine:amd64 >>"§LOG" 2>&1 || true
+              fi ;;
+            dnf)
+              log "Fedora/Rocky 的 wine 只有 arm64 版，跑不了 x86_64 的 exe"
+              log "这里的做法是：装 arm64 wine 做壳没用，需要 amd64 的 libwine —— 换 Debian/Ubuntu 底座"
+              return 4 ;;
+            apk)
+              log "Alpine 没有官方 wine 包，换 Debian/Ubuntu 底座"
+              return 4 ;;
+            *)
+              log "这个系统没有 apt/dnf/apk"
+              return 4 ;;
+          esac
+          if ! wine_bin >/dev/null; then
+            log "没装上 wine：多半是源里没有 amd64 包，或 dpkg 在这个环境里不让加多架构"
+            echo "failed" > "§STATE/status"
+            return 3
+          fi
+          echo "wine=§(wine_bin)" > "§STATE/status"
+          echo "box64=§(command -v box64 || echo /usr/local/bin/box64)" >> "§STATE/status"
+          log "验证：§(box64 "§(wine_bin)" --version 2>&1 | head -2 | tr '\n' ' ')"
+          echo "ready" >> "§STATE/status"
+          log "== 底座就绪 =="
+          return 0
+        }
+
+        cmd_status() {
+          echo "系统：§(. /etc/os-release 2>/dev/null; echo "§{PRETTY_NAME:-unknown}")"
+          check_box64 || true
+          w="§(wine_bin || true)"
+          [ -n "§w" ] && echo "wine：§w" || echo "wine：未安装"
+          [ -f "§STATE/status" ] && { echo "--- 记录 ---"; cat "§STATE/status"; }
+          [ -f "§LOG" ] && { echo "--- 日志尾 ---"; tail -5 "§LOG"; }
+        }
+
+        # 每个 Windows 应用一个前缀：相当于它自己的一台 C 盘，注册表互不影响。
+        cmd_prefix() {
+          d="§{1:-/opt/wine-prefix}"
+          w="§(wine_bin)" || { log "没有 wine，先 yg-wine setup"; return 3; }
+          export WINEPREFIX="§d"
+          export WINEDEBUG=-all
+          mkdir -p "§d"
+          log "初始化前缀：§d"
+          box64 "§w" wineboot -i >>"§LOG" 2>&1 || true
+          box64 "§w" wineboot -u >>"§LOG" 2>&1 || true
+          log "前缀完成：§d"
+        }
+
+        cmd_run() {
+          d="§{1:-/opt/wine-prefix}"; shift 2>/dev/null || true
+          exe="§1"; shift 2>/dev/null || true
+          w="§(wine_bin)" || { log "没有 wine，先 yg-wine setup"; return 3; }
+          export WINEPREFIX="§d" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+          # Box64 的几档：大基本块 + 强内存序保兼容。这组值是"不崩"和"不慢"之间的折中。
+          export BOX64_DYNAREC=1 BOX64_DYNAREC_BIGBLOCK=3 BOX64_DYNAREC_STRONGMEM=1
+          export BOX64_NOBANNER=1 BOX64_LOG=0 BOX64_NOPULSE=0
+          log "启动：§exe"
+          box64 "§w" "§exe" "§@"
+        }
+
+        case "§1" in
+          setup)  shift; cmd_setup "§@" ;;
+          status) cmd_status ;;
+          prefix) shift; cmd_prefix "§@" ;;
+          run)    shift; cmd_run "§@" ;;
+          *) echo "用法: yg-wine setup | status | prefix <目录> | run <前缀> <exe> [参数]" ;;
+        esac
+        """.trimIndent()
+    )
+
     /** 客机里的 `yg`：一行命令直接读手机的电量、位置、剪贴板，或往手机发通知。 */
     val cli: String get() = unescape(
         """

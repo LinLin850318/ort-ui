@@ -197,6 +197,94 @@ fun BoxPage(app: OrtApp, onOpenDesktop: (Int) -> Unit) {
 
         Spacer(Modifier.height(10.dp))
         SectionLabel("Windows 应用", "WINE")
+        // 底座状态：box64 在不在、amd64 wine 装没装。装一次所有 Windows 容器共用。
+        val wineStatus by app.wine.status.collectAsState()
+        val wineBusy by app.wine.busy.collectAsState()
+        val wineLog by app.wine.log.collectAsState()
+        val baseState = wineStatus[baseId] ?: "未安装"
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BasicText(
+                        "Wine 底座",
+                        style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    StatusChip(
+                        text = when {
+                            wineBusy == baseId -> "安装中"
+                            baseState == "可用" -> "可用"
+                            baseState == "未安装" -> "未安装"
+                            else -> baseState
+                        },
+                        active = baseState == "可用",
+                        warn = baseState != "可用" && wineBusy != baseId
+                    )
+                    Spacer(Modifier.weight(1f))
+                    BasicText(
+                        pickable.firstOrNull { it.id == baseId }?.name?.substringBefore('（') ?: "",
+                        style = TextStyle(color = TextMuted, fontSize = 10.sp)
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                BasicText(
+                    "链路：exe → Wine（amd64 用户空间）→ Box64 重编译成 arm64 → 本机 CPU。" +
+                        "装一次约 200–400 MB。2D 办公类（WPS、老版 AutoCAD）能干活；" +
+                        "三维建模那类会掉帧，这是用户态翻译的成本，不是配置问题。",
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 17.sp)
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionButton(
+                        if (wineBusy == baseId) "正在装…" else if (baseState == "可用") "重新检查" else "装 Wine 底座",
+                        Modifier.weight(1f),
+                        primary = baseState != "可用"
+                    ) {
+                        if (baseId.isEmpty()) {
+                            note = "先到「系统」页装一套 Debian / Ubuntu"
+                        } else {
+                            note = "开始装底座，进度见下方日志"
+                            app.wine.setup(baseId)
+                        }
+                    }
+                    ActionButton("看状态", Modifier.weight(1f), primary = false) {
+                        app.wine.attach(baseId)?.send("/usr/local/bin/yg-wine status")
+                    }
+                }
+                if (wineLog.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    wineLog.takeLast(4).forEach { line ->
+                        BasicText(
+                            line,
+                            style = TextStyle(color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+
+        // exe 路径：从手机里挑一个 .exe，拷进容器自己的 /opt，命令就按它拼。
+        var exePath by remember { mutableStateOf("") }
+        var pickedName by remember { mutableStateOf<String?>(null) }
+        val pickExe = androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            uri ?: return@rememberLauncherForActivityResult
+            runCatching {
+                val name = (uri.lastPathSegment ?: "app.exe").substringAfterLast('/')
+                val safe = if (name.endsWith(".exe", true)) name else "$name.exe"
+                // 先落到应用私有目录，建好容器再拷进它的 /opt。
+                val inbox = java.io.File(app.filesDir, "wine-inbox").apply { mkdirs() }
+                val out = java.io.File(inbox, safe)
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    out.outputStream().use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("读不到文件")
+                exePath = safe
+                pickedName = safe
+                note = "已选 $safe（建容器时拷进它的 /opt）"
+            }.onFailure { note = "选文件失败：${it.message}" }
+        }
         BasicText(
             "一个 exe 一个容器：容器里是独立的 Wine 前缀（相当于它自己的 C 盘），" +
                 "装两个 Windows 软件不会互相顶注册表。x86_64 的 exe 由内置 Box64 做用户态翻译。",
@@ -204,14 +292,45 @@ fun BoxPage(app: OrtApp, onOpenDesktop: (Int) -> Unit) {
         )
         Spacer(Modifier.height(6.dp))
         BoxStore.TEMPLATES.filter { it.kind == BoxStore.Kind.WINDOWS }.forEach { tpl ->
-            TemplateCard(tpl, enabled = baseId.isNotEmpty()) {
-                val base = pickable.firstOrNull { it.id == baseId }
-                if (base == null) {
-                    note = "先到「系统」页装一套系统"
-                    return@TemplateCard
+            TemplateCard(
+                tpl.copy(
+                    subtitle = if (pickedName == null) tpl.subtitle else "已选：$pickedName",
+                    command = tpl.command
+                ),
+                enabled = baseId.isNotEmpty() && baseState == "可用" && pickedName != null
+            ) {
+                val box = app.boxes.create(
+                    pickedName?.substringBeforeLast('.') ?: "Windows 应用",
+                    BoxStore.Kind.WINDOWS,
+                    baseId,
+                    tpl.copy(
+                        command = "yg-wine run /opt/wine-prefix /opt/$pickedName"
+                    )
+                )
+                // 把挑好的 exe 拷进这个容器的 /opt
+                runCatching {
+                    val inbox = java.io.File(app.filesDir, "wine-inbox/$pickedName")
+                    val dest = java.io.File(app.boxes.dirOf(box.id), "opt/$pickedName")
+                    dest.parentFile?.mkdirs()
+                    inbox.copyTo(dest, overwrite = true)
+                }.onFailure { note = "拷 exe 失败：${it.message}" }
+                note = "建好容器：${box.name}（:${box.display}）· 点「装进容器」初始化它的 C 盘"
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionButton(
+                if (pickedName == null) "选一个 .exe" else "换一个 .exe",
+                Modifier.weight(1f),
+                primary = pickedName == null
+            ) {
+                pickExe.launch(arrayOf("*/*"))
+            }
+            if (pickedName != null) {
+                ActionButton("清除", Modifier.weight(1f), primary = false) {
+                    pickedName = null
+                    exePath = ""
                 }
-                val box = app.boxes.create("Windows 应用", BoxStore.Kind.WINDOWS, baseId, tpl)
-                note = "建好容器：${box.name}（:${box.display}）"
             }
         }
 

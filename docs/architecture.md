@@ -337,3 +337,10 @@ NDK 27.2 + cmake：
 - 2 倍是"整数代码比较顺"时的量级，不是承诺；浮点密集与老 SSE 代码会更慢。
 - 真的想"比原生快"，只有两条：arm64 客机（1.0×，什么都不翻），以及 `yg turbo` 的
   全核并行 + 内存 ccache 这类"用你手机的硬件优势压真机"的手段。
+
+## vc153 · Wine 底座
+
+- 客机脚本新增 `yg-wine`（setup/status/prefix/run），`RootfsStore.writeGuestScripts` 注册到 `/usr/local/bin/yg-wine` 并纳入 sanity 校验清单。
+- `WineStore`：`stageBox64` → `yg-wine setup` → 状态机（idle/installing/ready/unsupported/failed），日志逐行镜像。
+- `BoxStore` 的 Windows 模板改为「依赖底座 + 每容器独立前缀」，`BoxRuntime` 叠加 `wine→/opt/wine-prefix` 绑定。
+- `BoxPage`：底座状态卡 + SAF 选 exe + 建容器后自动把 exe 拷入容器 `/opt`。

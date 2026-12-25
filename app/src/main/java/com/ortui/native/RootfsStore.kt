@@ -428,7 +428,7 @@ class RootfsStore(private val context: Context) {
         val dir = File(entry.dir)
         val issues = mutableListOf<String>()
         if (!dir.isDirectory) issues += "目录不见了"
-        listOf("bin/sh", "etc/os-release", "usr/local/bin/yg", "usr/local/bin/yg-desktop", "usr/local/bin/yg-box").forEach { p ->
+        listOf("bin/sh", "etc/os-release", "usr/local/bin/yg", "usr/local/bin/yg-desktop", "usr/local/bin/yg-box", "usr/local/bin/yg-wine").forEach { p ->
             if (!File(dir, p).exists()) issues += "缺 $p"
         }
         if (!File(dir, "etc/resolv.conf").isFile) issues += "缺 DNS 配置"
@@ -807,7 +807,8 @@ class RootfsStore(private val context: Context) {
             listOf(
                 "yg" to GuestScripts.cli,
                 "yg-desktop" to GuestScripts.desktop,
-                "yg-box" to GuestScripts.box
+                "yg-box" to GuestScripts.box,
+                "yg-wine" to GuestScripts.wine
             ).forEach { (name, text) ->
                 val f = File(bin, name)
                 f.writeText(text)

@@ -231,19 +231,14 @@ class BoxStore(private val context: Context) {
                 "wine-app", "Windows 应用（.exe）", "Wine + Box64 · 一个 exe 一个容器",
                 Kind.WINDOWS,
                 install = """
-                    export WINEPREFIX="§YG_BOX_WINE"
-                    if command -v wine >/dev/null 2>&1; then
-                      echo "wine：§(command -v wine)"
-                    elif command -v box64 >/dev/null 2>&1 && command -v wine64 >/dev/null 2>&1; then
-                      echo "wine64 走 box64"
-                    else
-                      echo "缺 Wine：先在系统页装上 Wine（或把 Wine 目录放进容器 /opt/wine）"
-                      exit 4
-                    fi
-                    wineboot -i >/dev/null 2>&1 || true
+                    # 底座（box64 + amd64 wine）由「应用」页的 Wine 底座卡片负责，
+                    # 这里只初始化这个容器自己的前缀（相当于它自己的 C 盘）。
+                    /usr/local/bin/yg-wine status || true
+                    /usr/local/bin/yg-wine prefix /opt/wine-prefix
+                    ls -l /opt/*.exe 2>/dev/null || echo "提醒：容器 /opt 里还没有 exe"
                 """.trimIndent(),
-                command = "wine", approxMb = 700,
-                caveat = "Beta：需要 Wine 运行时；x86_64 的 exe 还要 Box64，两个缺一个就跑不起来"
+                command = "yg-wine run /opt/wine-prefix /opt/app.exe", approxMb = 300,
+                caveat = "需要先装 Wine 底座（同页上方）；2D 办公类可用，三维重负载会掉帧"
             )
         )
     }

@@ -391,3 +391,11 @@ yg-desktop status                        # 回显「显示后端：xvnc（偏好
 **"部分比原生还快"落在哪**：客机里新增 `yg turbo` —— 全核并行（`-j$(nproc)`）+ ccache 放
 `/dev/shm`（Android 上是 tmpfs，命中即内存）。真机是"几核 + 一块 SSD"，这里是"手机全部核心 +
 内存盘"，编译这类负载确实能超过一台普通机器。arm64 客机的纯计算本来就是 1.0×。
+
+## vc153 · Wine 底座（Windows 应用链路）
+
+- **`yg-wine`（客机内置脚本，第四套）**：`setup` 开 `dpkg --add-architecture amd64` 后装 `wine64:amd64 + libwine:amd64`（apt 系；dnf/apk 会直接如实报“这套系统没有 amd64 wine，请换 Debian/Ubuntu”），`status` 回显系统/box64/wine 路径与日志尾，`prefix <目录>` 用 `box64 wineboot -i/-u` 建独立前缀，`run <前缀> <exe>` 带 `WINEDEBUG=-all`、`WINEDLLOVERRIDES=mscoree,mshtml=`、`BOX64_DYNAREC=1/BIGBLOCK=3/STRONGMEM=1` 起程序。
+- **`native/WineStore.kt`**：先把内置 Box64（`jniLibs/arm64-v8a/libbox64.so`）拷成客机 `/usr/local/bin/box64` 并 `chmod +x`，再起 `ShellSession` 跑 `yg-wine setup`，把每行输出镜像到 UI；结束按输出判定「可用 / 这套系统不支持 / 装不上」三态，不猜。
+- **容器化**：每个 Windows 应用一个 box，`BoxRuntime` 把 `opt→/opt`、`home→/root`、`tmp→/tmp`、`wine→/opt/wine-prefix` 私绑，前缀即它的 C 盘，注册表互不影响，可同时多开。
+- **UI**：`BoxPage` 新增「Wine 底座」卡（状态 chip + 装底座 + 看状态 + 最近 4 行日志），Windows 模板改为「选一个 .exe → 建容器 → 装进容器」，挑的 exe 经 SAF 拷到应用私有 `wine-inbox` 再落到容器 `/opt/<name>.exe`，启动命令按文件名生成。
+- **口径**：链路是 exe → Wine(amd64) → Box64 重编译 → arm64 CPU，属用户态翻译。2D 办公类可干活，三维重负载会掉帧；**该链路未在真机验证**，首次使用请以 `yg-wine status` 的实际输出为准。

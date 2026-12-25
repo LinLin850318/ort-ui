@@ -16,6 +16,7 @@ import com.ortui.native.GuestSessionService
 import com.ortui.native.PerfProfile
 import com.ortui.native.ProotRuntime
 import com.ortui.native.RootfsStore
+import com.ortui.native.WineStore
 import com.ortui.native.ShellSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +58,16 @@ class OrtApp : Application() {
     lateinit var boxRuntime: BoxRuntime
         private set
 
+    /** Wine 底座（Windows 应用链路）。 */
+    lateinit var wine: WineStore
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** 给需要长期跟着应用跑的协程（如监听容器输出）。 */
+    fun applicationScopeRun(block: suspend () -> Unit) {
+        appScope.launch { runCatching { block() } }
+    }
 
     private val _session = MutableStateFlow<ShellSession?>(null)
     val session = _session.asStateFlow()
@@ -78,6 +88,7 @@ class OrtApp : Application() {
         rootfs = RootfsStore(this)
         boxes = BoxStore(this)
         boxRuntime = BoxRuntime(this)
+        wine = WineStore(this)
         engines = EngineStore(this)
         rootfs.engines = engines
         caps = DeviceCapabilities(this)
