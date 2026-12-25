@@ -88,27 +88,53 @@ object GuestScripts {
         }
 
         apk_mirror() {
+          # 从现有 repositories 里取版本号，注意 v 前缀是要拼回去的：这里的正则把 "v3.20" 抓成
+          # "3.20"，早先版本漏了拼 v，结果生成出 alpine/3.20/main 这种 404 地址，
+          # 四个镜像全"不通"，安装当场 exit——真机上就是"桌面怎么都装不上"。
           ver=§(sed -n 's#.*/alpine/v\([0-9][0-9.]*\)/.*#\1#p' /etc/apk/repositories 2>/dev/null | head -1)
-          [ -n "§ver" ] || ver=v3.20
+          [ -n "§ver" ] || ver=3.20
+          [ -f /etc/apk/repositories ] && cp /etc/apk/repositories /tmp/yg-repos.bak 2>/dev/null
           for m in \
             https://mirrors.aliyun.com/alpine \
             https://mirrors.tuna.tsinghua.edu.cn/alpine \
             https://mirrors.ustc.edu.cn/alpine \
-            https://dl-cdn.alpinelinux.org/alpine
+            http://mirrors.aliyun.com/alpine \
+            http://dl-cdn.alpinelinux.org/alpine
           do
-            printf '%s\n%s\n' "§m/§ver/main" "§m/§ver/community" > /etc/apk/repositories
+            printf '%s\n%s\n' "§m/v§ver/main" "§m/v§ver/community" > /etc/apk/repositories
             if apk update >/tmp/yg-apk-update.log 2>&1; then
-              log "软件源：§m"
+              log "软件源：§m（v§ver）"
               return 0
             fi
+            # 证书被中间设备换掉的环境里 https 会失败，http 那两条就是给这种网络留的：
+            # apk 的包本身有签名，通道换 http 不会让包失去校验。
             log "换源：§m 不通"
           done
-          log "所有镜像都不通，检查网络：yg network"
-          return 1
+          [ -f /tmp/yg-repos.bak ] && cp /tmp/yg-repos.bak /etc/apk/repositories
+          log "镜像都不通，已退回系统自带源继续试（先看 yg network）"
+          return 0
         }
 
         apt_update() {
           apt-get -o APT::Sandbox::User=root update >/tmp/yg-apt-update.log 2>&1
+        }
+
+        # 换源前先留底，全部镜像都不通时按原样放回去——换源失败不该等于"这台机器废了"。
+        apt_backup() {
+          rm -rf /tmp/yg-apt-bak 2>/dev/null
+          mkdir -p /tmp/yg-apt-bak 2>/dev/null
+          [ -f /etc/apt/sources.list ] && cp /etc/apt/sources.list /tmp/yg-apt-bak/sources.list 2>/dev/null
+          [ -d /etc/apt/sources.list.d ] && cp -r /etc/apt/sources.list.d /tmp/yg-apt-bak/ 2>/dev/null
+          return 0
+        }
+
+        apt_restore() {
+          rm -f /etc/apt/sources.list 2>/dev/null
+          rm -rf /etc/apt/sources.list.d 2>/dev/null
+          mkdir -p /etc/apt/sources.list.d 2>/dev/null
+          [ -f /tmp/yg-apt-bak/sources.list ] && cp /tmp/yg-apt-bak/sources.list /etc/apt/sources.list 2>/dev/null
+          [ -d /tmp/yg-apt-bak/sources.list.d ] && cp -r /tmp/yg-apt-bak/sources.list.d/. /etc/apt/sources.list.d/ 2>/dev/null
+          return 0
         }
 
         # 换源按发行版走。国产系统里只有 deepin 20.x（apricot）和 openKylin（nile/yangtze）
@@ -250,10 +276,13 @@ object GuestScripts {
           prelude
           k=§(pkg_kind)
           log "安装桌面（§p · §k · §(os_id)）"
+          # 换源失败不再当场 exit：镜像站被墙、被中间设备换证书、DNS 抽风都很常见，
+          # 这时系统自带的源反而可能是通的。留底 → 试镜像 → 不行就放回原源继续装。
           case "§k" in
-            apk) apk_mirror || exit 2 ;;
-            apt) apt_sources || exit 2 ;;
-            pacman) pacman_mirror || exit 2 ;;
+            apk) apk_mirror || true ;;
+            apt) apt_backup; apt_sources || { log "镜像都不通，退回系统自带源再试"; apt_restore; apt_update || true; } ;;
+            pacman) [ -f /etc/pacman.d/mirrorlist ] && cp /etc/pacman.d/mirrorlist /tmp/yg-pacman-bak 2>/dev/null; \
+                    pacman_mirror || { log "Arch 镜像都不通，退回自带 mirrorlist"; [ -f /tmp/yg-pacman-bak ] && cp /tmp/yg-pacman-bak /etc/pacman.d/mirrorlist; } ;;
             dnf|zypper) rpm_mirror || true ;;
             *) log "找不到 apk/apt/pacman/dnf/zypper，装不了桌面"; exit 2 ;;
           esac
@@ -396,17 +425,33 @@ object GuestScripts {
             log "x11vnc 已在跑 :§PORT"
             return 0
           fi
-          try_vnc "zrle,hextile,copyrect,raw" && return 0
+          # 编码不在这里钉死：x11vnc 0.9.16（Alpine 3.20/3.21、Debian 12 都是它）把
+          # -encodings 删了，传过去会落进 "*** unrecognized option(s) ***" 然后当场退出，
+          # 表现就是"桌面起不来"。0.9.16 起由客户端 SetEncodings 决定，它默认全支持。
+          try_vnc && return 0
           rm -f "§LOG/yg-x11vnc.log" 2>/dev/null
-          log "这台机器的 libvncserver 不支持 zrle，退回 hextile"
-          try_vnc "hextile,copyrect,raw"
+          log "x11vnc 带参数没起来，用最小参数再试一次"
+          nohup x11vnc -display "§DISP" -rfbport "§PORT" -nopw -forever -shared \
+            >"§LOG/yg-x11vnc.log" 2>&1 &
+          i=0
+          while [ "§i" -lt 40 ]; do
+            grep -q "PORT=§PORT" "§LOG/yg-x11vnc.log" 2>/dev/null && return 0
+            sleep 0.25
+            i=§((i+1))
+          done
+          pgrep -f "x11vnc .*-rfbport §PORT " >/dev/null 2>&1 && return 0
+          log "x11vnc 没起来，日志："
+          tail -8 "§LOG/yg-x11vnc.log" 2>/dev/null
+          pkill -f "x11vnc .*-rfbport §PORT " 2>/dev/null || true
+          return 1
         }
 
         try_vnc() {
-          log "启动 x11vnc :§PORT（§1）"
+          log "启动 x11vnc :§PORT（编码自动协商）"
+          # -noremoteedb 同样在 0.9.16 被移除，跟着 -encodings 一起删掉。
           nohup x11vnc -display "§DISP" -rfbport "§PORT" -nopw -forever -shared \
-            -noxdamage -noxrecord -noxfixes -norc -noremoteedb \
-            -wait 5 -defer 10 -repeat -encodings "§1" \
+            -noxdamage -noxrecord -noxfixes -norc \
+            -wait 5 -defer 10 -repeat \
             >"§LOG/yg-x11vnc.log" 2>&1 &
           i=0
           while [ "§i" -lt 40 ]; do
@@ -759,9 +804,19 @@ object GuestScripts {
           [ -S "/tmp/.X11-unix/X§n" ] || { log "Xvfb 没起来"; return 1; }
           if has x11vnc; then
             log "x11vnc :§p"
+            # 与 yg-desktop 同样的坑：0.9.16 删了 -noremoteedb / -encodings，传了就当场退出。
             nohup x11vnc -display ":§n" -rfbport "§p" -nopw -forever -shared \
-              -noxdamage -noxrecord -noxfixes -norc -noremoteedb -wait 5 -defer 10 -repeat \
-              -encodings "zrle,hextile,copyrect,raw" \
+              -noxdamage -noxrecord -noxfixes -norc -wait 5 -defer 10 -repeat \
+              >"§LOG/yg-box-§p-vnc.log" 2>&1 &
+            i=0
+            while [ "§i" -lt 40 ]; do
+              grep -q "PORT=§p" "§LOG/yg-box-§p-vnc.log" 2>/dev/null && return 0
+              sleep 0.25; i=§((i+1))
+            done
+            pgrep -f "x11vnc .*-rfbport §p " >/dev/null 2>&1 && return 0
+            rm -f "§LOG/yg-box-§p-vnc.log" 2>/dev/null
+            log "x11vnc 带参数没起来，用最小参数再试一次"
+            nohup x11vnc -display ":§n" -rfbport "§p" -nopw -forever -shared \
               >"§LOG/yg-box-§p-vnc.log" 2>&1 &
             i=0
             while [ "§i" -lt 40 ]; do

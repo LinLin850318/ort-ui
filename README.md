@@ -555,3 +555,19 @@ GH_TOKEN=... python3 ../youguest-release/tools/publish.py \
 - 占用：后台线程现场量树，10 分钟缓存，装完软件后自动更新并写回索引。
 - 启动：proot 在后台线程起，UI 不再冻；命令在握手前排队补发。
 - 自检：「PRoot 二进制」带退出码（exit=139 被信号杀 / 127 无解释器 / 0 但无输出）。
+
+## 0.0.7（vc162）· 换掉那个根本跑不起来的 PRoot
+
+- 取证：旧 `libproot.so` 是 glibc 静态构建，在 Android bionic 上死在初始化阶段——任何参数零输出、exit=1。这条解释全部症状：自检版本为空、客机命令全无输出、桌面永远"正在问客机"。
+- 换成用 NDK（bionic）交叉编译的 termux/proot 5.1.107：静态链接、`-march=armv8-a`、LOAD 段 16KB 对齐、内嵌 loader，`--version` 正常，`v5.1.107-youguest`。
+- `ProotRuntime` 重写：所有 proot 调用都留 argv / exit / 耗时 / stdout / stderr 原文，落 `files/logs/proot-*.log`（留最近 40 份）。
+- 「设备」页新增 PRoot 诊断：ABI、页大小、内核、`libproot.so` 大小与 sha256、`/system/bin/sh` 对照、`--version`/`--help` 原文，一键复制。
+- 会话：15 秒握手看门狗；proot 自己的报错在终端标红；失败原因显示在桌面页并给出三个出口。
+- 下载：并行测速（3 秒超时）；60 秒无字节熔断并换镜像；全部镜像失败时拼出各自原因。
+- 占用：按文件树实测，标注"按实际文件量/安装时量的"，新增「重算占用」。
+
+## 0.0.8（vc163）· 装桌面这一步的两个必死坑
+
+- 换源地址少一个 `v`：`alpine/3.20/main` 是 404，四个镜像全"不通"，`install` 直接 `exit 2`。补回 `v`，并加备份/回退，镜像全不通时用系统自带源继续；另补两条 `http://` 兜底（apk 包自带签名，通道换 http 不影响校验）。apt / pacman 同样不再硬退出。
+- x11vnc 0.9.16 删了 `-noremoteedb` 和 `-encodings`，传过去它就 `unrecognized option` 退出，5900 上没有服务。删掉这两个参数（编码交给客户端 `SetEncodings`），并加"最小参数二次启动"兜底；yg-box 里的同一份启动也改了。
+- 端到端验证（x86_64 同源 proot + 真实 Alpine）：会话握手 `__YG_READY__`、`uname -r` 返回 `6.8.0-youguest`、`yg-desktop install` 装齐、`start` 起 Xvfb+x11vnc+icewm，RFB 客户端按 ZRLE 收到整屏；抓帧见 `YouGuest-0.0.8-桌面实测.png`。

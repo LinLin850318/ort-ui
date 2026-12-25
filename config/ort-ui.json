@@ -1,29 +1,29 @@
 {
   "schemaVersion": 1,
-  "versionName": "0.0.7",
-  "versionCode": 162,
-  "latestVersion": "0.0.7",
-  "title": "YouGuest 0.0.7",
-  "changelog": "# YouGuest 0.0.7（vc162）\n\n这一版只做一件事：把\"装好了也用不了\"的根因挖出来、换掉，并把所有失败变成能看懂的话。\n\n## 根因：PRoot 二进制是 glibc 静态包，在 Android 上根本跑不起来\n\n0.0.6 及之前打进 APK 的 `libproot.so` 是在 Ubuntu 上用 glibc 静态链接编出来的\n（二进制里能看到 `Fatal glibc error: Cannot allocate TLS block`、`GLIBC_TUNABLES`、\n`glibc-ld.so.cach` 这些字符串，`.comment` 是 `GCC: (Ubuntu 15.2.0-16ubuntu1)`）。\n\nglibc 静态程序在 Android 的 bionic 环境里会死在初始化阶段：**任何参数都零输出、退出码 1**。\n在 x86 主机上用它自己的 qemu-aarch64 复现，结果一模一样：\n\n```\n$ qemu-aarch64-static libproot.so --version    # 旧包\n（无输出，exit=1）\n```\n\n这一条解释了你看到的全部现象：\n\n- 自检里「PRoot 二进制 PASS（有执行位）」但版本号是空的 —— 它确实有执行位，也确实一句话不说；\n- 所有客机命令（`/bin/sh`、`apk`、`df`、`uname`）全部无输出 —— proot 没起来，命令根本没进客机；\n- 「系统」装完、点「桌面」永远在等 —— 会话拿不到握手，`/bin/sh` 从来没回话；\n- 应用页「底座系统不存在：alpine」—— 同一件事的另一种说法。\n\n## 换成 NDK + bionic 静态构建的 PRoot\n\n用 Android NDK (clang, API 31) 交叉编译 `termux/proot` 5.1.107（原生支持 Android）：\n\n- 静态链接 bionic，不依赖宿主任何 `.so`；\n- `-march=armv8-a`，不用 ARMv8.2 的 LSE 指令，老机型不会 SIGILL；\n- `-Wl,-z,max-page-size=16384`，LOAD 段 16 KB 对齐，16 KB 页的设备也能 exec；\n- 内嵌 loader（`-Ttext=0x5400000000`，16 KB 对齐），不需要外部 loader 文件；\n- 版本号写死成 `v5.1.107-youguest`，自检里能直接看到。\n\n新包在 qemu 下验证通过：\n\n```\n$ qemu-aarch64-static libproot.so --version\n|__|  |__|__\\_____/\\_____/\\____| v5.1.107-youguest\nbuilt-in accelerators: process_vm = yes, seccomp_filter = yes\nexit=0\n```\n\nAPK 里的这一份和本地编译产物 sha256 一致：`c51cb8cf79f91a81…`（746,480 B）。\n\n## 下载：不会再\"一直下载中\"\n\n- 多镜像测速改并行，每个 3 秒超时（以前串行探 5 个镜像最坏能卡一分钟，界面就停在「测速」）；\n- 下载熔断：**连续 60 秒一个字节都没进来**，主动断开所有连接，报\n  「下载停滞：60 秒没有新数据（已收 X MB / Y MB），换下一个镜像」，然后自动换镜像；\n- 单个分片连续 4 次拿不到数据也会抛错，不再拿同一个偏移无限重连；\n- 全部镜像都失败时，错误信息里带上每个镜像的原因（谁回了 403、谁断了流）。\n\n## 系统大小：按实际文件算，还能手动重算\n\n- 占用改成走文件树实测（不依赖客机里的 `df`，那个本来就读不到）；\n- 每套系统卡片上标明这个数字是「按实际文件量」还是「安装时量的」；\n- 新增「重算占用」按钮，装完软件点一下就是真实体积。\n\n## 启动系统：失败要看得见\n\n- 每条会话 15 秒握手看门狗：proot 进程在但 `/bin/sh` 不回话，直接把\n  「15 秒没等到客机握手」写到桌面页，不再无限转圈；\n- PRoot 自己的报错（`proot error: ...`）在终端里标红显示，不再混在正文里；\n- 桌面页失败时会显示具体原因，并给「重试」「终端里看 status」「去系统页看自检」三个出口。\n\n## 诊断：一次点击，把事实带走\n\n「设备」页新增 **PRoot 诊断**：\n\n- ABI、页大小、内核、`libproot.so` 的路径/大小/可执行位/sha256；\n- `/system/bin/sh` 能不能 exec（对照实验，排除设备策略问题）；\n- `proot --version` / `--help` 的退出码、耗时、stdout、stderr 原文；\n- 「复制诊断」和「复制日志」两个按钮，日志来自 `files/logs/`（每次 proot 调用一份）。\n\n以后再有\"跑不起来\"，点这两下把文字发出来就能定位，不用再猜。\n\n## 版本\n\n- versionName `0.0.7`，versionCode `162`；\n- 签名不变：`CN=MOYUN` / SHA-256 `cccd3c6a…`。\n",
+  "versionName": "0.0.8",
+  "versionCode": 163,
+  "latestVersion": "0.0.8",
+  "title": "YouGuest 0.0.8",
+  "changelog": "# YouGuest 0.0.8（vc163）\n\n0.0.7 把 PRoot 二进制换对了，但\"装桌面\"这一步还有两个必死的坑。这一版是拿真实的\nproot + 真实的 Alpine 在主机上端到端跑出来才发现并修掉的——不是看代码猜的。\n\n## 修 1：换源地址少了一个 `v`，四个镜像全\"不通\"，安装当场中止\n\n`yg-desktop install` 第一步是换软件源。它从 `/etc/apk/repositories` 里抽版本号：\n\n```\nver=$(sed -n 's#.*/alpine/v\\([0-9][0-9.]*\\)/.*#\\1#p' /etc/apk/repositories)\n```\n\n正则把 `v3.20` 抓成 `3.20`（`v` 被吃掉了），下一行却直接用 `$m/$ver/main` 拼地址：\n\n```\nprintf '%s\\n%s\\n' \"$m/$ver/main\" \"$m/$ver/community\"\n```\n\n生成出来是 `https://mirrors.aliyun.com/alpine/3.20/main` —— 没有这个路径，404。\n四个镜像依次 404，函数返回 1，`cmd_install` 里 `apk_mirror || exit 2` 直接退出：\n**桌面组件一个都没装，用户看到的就是\"启动系统有问题\"。**\n\n修法：\n\n- 拼地址时把 `v` 补回去（`$m/v$ver/main`），fallback 里的 `v3.20` 也改成 `3.20`；\n- 换源前把原 `repositories` 备份到 `/tmp/yg-repos.bak`，全部镜像都不通时**放回原源继续装**，\n  不再 `exit 2`。系统自带的源在很多网络里反而是通的；\n- 候选镜像里补两条 `http://`（阿里云、官方）。apk 的包本身带签名，传输层用 http\n  不会让包失去校验，但能让\"中间设备换证书\"的网络也能装上。\n\n同一处策略也应用到了 apt / pacman：换源失败先备份恢复再试一次，不再掐死安装。\n\n## 修 2：x11vnc 的两个参数在新版里被删了，传过去它当场退出\n\n脚本原来这样起 VNC：\n\n```\nx11vnc ... -noxdamage -noxrecord -noxfixes -norc -noremoteedb \\\n  -wait 5 -defer 10 -repeat -encodings \"zrle,hextile,copyrect,raw\"\n```\n\nAlpine 3.20/3.21、Debian 12 带的都是 **x11vnc 0.9.16**，而 0.9.16 已经把\n`-noremoteedb` 和 `-encodings` 删了。日志原文：\n\n```\n*** unrecognized option(s) ***\n\t[1]  -noremoteedb\n\t[2]  -encodings\n\t[3]  hextile,copyrect,raw\n```\n\nx11vnc 遇到不认识的参数直接退出，于是：Xvfb 起来了、屏幕有了，**5900 端口上没有 VNC**，\n客户端连不上，桌面永远转圈。而脚本第一轮还\"聪明\"地先试 `zrle,hextile` 再退回 `hextile`，\n两轮都带着这两个死参数，所以两轮都失败。\n\n修法：\n\n- 去掉 `-noremoteedb` 和 `-encodings`。0.9.16 起编码由客户端 `SetEncodings` 决定，\n  服务端默认 ZRLE / Hextile / Raw 全支持，不需要（也不能）在命令行钉死；\n- 保留 `-noxdamage -noxrecord -noxfixes -norc -wait -defer -repeat`（0.9.16 仍认）；\n- 再加一层兜底：带参数起不来时，用**最小参数**（只有 display / rfbport / nopw / forever / shared）\n  再起一次。老版本 x11vnc 不认某个新开关时也能救回来；\n- 应用容器（yg-box）里那份 x11vnc 启动同样改了，否则容器里的 Windows/Linux 应用桌面一样黑。\n\n## 这次是怎么验的（不是\"看代码觉得对\"）\n\n在云主机上用 NDK 同源代码编了一份 x86_64 的 termux/proot，把 Kotlin 里的脚本原样导出，\n按 `ProotRuntime.command()` 的 argv 逐字跑真实 Alpine rootfs：\n\n```\n-- 会话协议\n$ proot -r root -0 --kernel-release=6.8.0-youguest -b /dev -b /proc -b /sys ... /bin/sh\n> export PS1=''; ...; printf '\\n__YG_READY__\\n'\n< __YG_READY__\n> uname -r ; printf '\\n__YG__%s__%s__\\n' \"$?\" \"$PWD\"\n< 6.8.0-youguest\n< __YG__0__/root__\n\n-- 桌面\n$ yg-desktop install      → 换源 → 装 xvfb/x11vnc/icewm/xterm/字体\n$ yg-desktop start        → Xvfb :0 1280x800 dpi160 → x11vnc :5999 → icewm-session → xterm\n$ RFB 客户端（协议与自研客户端一致）\n< RFB 003.008 / SecurityTypes [None] / 1280x800 bpp32 depth24 truecolour shift 16,8,0\n> SetEncodings [ZRLE, Hextile, Raw, CopyRect, DesktopSize]\n< FramebufferUpdate: 1 rect, ZRLE\n```\n\n抓下来的一帧就是真桌面：icewm 任务栏（四个工作区、时钟）、xterm（`/root #`）、壁纸。\n截图见发布的 `YouGuest-0.0.8-桌面实测.png`。\n\n这些都跑在 x86_64 上（云主机没有 KVM，跑不了 arm64 真机/模拟器），但**用的是同一份脚本、\n同一组参数、同一套 proot 源码**。真机上仍然只剩一个变量：内核/SELinux 允不允许 app\n对子进程 ptrace。这一点 0.0.7 的「PRoot 诊断」已经能把它变成一行可读的文字。\n\n## 版本\n\n- versionName `0.0.8`，versionCode `163`；\n- PRoot：`v5.1.107-youguest`（NDK bionic 静态，16KB 页对齐，746,480 B，sha256 `c51cb8cf…`）；\n- 签名不变：`CN=MOYUN` / SHA-256 `cccd3c6a…`。\n",
   "describe": "PC 用户空间：PRoot 直接跑发行版（无 QEMU），自研 RFB 图形，应用容器与 Wine 底座。",
   "force": false,
   "channel": "stable",
-  "downloadUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.7/YouGuest-0.0.7-vc162-arm64.apk",
-  "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.7/YouGuest-0.0.7-vc162-arm64.apk",
-  "apkUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.7/YouGuest-0.0.7-vc162-arm64.apk",
-  "size": 58543246,
-  "sha256": "72c4c3a1ae932b70c4f89512d13973d705bbbb78cb7d071f9f110dac22e2adb6",
+  "downloadUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.8/YouGuest-0.0.8-vc163-arm64.apk",
+  "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.8/YouGuest-0.0.8-vc163-arm64.apk",
+  "apkUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.8/YouGuest-0.0.8-vc163-arm64.apk",
+  "size": 58547342,
+  "sha256": "e7f3371e2439e421dc133d4919f7645b22c5a027bcacd30cef463c390e61de91",
   "announcement": "",
-  "releaseNotes": "0.0.7：见 changelog",
+  "releaseNotes": "0.0.8：见 changelog",
   "downloadLinks": [
     {
       "name": "GitHub 直连",
-      "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.7/YouGuest-0.0.7-vc162-arm64.apk"
+      "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.8/YouGuest-0.0.8-vc163-arm64.apk"
     },
     {
       "name": "直链（国内）",
-      "url": "https://aka.doubaocdn.com/s/BBXPndDaZ6"
+      "url": "https://aka.doubaocdn.com/s/s9msAzHgzL"
     }
   ],
-  "releasePage": "https://github.com/LinLin850318/youguest-release/releases/tag/v0.0.7"
+  "releasePage": "https://github.com/LinLin850318/youguest-release/releases/tag/v0.0.8"
 }
