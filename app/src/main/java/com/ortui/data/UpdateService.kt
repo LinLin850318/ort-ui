@@ -24,21 +24,34 @@ object UpdateService {
      * "永远没有新版本"，而且界面上还看不出是"没更新"还是"根本没查到"。
      */
     private val SOURCES = listOf(
+        // ① 更新服务仓库（配置与发行版同一个仓库，自己发版时首选这条）
+        Source(
+            "GitHub raw",
+            "https://raw.githubusercontent.com/LinLin850318/youguest-release/main/$CONFIG_PATH",
+            json = true
+        ),
+        Source(
+            "jsDelivr",
+            "https://cdn.jsdelivr.net/gh/LinLin850318/youguest-release@main/$CONFIG_PATH",
+            json = true
+        ),
+        // ② 主仓库里的镜像配置
+        Source(
+            "主仓 jsDelivr",
+            "https://cdn.jsdelivr.net/gh/LinLin850318/ort-ui@main/$CONFIG_PATH",
+            json = true
+        ),
+        Source(
+            "主仓 raw",
+            "https://raw.githubusercontent.com/LinLin850318/ort-ui/main/$CONFIG_PATH",
+            json = true
+        ),
+        // ③ 国内兜底：Gitee raw 会 302 到 raw.giteeusercontent，再不行走 API
         Source("Gitee raw", "https://gitee.com/$REPO/raw/master/$CONFIG_PATH", json = true),
         Source(
             "Gitee API",
             "https://gitee.com/api/v5/repos/$REPO/contents/$CONFIG_PATH",
             json = false
-        ),
-        Source(
-            "jsDelivr",
-            "https://cdn.jsdelivr.net/gh/LinLin850318/ort-ui@main/$CONFIG_PATH",
-            json = true
-        ),
-        Source(
-            "GitHub raw",
-            "https://raw.githubusercontent.com/LinLin850318/ort-ui/main/$CONFIG_PATH",
-            json = true
         )
     )
 

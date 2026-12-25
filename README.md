@@ -511,3 +511,31 @@ Windows 内核跑不了。所以"本地 Windows"落地成两件真事：
 - **启动即查**（进程内 6 小时窗口），有新版本 snackbar 提示。
 - 仓库里放一份 `config/ort-ui.json` 镜像，jsDelivr / GitHub raw 靠它兜底；发布时与
   `MoYun-UpdateService` 的配置同步更新。
+
+## 0.0.4（vc159）· GitHub 仓库内更新服务
+
+更新配置与发行版不再依赖外部更新服务，统一放在 GitHub 的 **youguest-release** 仓库：
+
+```
+youguest-release/
+  config/ort-ui.json   ← 应用读的配置
+  tools/publish.py     ← 发版脚本（建 Release → 传 APK → 算 SHA-256 → 回写配置）
+  Releases             ← 各版本 APK
+```
+
+应用侧取配置改为**六源**，GitHub 新仓优先：
+
+1. `raw.githubusercontent.com/LinLin850318/youguest-release/main/config/ort-ui.json`
+2. `cdn.jsdelivr.net/gh/LinLin850318/youguest-release@main/config/ort-ui.json`
+3. `cdn.jsdelivr.net/gh/LinLin850318/ort-ui@main/config/ort-ui.json`（主仓镜像）
+4. `raw.githubusercontent.com/LinLin850318/ort-ui/main/config/ort-ui.json`
+5. `gitee.com/Xie-2010/MoYun-UpdateService/raw/master/config/ort-ui.json`（国内兜底）
+6. Gitee contents API（base64 解码）
+
+发版命令：
+
+```bash
+GH_TOKEN=... python3 ../youguest-release/tools/publish.py \
+  --version-name 0.0.5 --version-code 160 \
+  --apk ../YouGuest-0.0.5-vc160-arm64.apk --notes-file ../CHANGELOG-0.0.5.md
+```

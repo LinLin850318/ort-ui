@@ -1,21 +1,25 @@
 {
   "schemaVersion": 1,
-  "versionName": "0.0.3",
-  "versionCode": 158,
-  "latestVersion": "0.0.3",
-  "title": "YouGuest 0.0.3",
-  "changelog": "- 更新检查改成四源（Gitee raw / Gitee API / jsDelivr / GitHub raw），一条线不通不至于永远看不到更新\n- 系统页常驻版本条：当前版本 + 已是最新 / 有更新 / 查不到（带失败原因），不再出现\"一片空白看不出有没有查\"\n- 打开应用即查一次更新，有新版本直接 snackbar 提示\n- 0.0.2 的内容：Alpine 装不上修复、下载 6 路并发、本地 Windows 导入、COUI 观感界面",
+  "versionName": "0.0.4",
+  "versionCode": 159,
+  "latestVersion": "0.0.4",
+  "title": "YouGuest 0.0.4",
+  "changelog": "**0.0.4（vc159）· GitHub 仓库内更新服务**\n\n- 新增独立更新服务仓库 `LinLin850318/youguest-release`：**更新配置（config/ort-ui.json）\n  与发行版（Releases 里的 APK）放在同一个 GitHub 仓库**，不再依赖外部更新服务。\n- 应用取配置改为六源，GitHub 新仓优先：新仓 raw → 新仓 jsDelivr → 主仓 jsDelivr →\n  主仓 raw → Gitee raw → Gitee API。任一源可用即可，全失败时仍会把每源原因展示出来。\n- 仓库内提供 `tools/publish.py`：一条命令完成 建 Release → 传 APK → 算 SHA-256 →\n  回写配置（走 Contents API，不依赖本地 git）。\n- 系统页版本条、设置页「更新」的行为不变；只是数据来源更稳。\n",
   "describe": "PC 用户空间：PRoot 直接跑发行版（无 QEMU），自研 RFB 图形，应用容器与 Wine 底座。",
   "force": false,
   "channel": "stable",
-  "downloadUrl": "https://aka.doubaocdn.com/s/33ivxqHoUM",
-  "url": "https://aka.doubaocdn.com/s/33ivxqHoUM",
-  "apkUrl": "https://aka.doubaocdn.com/s/33ivxqHoUM",
-  "size": 58547342,
-  "sha256": "db308d05b8490dbcc398b07cc195728ee2f346ec501c0af7db93855518cb96f1",
+  "downloadUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.4/YouGuest-0.0.4-vc159-arm64.apk",
+  "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.4/YouGuest-0.0.4-vc159-arm64.apk",
+  "apkUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.4/YouGuest-0.0.4-vc159-arm64.apk",
+  "size": 58551438,
+  "sha256": "28f4f35c6c75bcd5084a08848772844bba75732cb6d1124379941bbf92599626",
   "announcement": "",
-  "releaseNotes": "0.0.3：更新通道四源兜底 + 常驻版本条",
+  "releaseNotes": "0.0.4：见 changelog",
   "downloadLinks": [
+    {
+      "name": "GitHub 直连",
+      "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.4/YouGuest-0.0.4-vc159-arm64.apk"
+    },
     {
       "name": "直链（国内）",
       "url": "https://aka.doubaocdn.com/s/33ivxqHoUM"
@@ -25,5 +29,5 @@
       "url": "https://github.com/LinLin850318/ort-ui/releases/download/v0.0.3/YouGuest-0.0.3-vc158-arm64.apk"
     }
   ],
-  "releasePage": "https://github.com/LinLin850318/ort-ui/releases/tag/v0.0.3"
+  "releasePage": "https://github.com/LinLin850318/youguest-release/releases/tag/v0.0.4"
 }
