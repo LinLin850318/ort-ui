@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -41,6 +42,8 @@ import com.ortui.OrtApp
 import com.ortui.native.GuestDiagnostics
 import com.ortui.native.RootfsStore
 import com.ortui.ui.LocalSnack
+import com.ortui.ui.Tab
+import com.ortui.ui.UiNav
 import com.ortui.ui.kit.EmptyState
 import com.ortui.ui.kit.FilterRow
 import com.ortui.ui.kit.GhostButton
@@ -50,6 +53,7 @@ import com.ortui.ui.kit.Panel
 import com.ortui.ui.kit.PrimaryButton
 import com.ortui.ui.kit.ResultRow
 import com.ortui.ui.kit.Screen
+import androidx.compose.material.icons.rounded.DesktopWindows
 import com.ortui.ui.kit.SectionTitle
 import com.ortui.ui.kit.SettingRow
 import com.ortui.ui.kit.StatusPill
@@ -295,6 +299,12 @@ fun SystemsPage(app: OrtApp) {
                     "导入本地 rootfs",
                     "tar.gz / tgz，比如 Debian minirootfs、厂商导出的系统包",
                     onClick = { importArchive.launch(arrayOf("*/*")) }
+                )
+                SettingRow(
+                    Icons.Rounded.DesktopWindows,
+                    "本地 Windows 系统",
+                    "Windows 内核跑不了（无虚拟化）；本地 exe / zip / Wine 前缀在「应用」页导入",
+                    onClick = { UiNav.go(Tab.APPS) }
                 )
                 SettingRow(
                     Icons.Rounded.Science,

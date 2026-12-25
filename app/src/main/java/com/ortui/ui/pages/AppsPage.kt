@@ -87,6 +87,8 @@ fun AppsPage(app: OrtApp) {
     }
     var storeFilter by remember { mutableStateOf(0) }
     var exeName by remember { mutableStateOf<String?>(null) }
+    var localBusy by remember { mutableStateOf<String?>(null) }
+    var localNote by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var fileName by remember { mutableStateOf("") }
 
@@ -109,6 +111,60 @@ fun AppsPage(app: OrtApp) {
             exeName = safe
         }.onSuccess { snack("已选 ${exeName}") }
             .onFailure { snack("选文件失败：${it.message}") }
+    }
+
+
+    /** 导入完统一建容器：程序进 opt，前缀进 wine，命令由 WinLocal 算好。 */
+    fun buildFromImported(imported: com.ortui.native.WinLocal.Imported) {
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val box = app.boxes.create(
+                        imported.name,
+                        BoxStore.Kind.WINDOWS,
+                        baseId,
+                        null
+                    )
+                    val cmd = com.ortui.native.WinLocal.placeInto(app.boxes.dirOf(box.id), imported)
+                    app.boxes.update(box.copy(command = cmd))
+                    box
+                }
+            }.onSuccess { box ->
+                localBusy = null
+                localNote = "${imported.note} · 已建容器 ${box.name}"
+                snack("已建容器 ${box.name}，点「启动」看画面")
+            }.onFailure {
+                localBusy = null
+                localNote = "导入失败：${it.message}"
+                snack("导入失败：${it.message}")
+            }
+        }
+    }
+
+    val pickZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        localBusy = "解压中…"
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    com.ortui.native.WinLocal.importZip(context, uri, null)
+                }
+            }.onSuccess { buildFromImported(it) }
+                .onFailure { localBusy = null; localNote = "读压缩包失败：${it.message}"; snack(localNote) }
+        }
+    }
+
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        localBusy = "拷文件夹…"
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    com.ortui.native.WinLocal.importTree(context, uri, null)
+                }
+            }.onSuccess { buildFromImported(it) }
+                .onFailure { localBusy = null; localNote = "拷文件夹失败：${it.message}"; snack(localNote) }
+        }
     }
 
     val templates = remember(storeFilter) {
@@ -243,42 +299,48 @@ fun AppsPage(app: OrtApp) {
             }
         }
 
-        // ---- 新建 Windows 应用 ----
-        item { SectionTitle("加一个 Windows 应用", "选 exe 或贴直链") }
+        // ---- 本地 Windows ----
+        item { SectionTitle("本地 Windows", "手机上已有的程序 / 前缀") }
         item {
             Panel {
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("下载直链（可选）") },
-                    placeholder = { Text("https://…/setup.exe") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    textStyle = TextStyle(fontSize = 13.sp)
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = fileName,
-                    onValueChange = { fileName = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("文件名（贴链接时填）") },
-                    placeholder = { Text("setup.exe") },
-                    singleLine = true,
-                    textStyle = TextStyle(fontSize = 13.sp)
-                )
-                Spacer(Modifier.height(8.dp))
                 Text(
-                    if (exeName != null) "已选本地文件：$exeName" else "也可以直接从手机里挑一个 .exe",
+                    "Android 上跑不了 Windows 内核（没有虚拟化），所以「本地 Windows」落地成两件事：",
                     style = TextStyle(
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "① 本地程序：挑 .exe、.zip 便携包或整个程序文件夹 → 进 Wine 容器跑；" +
+                        "② 本地 Wine 前缀：别的机器装好的一整套 C:（含 drive_c）→ 直接当容器的 C 盘，软件不用重装。",
+                    style = TextStyle(
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TonalButton("挑 exe", Modifier.weight(1f)) { pickExe.launch(arrayOf("*/*")) }
-                    PrimaryButton("用本地 exe 建容器", Modifier.weight(1.4f), enabled = exeName != null) {
+                    TonalButton("挑 exe", Modifier.weight(1f), enabled = localBusy == null && baseId.isNotBlank()) {
+                        pickExe.launch(arrayOf("*/*"))
+                    }
+                    TonalButton("挑 zip", Modifier.weight(1f), enabled = localBusy == null && baseId.isNotBlank()) {
+                        pickZip.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    }
+                    TonalButton("挑文件夹", Modifier.weight(1f), enabled = localBusy == null && baseId.isNotBlank()) {
+                        pickFolder.launch(null)
+                    }
+                }
+                if (exeName != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "已选本地文件：$exeName",
+                        style = TextStyle(fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    PrimaryButton("用这个 exe 建容器", Modifier.fillMaxWidth(), enabled = localBusy == null) {
                         val name = exeName ?: return@PrimaryButton
                         val box = app.boxes.create(
                             name.substringBeforeLast('.'),
@@ -296,8 +358,57 @@ fun AppsPage(app: OrtApp) {
                         snack("建好 ${box.name}，点「装进容器」初始化它的 C 盘")
                     }
                 }
-                if (url.startsWith("http")) {
+                if (localBusy != null) {
                     Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        LinearProgressIndicator(Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
+                        Text(localBusy ?: "", style = TextStyle(fontSize = 11.sp))
+                    }
+                }
+                if (localNote.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        localNote,
+                        style = TextStyle(fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    )
+                }
+                if (baseId.isBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "先到「系统」页装一套底座，容器才有地方跑。",
+                        style = TextStyle(fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                    )
+                }
+            }
+        }
+
+        // ---- 从链接装 ----
+        item { SectionTitle("从链接装", "贴个直链，客机自己下") }
+        item {
+            Panel {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("下载直链") },
+                    placeholder = { Text("https://…/setup.exe") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    textStyle = TextStyle(fontSize = 13.sp)
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = fileName,
+                    onValueChange = { fileName = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("文件名") },
+                    placeholder = { Text("setup.exe") },
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = 13.sp)
+                )
+                if (url.startsWith("http")) {
+                    Spacer(Modifier.height(10.dp))
                     PrimaryButton("下载并建容器", Modifier.fillMaxWidth(), enabled = baseState == "可用") {
                         val name = fileName.ifBlank { url.substringAfterLast('/').ifBlank { "setup.exe" } }
                         val safe = if (name.endsWith(".exe", true) || name.endsWith(".msi", true)) name else "$name.exe"

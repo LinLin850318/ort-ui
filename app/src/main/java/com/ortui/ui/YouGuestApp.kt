@@ -6,7 +6,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.DesktopWindows
@@ -20,6 +22,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -149,7 +152,11 @@ fun YouGuestApp(app: OrtApp) {
                                         showDevice -> "设备与宿主桥"
                                         else -> tab.label
                                     },
-                                    style = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                                    style = TextStyle(
+                                        fontSize = 26.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = (-0.6).sp
+                                    )
                                 )
                                 Text(
                                     if (showDevice) "把手机的能力开给客机" else tab.caption,
@@ -163,8 +170,18 @@ fun YouGuestApp(app: OrtApp) {
                     )
                 },
                 bottomBar = {
+                    // 胶囊式悬浮底栏：照 COUI 那个观感（大圆角 + 浮起 + 选中色胶囊），
+                    // 但每一项仍然是 M3 的 NavigationBarItem，点得到、无障碍也在。
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        shape = RoundedCornerShape(30.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shadowElevation = 6.dp
+                    ) {
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        containerColor = Color.Transparent,
                         tonalElevation = 0.dp
                     ) {
                         Tab.entries.forEachIndexed { index, item ->
@@ -190,6 +207,7 @@ fun YouGuestApp(app: OrtApp) {
                                 )
                             )
                         }
+                    }
                     }
                 },
                 snackbarHost = { SnackbarHost(snackbar) }

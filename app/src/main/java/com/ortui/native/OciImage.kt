@@ -125,41 +125,57 @@ object OciImage {
     }
 
     /**
-     * 按顺序把每层流式解到 [target]。日志粒度刻意做粗：每 8 MB 一条，够看进度又不刷屏。
+     * 按顺序把每层解到 [target]。
+     *
+     * 层先落盘再解，不是图省事：一个 debian 层 30–80 MB，边下边解只有一条 TCP 流，
+     * 实测被丢包压到 300 KB/s 上下；落盘走 [Net] 的 6 路 Range，能到十几 MB/s，
+     * 多花一份临时空间换十几倍时间，划算。
      */
     fun extract(
         plan: Plan,
         target: File,
         onStep: (String) -> Unit,
-        onProgress: (Long, Long) -> Unit = { _, _ -> }
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+        cacheDir: File? = null
     ) {
         val total = plan.totalBytes
         var done = 0L
+        val scratch = cacheDir ?: File(target, ".yg-layer.tmp").apply { parentFile?.mkdirs() }
         plan.layers.forEachIndexed { index, layer ->
             onStep(
                 "展开第 ${index + 1}/${plan.layers.size} 层" +
                     if (layer.size > 0) "（${layer.size / 1024 / 1024} MB）" else ""
             )
-            var connection: HttpURLConnection? = null
+            val blob = File(scratch, "layer-${index}-${layer.digest.substringAfter(':').take(12)}.blob")
             try {
-                connection = open(
-                    "https://${plan.host}/v2/${plan.repo}/blobs/${layer.digest}",
-                    plan.token,
-                    "application/octet-stream"
-                )
-                val code = connection.responseCode
-                if (code !in 200..299) throw IllegalStateException("镜像层下载失败：HTTP $code")
-                val base = done
-                val counted = CountingStream(connection.inputStream) { read ->
-                    onProgress(base + read, total)
+                val headers = buildMap {
+                    if (plan.token != null) put("Authorization", "Bearer ${plan.token}")
                 }
-                if (layer.gzip) {
-                    TarExtractor.extractGz(counted, target, oci = true)
-                } else {
-                    TarExtractor.extract(counted, target, oci = true)
+                Net.download(
+                    "https://${plan.host}/v2/${plan.repo}/blobs/${layer.digest}",
+                    blob,
+                    connections = 6,
+                    headers = headers
+                ) { got, len, speed ->
+                    val base = done
+                    onProgress(base + got, total)
+                    if (layer.size > 8L * 1024 * 1024) {
+                        onStep(
+                            "第 ${index + 1} 层 ${got / 1024 / 1024} / ${layer.size / 1024 / 1024} MB" +
+                                " · ${Net.fmtSpeed(speed)}"
+                        )
+                    }
+                }
+                onStep("解包第 ${index + 1} 层…")
+                blob.inputStream().buffered(256 * 1024).use { input ->
+                    if (layer.gzip) {
+                        TarExtractor.extractGz(input, target, oci = true)
+                    } else {
+                        TarExtractor.extract(input, target, oci = true)
+                    }
                 }
             } finally {
-                runCatching { connection?.disconnect() }
+                runCatching { blob.delete() }
             }
             done += layer.size.coerceAtLeast(0)
         }

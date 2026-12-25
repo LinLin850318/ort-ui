@@ -366,3 +366,16 @@ NDK 27.2 + cmake：
   通信，页面之间不共享状态对象。
 - **不再使用**：`io.github.itoseo:coui`、自绘液态玻璃（runtime shader / backdrop 捕获）、
   `BasicText + clickable` 这类伪控件。旧实现已删除。
+
+
+## 下载层（vc156 起）
+
+`native/Net.kt` 是唯一的下载出口：`pickFastest` 并行测速挑镜像，`download` 开 6 路
+`Range` 分片、断点续传、进度带速度。`RootfsStore.download` 与 `OciImage.extract` 都走它。
+判定"是否支持分段"用 `Range: 0-0` 是否返回 206，不靠猜。
+
+## 本地 Windows（vc156 起）
+
+`native/WinLocal.kt`：`.exe` / `.zip` / SAF 目录树三种来源统一成 `Imported(kind=EXE|APP|PREFIX)`，
+`placeInto` 决定落到容器的 `opt/`（程序）还是 `wine/`（Wine 前缀）。Windows 内核不可启动这一点
+在界面文案里写明，不做"能装 Windows"的暗示。

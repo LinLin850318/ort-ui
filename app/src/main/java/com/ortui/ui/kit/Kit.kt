@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.ortui.ui.kit
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -35,8 +37,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
@@ -107,7 +111,7 @@ fun Panel(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(24.dp)
     val colors = CardDefaults.cardColors(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     )
@@ -122,21 +126,33 @@ fun Panel(
     }
 }
 
-/** 强调卡：装系统 / 起容器这类"主操作"用，底色是 primaryContainer。 */
+/** 强调卡：装系统 / 起容器这类"主操作"用。底色是两道色调叠出来的渐变，不是死板一块色。 */
 @Composable
 fun HeroCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-        )
+        shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
-        Column(Modifier.padding(16.dp), content = content)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            scheme.primaryContainer,
+                            scheme.tertiaryContainer.copy(alpha = 0.75f),
+                            scheme.primaryContainer.copy(alpha = 0.9f)
+                        )
+                    )
+                )
+                .padding(18.dp),
+            content = content
+        )
     }
 }
 
@@ -268,8 +284,8 @@ fun PrimaryButton(
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
-        shape = RoundedCornerShape(14.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+        shape = RoundedCornerShape(50),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 11.dp)
     ) { Text(text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium) }
 }
 
@@ -284,8 +300,8 @@ fun TonalButton(
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
-        shape = RoundedCornerShape(14.dp),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+        shape = RoundedCornerShape(50),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
     ) { Text(text, fontSize = 13.sp) }
 }
 
@@ -300,21 +316,27 @@ fun GhostButton(
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
-        shape = RoundedCornerShape(14.dp),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(50),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         colors = ButtonDefaults.outlinedButtonColors(
             contentColor = MaterialTheme.colorScheme.onSurfaceVariant
         )
     ) { Text(text, fontSize = 13.sp) }
 }
 
-/** 横向可滚的过滤器：全部 / 国外 / 国产 / 需转换。 */
+/**
+ * 横向可滚的过滤胶囊：全部 / 国外 / 国产 / 需转换。
+ *
+ * 选中的那块用动画过渡（颜色 + 描边一起变），手感比"啪一下换色"好；
+ * 依然是 Surface(onClick)，点得到。
+ */
 @Composable
 fun FilterRow(
     options: List<String>,
     selected: Int,
     onSelect: (Int) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         Modifier
             .fillMaxWidth()
@@ -323,18 +345,26 @@ fun FilterRow(
     ) {
         options.forEachIndexed { index, label ->
             val active = index == selected
+            val bg by animateColorAsState(
+                targetValue = if (active) scheme.primary else scheme.surfaceContainerHigh,
+                animationSpec = spring(dampingRatio = 0.7f, stiffness = 900f),
+                label = "chip-bg"
+            )
+            val fg by animateColorAsState(
+                targetValue = if (active) scheme.onPrimary else scheme.onSurfaceVariant,
+                animationSpec = spring(dampingRatio = 0.8f, stiffness = 900f),
+                label = "chip-fg"
+            )
             Surface(
                 onClick = { onSelect(index) },
                 shape = RoundedCornerShape(50),
-                color = if (active) MaterialTheme.colorScheme.secondaryContainer
-                else MaterialTheme.colorScheme.surfaceContainerHigh
+                color = bg
             ) {
                 Text(
                     label,
-                    Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     style = TextStyle(
-                        color = if (active) MaterialTheme.colorScheme.onSecondaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = fg,
                         fontSize = 12.5.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                     )

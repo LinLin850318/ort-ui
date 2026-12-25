@@ -63,7 +63,12 @@ class RootfsStore(private val context: Context) {
         /** 分组用：国外 / 国产 / 需指令转换。 */
         val region: String = "global",
         /** 客机指令集；不是 aarch64 的装完会自动配指令转换引擎。 */
-        val arch: String = "aarch64"
+        val arch: String = "aarch64",
+        /**
+         * 同一份包的其他镜像。装的时候先并行测速，挑最快的那个开 6 条 Range 连接拉，
+         * 这是国内下 rootfs 慢的主要解法：单流被丢包按着打，多流才吃得满带宽。
+         */
+        val mirrors: List<String> = emptyList()
     )
 
     companion object {
@@ -77,12 +82,25 @@ class RootfsStore(private val context: Context) {
                 "ubuntu", "Ubuntu 24.04 LTS", "noble · glibc · 下载 30 MB · 装桌面约 400 MB",
                 "https://mirrors.aliyun.com/ubuntu-cdimage/ubuntu-base/releases/24.04/release/" +
                     "ubuntu-base-24.04.5-base-arm64.tar.gz",
-                30, "apt"
+                30, "apt",
+                mirrors = listOf(
+                    "https://mirrors.huaweicloud.com/ubuntu-cdimage/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
+                    "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
+                    "https://mirrors.ustc.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
+                    "https://mirror.nju.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
+                    "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz"
+                )
             ),
             Distro(
-                "arch", "Arch Linux ARM", "滚动版 · glibc · 下载约 700 MB · 装桌面约 1 GB",
-                "https://mirrors.ustc.edu.cn/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz",
-                700, "pacman"
+                "arch", "Arch Linux ARM", "滚动版 · glibc · 下载约 830 MB · 装桌面约 1 GB",
+                "https://mirrors.aliyun.com/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz",
+                830, "pacman",
+                mirrors = listOf(
+                    "https://mirror.sjtu.edu.cn/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz",
+                    "https://mirrors.ustc.edu.cn/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz",
+                    "https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz",
+                    "https://mirror.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz"
+                )
             ),
             Distro(
                 "debian12", "Debian 12（bookworm）", "glibc · 镜像 47 MB · 最稳的通用底子，apt 生态全",
@@ -133,7 +151,12 @@ class RootfsStore(private val context: Context) {
                 "noble · x86_64 · 下载 30 MB · 经 qemu-user 逐条翻译，慢 4–8 倍",
                 "https://mirrors.aliyun.com/ubuntu-cdimage/ubuntu-base/releases/24.04/release/" +
                     "ubuntu-base-24.04.5-base-amd64.tar.gz",
-                30, "apt", region = "emu", arch = "x86_64"
+                30, "apt", region = "emu", arch = "x86_64",
+                mirrors = listOf(
+                    "https://mirrors.huaweicloud.com/ubuntu-cdimage/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz",
+                    "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz",
+                    "https://mirrors.ustc.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz"
+                )
             )
         )
 
@@ -253,7 +276,7 @@ class RootfsStore(private val context: Context) {
                 } else {
                     val cache = File(context.cacheDir, "rootfs-$id.tar.gz")
                     if (!cache.isFile || cache.length() < 5L * 1024 * 1024) {
-                        download(distro.url!!, cache, onStep)
+                        download(distro, cache, onStep)
                     } else {
                         onStep("用上次下好的包（${cache.length() / 1024 / 1024} MB）")
                     }
@@ -309,64 +332,59 @@ class RootfsStore(private val context: Context) {
         onStep(
             "镜像就绪：${plan.layers.size} 层 · 共 ${plan.totalBytes / 1024 / 1024} MB"
         )
-        var lastMb = -1L
         OciImage.extract(
             plan = plan,
             target = staging,
             onStep = onStep,
-            onProgress = { done, total ->
-                val mb = done / 1024 / 1024
-                if (mb != lastMb && (mb % 4 == 0L || done >= total)) {
-                    lastMb = mb
-                    onStep("已下载 $mb / ${total / 1024 / 1024} MB")
-                }
-            }
+            onProgress = { _, _ -> },
+            cacheDir = File(context.cacheDir, "oci")
         )
     }
 
     /** 带进度的下载；每 4 MB 报一次，顺便体面地失败（HTTP 码、超时都说清楚）。 */
-    private fun download(url: String, target: File, onStep: (String) -> Unit) {
-        var connection: java.net.HttpURLConnection? = null
-        try {
-            connection = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 20_000
-                readTimeout = 60_000
-                setRequestProperty("User-Agent", "YouGuest/1.0 (Android)")
-            }
-            val code = connection.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("下载失败：HTTP $code（镜像可能临时不可用，换一个系统或稍后再试）")
-            }
-            val total = connection.contentLengthLong
-            target.parentFile?.mkdirs()
-            var read = 0L
-            var lastStep = 0L
-            java.io.FileOutputStream(target).use { out ->
-                connection.inputStream.use { input ->
-                    val buffer = ByteArray(128 * 1024)
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n <= 0) break
-                        out.write(buffer, 0, n)
-                        read += n
-                        if (read - lastStep > 4L * 1024 * 1024) {
-                            lastStep = read
-                            onStep(
-                                if (total > 0) "已下载 ${read / 1024 / 1024} / ${total / 1024 / 1024} MB"
-                                else "已下载 ${read / 1024 / 1024} MB"
-                            )
+    /**
+     * 下 rootfs 包：先测速挑镜像，再开 6 条 Range 连接并行拉。
+     *
+     * 进度按"已下载 / 总长 + 瞬时速度"报，用户能看出是在跑还是卡住；失败会把真实报错
+     * 抛出去（HTTP 码 / 断流），不糊一句"网络错误"。
+     */
+    private fun download(distro: Distro, target: File, onStep: (String) -> Unit) {
+        val urls = (listOfNotNull(distro.url) + distro.mirrors).distinct()
+        val start = Net.pickFastest(urls, onStep)
+        val ordered = listOf(start) + urls.filter { it != start }
+        var last: Throwable? = null
+        for ((index, url) in ordered.withIndex()) {
+            try {
+                val host = url.substringAfter("://").substringBefore('/')
+                onStep("从 $host 下载（6 线程）")
+                val bytes = Net.download(url, target, connections = 6) { got, total, speed ->
+                    onStep(
+                        if (total > 0) {
+                            "已下载 ${mb(got)} / ${mb(total)} · ${Net.fmtSpeed(speed)}"
+                        } else {
+                            "已下载 ${mb(got)} · ${Net.fmtSpeed(speed)}"
                         }
-                    }
+                    )
                 }
+                if (bytes < 1024 * 1024) {
+                    throw IllegalStateException("只下到 $bytes 字节，镜像返回的不是 rootfs")
+                }
+                onStep("下载完成：${mb(bytes)}（$host）")
+                return
+            } catch (t: Throwable) {
+                last = t
+                runCatching { target.delete() }
+                if (index < ordered.lastIndex) onStep("这个镜像不行（${t.message}），换下一个")
             }
-            if (read < 1024 * 1024) throw IllegalStateException("下载到的文件只有 $read 字节，镜像返回的不是 rootfs")
-            if (total > 0 && read < total / 2) throw IllegalStateException("下载不完整：${read}/${total} 字节")
-            onStep("下载完成：${read / 1024 / 1024} MB")
-        } finally {
-            runCatching { connection?.disconnect() }
         }
+        throw IllegalStateException(
+            "下载失败：${last?.message ?: "所有镜像都连不上"}。可以换个系统，或稍后重试。"
+        )
     }
+
+    private fun mb(bytes: Long): String =
+        if (bytes >= 1024L * 1024 * 1024) String.format("%.2f GB", bytes / 1024.0 / 1024 / 1024)
+        else String.format("%.0f MB", bytes / 1024.0 / 1024)
 
     /** 导入外部 rootfs（tar.gz / tgz），比如 Debian、Ubuntu 的 minirootfs。 */    suspend fun importArchive(uri: Uri, displayName: String, onStep: (String) -> Unit = {}) =
         withContext(Dispatchers.IO) {
@@ -530,12 +548,28 @@ class RootfsStore(private val context: Context) {
         runCatching { trash.deleteRecursively() }
     }
 
-    /** 解包后最起码要有的东西：没有 /bin/sh 的 rootfs 是坏的。 */
+    /**
+     * 解包后最起码要有的东西：没有 /bin/sh 的 rootfs 是坏的。
+     *
+     * 注意必须用 lstat 判定：Alpine 的 /bin/sh 是指向 /bin/busybox 的绝对符号链接，
+     * 在宿主上解析会跑到 Android 自己的 /bin 去，`exists()` 永远 false —— 这正是上一版
+     * "装不上：解包结果不完整：没有 /bin/sh" 的真正原因（包其实是好的）。
+     */
     private fun sanity(dir: File): String? = when {
-        !File(dir, "bin/sh").exists() && !File(dir, "usr/bin/sh").exists() -> "没有 /bin/sh"
+        !existsEntry(dir, "bin/sh") && !existsEntry(dir, "usr/bin/sh") -> "没有 /bin/sh"
+        !existsEntry(dir, "bin/busybox") && !existsEntry(dir, "usr/bin/busybox") &&
+            !existsEntry(dir, "usr/bin/bash") && !existsEntry(dir, "bin/bash") ->
+            "没有可用的 shell 本体（busybox/bash 都缺）"
         !File(dir, "etc").isDirectory -> "没有 /etc"
         dir.walkTopDown().take(64).count() < 8 -> "文件太少，解包不完整"
         else -> null
+    }
+
+    /** 连符号链接本身算存在（lstat），不管它指向的目标在宿主上解不解析得到。 */
+    private fun existsEntry(dir: File, path: String): Boolean {
+        val f = File(dir, path)
+        if (f.exists()) return true
+        return runCatching { Os.lstat(f.absolutePath); true }.getOrDefault(false)
     }
 
     private fun requireSpace(need: Long) {
