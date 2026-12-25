@@ -55,6 +55,7 @@ import com.ortui.ui.kit.ResultRow
 import com.ortui.ui.kit.Screen
 import androidx.compose.material.icons.rounded.DesktopWindows
 import com.ortui.ui.kit.SectionTitle
+import com.ortui.ui.kit.UpdateBanner
 import com.ortui.ui.kit.SettingRow
 import com.ortui.ui.kit.StatusPill
 import com.ortui.ui.kit.Tone
@@ -105,6 +106,7 @@ fun SystemsPage(app: OrtApp) {
     }
 
     Screen {
+        item { UpdateBanner() }
         item {
             HeroCard {
                 Text(

@@ -24,11 +24,13 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.SettingsBrightness
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +55,7 @@ import com.ortui.ui.kit.SettingRow
 import com.ortui.ui.kit.StatusPill
 import com.ortui.ui.kit.Tone
 import com.ortui.ui.theme.Palette
+import kotlinx.coroutines.launch
 import com.ortui.ui.theme.hsl
 import com.ortui.ui.theme.hslColor
 
@@ -74,6 +77,8 @@ fun SettingsPage(
     onOpenDevice: () -> Unit
 ) {
     val context = LocalContext.current
+    val snack = com.ortui.ui.LocalSnack.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var hue by remember(seed) { mutableFloatStateOf(hueOf(seed)) }
 
     Screen {
@@ -179,6 +184,48 @@ fun SettingsPage(
                         )
                     }
                 }
+            }
+        }
+
+        item { SectionTitle("更新", "从更新服务取版本") }
+        item {
+            Panel {
+                val update by com.ortui.data.UpdateStore.state.collectAsState()
+                SettingRow(
+                    Icons.Rounded.SystemUpdate,
+                    "检查更新",
+                    when {
+                        update.checking -> "正在查…"
+                        update.error != null -> "上次没查到：${update.error}"
+                        else -> "当前 ${BuildConfig.VERSION_NAME}（vc${BuildConfig.VERSION_CODE}）"
+                    },
+                    enabled = !update.checking,
+                    onClick = {
+                        scope.launch {
+                            com.ortui.data.UpdateStore.check(BuildConfig.VERSION_CODE)
+                            val st = com.ortui.data.UpdateStore.state.value
+                            val rel = st.release
+                            snack(
+                                when {
+                                    rel == null -> "查不到版本信息：${st.error ?: "网络或配置有问题"}"
+                                    rel.newerThan(BuildConfig.VERSION_CODE) -> "有新版本 ${rel.versionName}"
+                                    else -> "已经是最新（${BuildConfig.VERSION_NAME}）"
+                                }
+                            )
+                        }
+                    },
+                    trailing = {
+                        Text(
+                            when {
+                                update.checking -> "…"
+                                update.release?.newerThan(BuildConfig.VERSION_CODE) == true ->
+                                    "有 ${update.release?.versionName}"
+                                else -> "已是最新"
+                            },
+                            style = TextStyle(fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        )
+                    }
+                )
             }
         }
 
