@@ -35,7 +35,7 @@ android {
         applicationId = "com.ortui.vm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 154
+        versionCode = 155
         versionName = "0.0.1"
         buildConfigField("String", "MARKET_TOKEN", "\"" + secret("MARKET_TOKEN") + "\"")
         vectorDrawables.useSupportLibrary = true
@@ -101,11 +101,19 @@ kotlin {
 }
 
 dependencies {
-    implementation("io.github.itoseo:coui:17.0.0")
-    implementation("io.github.itoseo:coui-icons:17.0.0")
+    // UI 栈对齐 Browsia：Compose BOM + Material 3，不再依赖第三方 COUI 外壳。
+    // 之前那套 COUI + 液态玻璃背景是本机"界面错位、点了没反应"的根源，整层换掉。
+    implementation(platform("androidx.compose:compose-bom:2026.11.01"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3:1.5.0")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.compose.ui:ui-tooling-preview")
 
     implementation("androidx.core:core-ktx:1.19.1")
-    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
     // 只留 gzip 解包需要的运行时：tar 解析在 native/TarExtractor 里自己写。

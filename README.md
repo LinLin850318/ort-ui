@@ -413,3 +413,45 @@ yg-desktop status                        # 回显「显示后端：xvnc（偏好
 - **保活**：容器起来也挂前台服务（`容器：<名字>`），屏幕黑了不会被冻；最后一张卡停了才收服务。
 - **应用清单 +6**：Thunderbird、Kdenlive、Audacity、FileZilla、Okular、Xarchiver。
 - **退出码直译**：`yg-box` 把 127 说成"没找到这个程序，先装进容器"、126 说成"权限或架构不对"。
+
+## vc155 · 界面整层重做（对齐 Browsia 那套 Material 3 组织方式）
+
+上一版界面被判定"完全无法使用：UI 异常，内容点了没反应"，根因在界面层的选型，不在功能层：
+第三方 UI 外壳（`io.github.itoseo:coui`）+ 自行 vendored 的液态玻璃（runtime shader、backdrop
+捕获、`BasicText + clickable` 自绘控件）叠在一起，布局错位，而且**大量"看着能点"的区域其实
+没有可点语义**——点上去什么都不发生，连下载按钮都点不动。这一版把界面层整个换掉，功能层
+（PRoot、rootfs、容器、Wine、桌面、终端、宿主桥）一行没动。
+
+**换栈**（照 `github.com/BaiXiaoTao520/Browsia` 的构建与组织方式）：
+
+- 依赖改为 `platform("androidx.compose:compose-bom:2026.11.01")` + `material3:1.5.0` +
+  `material-icons-extended` + `activity-compose:1.13.1` + `lifecycle-runtime-compose:2.8.7`，
+  删掉 `coui` / `coui-icons`。
+- 构建时 JDK 25 的信任库不认 `dl.google.com` 的证书链，会让依赖解析直接 `PKIX path building
+  failed`；统一带 `JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts`。
+
+**新界面结构**：
+
+| 文件 | 职责 |
+| --- | --- |
+| `ui/theme/Theme.kt` | 10 套配色（跟随壁纸 / 青玉 / 橄榄 / 丝绒 / 晨雾 / 冰川 / 暮色 / 钛灰 / 深林 / 自定义），种子色 → 完整 ColorScheme 推导（light/dark 全字段赋值），SDK≥31 走壁纸动态取色 |
+| `ui/kit/Kit.kt` | `Screen`/`Panel`/`HeroCard`/`SettingRow`/`StatusPill`/`PrimaryButton`/`FilterRow`/`LogPane`… 全部落在 M3 真控件上 |
+| `ui/YouGuestApp.kt` | Scaffold + TopAppBar + NavigationBar 五项（系统 / 应用 / 桌面 / 终端 / 设置），`UiNav` 做跨页跳签，`LocalSnack` 统一提示 |
+| `ui/pages/SystemsPage.kt` | 发行版清单与过滤（全部/国外/国产/需转换）、一键安装、导入归档、已装套的打开/终端/体检/删除 |
+| `ui/pages/AppsPage.kt` | 容器与应用商店、Wine 底座状态与安装、从 exe 或直链建容器、装进容器/启动/停止/克隆/删除 |
+| `ui/pages/DesktopPage.kt` | 七态状态机（未装/检查中/需安装/安装中/启动中/已连/失败），触摸手势逻辑原样保留 |
+| `ui/pages/TerminalPage.kt` | 会话输出用 LazyColumn（旧版一次性 Column 会撑爆组合树）、快捷命令、IME 发送 |
+| `ui/pages/SettingsPage.kt` | 主题模式与配色、设备入口、版本与实现边界、排查入口 |
+
+**点得动了**：所有可点区域都是 M3 的 `Surface(onClick)` / `Button` / `ListItem`，语义树里真的
+有 `click` 动作；不再有"自绘文本挂 clickable"这种半吊子控件。删掉的旧文件：`ui/Theme.kt`、
+`Components.kt`、`OrtBars.kt`、`BoxPage.kt`、`RootfsPage.kt`、`HostPage.kt`、`SupportPage.kt`、
+`TerminalPage.kt`、`DesktopPage.kt` 与整个 `ui/liquid/`（37 个文件）。
+
+**颜色不再散落**：Android 只给 HSV 没给 HSL，这里自己实现了 RGB↔HSL（`Color.hsl()` /
+`hslColor()`），用明度轴推 `primary / primaryContainer / surface / outline` 整条色阶，
+换配色只换一个种子色，卡片、描边、文字对比度一起跟着变。
+
+**口径**：这一版是界面替换 + 点不动的问题修复，包体因 `material-icons-extended` 未开 R8 而
+增大到约 58 MB；执行层与性能边界与 vc154 相同，仍没有在新 UI 上做过真机验证，首次使用请先看
+「设置 → 排查」与「终端」里的实际输出。

@@ -353,3 +353,16 @@ NDK 27.2 + cmake：
 - `BoxRuntime`：`portBusy`（真实 connect 探测）+ `ensureFree`（顺延并回写）+ `clone`（目录拷贝）+ `copyTree` + 前台服务保活 + `/mnt/yg-share` 绑定。
 - `WineStore.probe`：磁盘优先的状态恢复；状态文案与 `yg-wine` 输出逐条对齐。
 - `BoxPage`：底座卡（探针 + 安装 + 看状态 + 日志）、SAF 选 exe、链接直装、克隆/进终端、Windows 模板与底座状态联动。
+
+
+## 界面层（vc155 起）
+
+界面是纯 Material 3 + Compose，入口 `ui/MainActivity.kt` → `ui/YouGuestApp.kt`。
+
+- **主题**：`ui/theme/Theme.kt` 用种子色推导整套 ColorScheme。HSL 是自己实现的（Android 只有
+  HSV），因为配色要看明度轴。
+- **组件**：`ui/kit/Kit.kt` 只做组合，不自己实现可点语义；一切可点都来自 M3 控件。
+- **页面**：`ui/pages/*` 各自独立，跨页只通过 `UiNav.pending`（一个 Int 信箱）与 `LocalSnack`
+  通信，页面之间不共享状态对象。
+- **不再使用**：`io.github.itoseo:coui`、自绘液态玻璃（runtime shader / backdrop 捕获）、
+  `BasicText + clickable` 这类伪控件。旧实现已删除。
