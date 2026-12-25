@@ -238,7 +238,7 @@ fun SystemsPage(app: OrtApp) {
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                KeyValue("占用", "${entry.bytes / 1024 / 1024} MB")
+                KeyValue("占用", "${(if (health.bytes > 0) health.bytes else entry.bytes) / 1024 / 1024} MB")
                 KeyValue("安装于", app.rootfs.installedAtText(entry.installedAt))
                 if (!health.ok) {
                     Spacer(Modifier.height(4.dp))

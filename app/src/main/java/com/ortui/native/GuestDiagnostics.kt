@@ -80,7 +80,7 @@ object GuestDiagnostics {
                 "proot", "PRoot 二进制",
                 if (runnable) Level.PASS else Level.FAIL,
                 if (runnable) "$ver · ${exe.length() / 1024} KB"
-                else "有执行位但运行不出结果（--version 无输出）· ${exe.length() / 1024} KB",
+                else "有执行位但跑不出结果：$ver · ${exe.length() / 1024} KB",
                 if (runnable) null else "卸载重装 APK；仍失败说明设备内核/安全策略拦了 ptrace，换一套内核再试"
             )
         }

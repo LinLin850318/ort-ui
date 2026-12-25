@@ -163,7 +163,10 @@ class OrtApp : Application() {
         }
         val fresh = buildSession(dir) ?: return null
         guests[key] = fresh
-        fresh.start()
+        // ProcessBuilder.start() 是同步的，在 UI 线程上起 proot 会直接卡住界面（切系统、
+        // 点「打开桌面」时最明显）。这里换到后台线程起，会话对象立刻可用——还没 ready 之前
+        // 发出去的命令会进队列，ShellSession 自己会在握手完成后补发。
+        Thread({ runCatching { fresh.start() } }, "yg-guest-start").apply { isDaemon = true }.start()
         if (focus) attachSession(fresh)
         prefs.edit().putString("last-rootfs", dir.name).apply()
         runCatching { GuestSessionService.start(this, dir.name) }

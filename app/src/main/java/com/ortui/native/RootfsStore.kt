@@ -41,7 +41,13 @@ class RootfsStore(private val context: Context) {
     )
 
     /** 体检结果：issues 为空才算健康。 */
-    data class Health(val ok: Boolean, val issues: List<String>, val detail: String)
+    data class Health(
+        val ok: Boolean,
+        val issues: List<String>,
+        val detail: String,
+        /** 现场量出来的占用（不是安装时那一份，装完东西之后会变）。 */
+        val bytes: Long = 0L
+    )
 
     /**
      * 可以直接在应用里装的系统。下载地址都实测过（2026-12）：
@@ -207,6 +213,8 @@ class RootfsStore(private val context: Context) {
         _entries.value = list.filter { File(it.dir).isDirectory }
         // 顺手把上次崩在半路的半成品扫掉（超过 1 小时的 staging/trash）。
         runCatching { sweepStaging() }
+        // 占用在后台重算（装过软件之后会变；walk 整棵树不能在 UI 线程上做）。
+        Thread({ runCatching { recountSizes() } }, "yg-size").apply { isDaemon = true }.start()
     }
 
     private fun sweepStaging() {
@@ -367,12 +375,17 @@ class RootfsStore(private val context: Context) {
             try {
                 val host = url.substringAfter("://").substringBefore('/')
                 onStep("从 $host 下载（6 线程）")
-                val bytes = Net.download(url, target, connections = 6) { got, total, speed ->
+                val bytes = Net.download(
+                    url = url,
+                    target = target,
+                    connections = 6,
+                    onStage = { onStep("$host：$it") }
+                ) { got, total, speed ->
                     onStep(
-                        if (total > 0) {
-                            "已下载 ${mb(got)} / ${mb(total)} · ${Net.fmtSpeed(speed)}"
-                        } else {
-                            "已下载 ${mb(got)} · ${Net.fmtSpeed(speed)}"
+                        when {
+                            speed <= 0.0 && got > 0 -> "已下载 ${mb(got)} / ${mb(total)} · 服务器暂时没数据，在等"
+                            total > 0 -> "已下载 ${mb(got)} / ${mb(total)} · ${Net.fmtSpeed(speed)}"
+                            else -> "已下载 ${mb(got)} · ${Net.fmtSpeed(speed)}"
                         }
                     )
                 }
@@ -380,7 +393,7 @@ class RootfsStore(private val context: Context) {
                     throw IllegalStateException("只下到 $bytes 字节，镜像返回的不是 rootfs")
                 }
                 // 下完先整包解一遍验 CRC：坏包在这里换镜像，不要留给解包去报 ZLIB 错。
-                onStep("校验完整性…")
+                onStep("校验完整性（整包解一遍，大包要等一会儿）…")
                 val bad = Net.verifyGzip(target)
                 if (bad != null) {
                     throw IllegalStateException("包是坏的：$bad")
@@ -454,6 +467,31 @@ class RootfsStore(private val context: Context) {
         persist(list)
     }
 
+    /** 占用缓存：id → (采样时刻, 字节)。1 GB 的 rootfs 走一遍 walk 要几百毫秒，别每帧量。 */
+    private val sizeCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
+
+    fun recountSizes() {
+        _entries.value.forEach { e -> runCatching { measureSize(e, maxAgeMs = 60_000L) } }
+    }
+
+    fun measureSize(entry: Entry, maxAgeMs: Long = 10 * 60_000L): Long {
+        val now = System.currentTimeMillis()
+        sizeCache[entry.id]?.let { (at, bytes) ->
+            if (now - at < maxAgeMs && bytes > 0) return bytes
+        }
+        val live = sizeOf(File(entry.dir))
+        if (live > 0) {
+            sizeCache[entry.id] = now to live
+            // 顺手把索引里的数字也刷新一次，下次冷启动不用再量。
+            if (live != entry.bytes) {
+                val list = _entries.value.map { if (it.id == entry.id) it.copy(bytes = live) else it }
+                _entries.value = list
+                runCatching { persist(list) }
+            }
+        }
+        return if (live > 0) live else entry.bytes
+    }
+
     fun sizeOf(dir: File): Long = runCatching {
         dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }.getOrDefault(0L)
@@ -488,7 +526,10 @@ class RootfsStore(private val context: Context) {
         if (!hasSource) issues += "缺软件源"
         val frees = dir.usableSpace
         if (dir.isDirectory && frees < 200L * 1024 * 1024) issues += "剩余空间不足 200 MB"
-        Health(issues.isEmpty(), issues, "PRoot · ${entry.distro.ifBlank { "未知" }}")
+        Health(
+            issues.isEmpty(), issues, "PRoot · ${entry.distro.ifBlank { "未知" }}",
+            bytes = sizeCache[entry.id]?.second ?: 0L
+        )
     }.getOrElse { Health(false, listOf(it.message ?: "读不了这个目录"), "—") }
 
     /** 修一遍能修的：脚本、DNS、镜像源、目录权限。不动用户的软件与文件。 */

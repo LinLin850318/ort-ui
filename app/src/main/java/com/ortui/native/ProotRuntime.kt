@@ -40,10 +40,13 @@ object ProotRuntime {
         val p = ProcessBuilder(exe.absolutePath, "--version")
             .redirectErrorStream(true)
             .start()
-        val text = p.inputStream.bufferedReader().readText().trim()
-        p.waitFor()
-        text.lineSequence().firstOrNull { it.contains("PRoot", true) } ?: text.take(80)
-    }.getOrDefault("未打包")
+        val raw = p.inputStream.bufferedReader().readText().trim()
+        val code = p.waitFor()
+        val line = raw.lineSequence().firstOrNull { it.contains("roo", true) } ?: raw.take(80)
+        // 把退出码一起带出来：139 = 被 SIGSEGV 干掉，127 = 找不到解释器，0 但无输出 = 进程一句话没说。
+        // 自检里这比一句"没输出"有用得多，能直接判断是二进制在这台设备上跑不起来。
+        if (line.isBlank()) "无输出｜exit=$code" else "$line｜exit=$code"
+    }.getOrElse { "跑不起来：" + (it.message ?: it.javaClass.simpleName) }
 
     /**
      * 组装一条 PRoot 命令。

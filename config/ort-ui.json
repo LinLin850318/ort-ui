@@ -1,29 +1,29 @@
 {
   "schemaVersion": 1,
-  "versionName": "0.0.5",
-  "versionCode": 160,
-  "latestVersion": "0.0.5",
-  "title": "YouGuest 0.0.5",
-  "changelog": "**0.0.5（vc160）· 修掉\"下载坏包 / 装完什么都跑不了 / 桌面一直转圈\"**\n\n**下载层（这是 `Unexpected end of ZLIB input stream` 的真因）**\n- 分片下载只认 **206**。有的 CDN 会把 Range 吃掉、吐回 200 整包，旧代码按\"从 pos 开始写\"\n  处理，得到长度对、内容全错的文件 —— 解包时就报 ZLIB 错。现在遇到 200 立即整包单流重下，\n  并且核对 `Content-Range` 起点。\n- 下完先**整包解压验 CRC**，不过就当这个镜像坏了换下一个；坏包不再留在缓存里反复复用\n  （以前只在解包成功后才删缓存，于是坏包能一直复用到天荒地老）。\n\n**解包层**\n- tar 走完没见到结束块 = 截断，现在抛错而不是默默返回；目录补 0755（否则 proot 进不去子目录）。\n- 解包后统一归一权限：`bin/sbin/usr/bin/usr/sbin` 全部 0755，`/tmp` 0777，`/etc /var /opt` 0755。\n- 新增\"shell 能不能真跑\"校验：把 `/bin/sh` 的符号链接一路解到真文件，要求在 rootfs 内部、\n  非空、有执行位。给 Alpine 那种 `/bin/sh → /bin/busybox` 绝对链接做的。\n- 系统页新增「修复」：重摆权限、重建缺失的 sh 链接、重写 DNS/软件源/yg 工具。\n\n**自检不再骗人**\n- 「PRoot 二进制」以前只看执行位就 PASS，现在真跑 `--version`；无输出判 FAIL。\n- 一条探测都解析不出来时，直接把 proot 的原文贴在「PRoot 执行客机命令」一行里 —— 不再是一排\n  \"WARN 没有输出\"。\n\n**桌面按系统分开**\n- 顶部多系统选择条：每套系统自己的会话、自己的显示号（5900、5901…，记在配置里不挪位）、\n  自己一条 x11vnc；切系统不会踢掉另一套正在跑的桌面。\n- 「正在问客机」加了 12 秒超时，到点直接给失败原因和「重试 / 看终端」，不再无限转圈。\n\n**底座判断**\n- 容器与 Wine 底座不再用 `File.exists()` 判 `/bin/sh`（Alpine 绝对符号链接必然判 false，\n  于是永远提示\"底座系统不存在：alpine\"），改用同一套 ldd 式解析。\n\n**更新源按网络选**\n- 国外网络：GitHub（youguest-release 仓库）优先；国内网络：Gitee / jsDelivr 优先，GitHub 只兜底。\n- 六个源**并发**取配置，谁先成功用谁；下载链接也按网络挑（国外走 GitHub Release，国内走直链）。\n",
+  "versionName": "0.0.6",
+  "versionCode": 161,
+  "latestVersion": "0.0.6",
+  "title": "YouGuest 0.0.6",
+  "changelog": "**0.0.6（vc161）· 下载不再卡死、占用按实际量、启动不冻界面**\n\n**\"一直下载中\"的两个真因**\n- 分片下载里有一条**死循环**：连接\"正常结束\"但一个字节都没拿到时，旧代码不算失败，直接\n  拿着同一个偏移重连 —— 服务器一直不给数据，它就无限重连，界面上永远是\"下载中\"。\n  现在这种\"零进展\"也计入重试，4 次后明确报\"偏移 N 处服务器一直不回数据\"。\n- 探测超时从 45 秒缩到 8 秒（取长度 / 试分段），读超时 20 秒。一个死镜像最多耽误十几秒，\n  不会让界面卡几分钟。下载过程加了心跳：每 2 秒推一次，服务器忽然不回数据时显示\n  「服务器暂时没数据，在等」，而不是数字僵在那里。\n\n**系统大小**\n- 占用改成**现场量**（后台线程走一遍树，10 分钟内复用结果），装完软件后会自己更新，\n  不再永远停在安装那一刻的数字。后台算完会自动写回索引，冷启动也不用再算。\n\n**启动系统**\n- 起 proot 换成后台线程。以前 `ProcessBuilder.start()` 在 UI 线程上，点「打开桌面」或切系统\n  会把界面冻住几秒到十几秒，看起来像\"启动不了\"。\n- 会话对象立刻可用，握手前发出的命令进队列、就绪后补发，不会\"点了没反应\"。\n- 「PRoot 二进制」自检现在把 **退出码** 带出来：`无输出｜exit=139` 是被信号杀掉，\n  `exit=127` 是找不到解释器，`exit=0` 但没输出是进程一句话没说 —— 这比\"没输出\"能定位得多。\n\n**其它**\n- 校验大包时文案改成「校验完整性（整包解一遍，大包要等一会儿）」，不会让人以为卡住。\n",
   "describe": "PC 用户空间：PRoot 直接跑发行版（无 QEMU），自研 RFB 图形，应用容器与 Wine 底座。",
   "force": false,
   "channel": "stable",
-  "downloadUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.5/YouGuest-0.0.5-vc160-arm64.apk",
-  "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.5/YouGuest-0.0.5-vc160-arm64.apk",
-  "apkUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.5/YouGuest-0.0.5-vc160-arm64.apk",
-  "size": 58571918,
-  "sha256": "d87c90a96f178703a804f18546a266487217a195b2da219c7011137a46f25f5d",
+  "downloadUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.6/YouGuest-0.0.6-vc161-arm64.apk",
+  "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.6/YouGuest-0.0.6-vc161-arm64.apk",
+  "apkUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.6/YouGuest-0.0.6-vc161-arm64.apk",
+  "size": 58576014,
+  "sha256": "940a6066fbfe61cb5cb33ea33d07506ade7315679ec8900c1bc881e96883027d",
   "announcement": "",
-  "releaseNotes": "0.0.5：见 changelog",
+  "releaseNotes": "0.0.6：见 changelog",
   "downloadLinks": [
     {
       "name": "GitHub 直连",
-      "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.5/YouGuest-0.0.5-vc160-arm64.apk"
+      "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.6/YouGuest-0.0.6-vc161-arm64.apk"
     },
     {
       "name": "直链（国内）",
-      "url": "https://aka.doubaocdn.com/s/hAU9YNvyXN"
+      "url": "https://aka.doubaocdn.com/s/bhGd3y4cyS"
     }
   ],
-  "releasePage": "https://github.com/LinLin850318/youguest-release/releases/tag/v0.0.5"
+  "releasePage": "https://github.com/LinLin850318/youguest-release/releases/tag/v0.0.6"
 }

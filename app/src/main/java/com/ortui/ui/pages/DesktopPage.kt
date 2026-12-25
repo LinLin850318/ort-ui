@@ -99,10 +99,9 @@ fun DesktopPage(app: OrtApp) {
     // 选中的这套决定"这一页看谁"，切走别的系统的桌面不会被踢掉。
     var selectedId by remember { mutableStateOf<String?>(null) }
     val selected = entries.firstOrNull { it.id == selectedId } ?: entries.firstOrNull()
-    val session by remember(selected?.id) {
-        val s = selected?.let { app.guestSessionFor(java.io.File(it.dir)) }
-        mutableStateOf(s)
-    }
+    // 会话在 LaunchedEffect 里起（后台线程），不在 composition 里起：在 remember 里直接
+    // 拉 proot 会在切系统时把界面冻住几秒。
+    var session by remember(selected?.id) { mutableStateOf<com.ortui.native.ShellSession?>(null) }
 
     var phase by remember { mutableStateOf(Phase.NONE) }
     var note by remember { mutableStateOf<String?>(null) }
@@ -127,7 +126,11 @@ fun DesktopPage(app: OrtApp) {
     val frameStats = client?.let { c -> "画 ${c.paintP50}ms · 等 ${c.waitP50}ms" } ?: ""
 
     fun runInGuest(command: String) {
-        val s = app.session.value ?: return
+        // 会话可能还在后台起（guestSessionFor 是异步启动），这时再问一次直接拿到对象，
+        // 命令会排在握手完成后发出去，不会"点了没反应"。
+        val s = app.session.value
+            ?: selected?.let { app.guestSessionFor(java.io.File(it.dir), focus = true) }
+            ?: return
         // 端口跟系统绑定：同一台手机上开两套系统的桌面，不会抢 5900。
         s.send("export YG_RFB_PORT=$port; " + command)
     }
@@ -168,7 +171,7 @@ fun DesktopPage(app: OrtApp) {
         }
         app.desktop.activePort = port
         // 选中哪套就把哪套接到前面来（别的系统的会话不动，它的桌面继续跑）。
-        app.guestSessionFor(java.io.File(selected.dir), focus = true)
+        session = app.guestSessionFor(java.io.File(selected.dir), focus = true)
         phase = Phase.CHECKING
         // 客机要是根本不出声（rootfs 坏了 / proot 起不来），这里必须自己超时收场，
         // 不能把用户永远留在"正在问客机…"那条进度条上。

@@ -115,38 +115,57 @@ object Net {
         target: File,
         connections: Int = 6,
         headers: Map<String, String> = emptyMap(),
+        onStage: (String) -> Unit = {},
         onProgress: (Long, Long, Double) -> Unit = { _, _, _ -> }
     ): Long {
         target.parentFile?.mkdirs()
-        val total = lengthOf(url, headers)
-        // 服务器不认 Range（家里那种老 nginx、部分对象存储）就别硬分片。
-        if (total <= 0 || connections <= 1 || !supportsRange(url, headers)) {
+        onStage("问服务器要文件大小…")
+        // 探测用短超时：一个不回话的镜像不该让界面卡 45 秒 ×2（那就是"一直下载中"的来源）。
+        val total = lengthOf(url, headers, 8_000)
+        if (total <= 0 || connections <= 1) {
+            onStage("单流下载（服务器没给长度）")
+            return stream(url, target, headers, onProgress)
+        }
+        onStage("试探分段支持…")
+        if (!supportsRange(url, headers, 8_000)) {
+            onStage("服务器不分段，改单流")
             return stream(url, target, headers, onProgress)
         }
 
         val threads = connections.coerceIn(1, 8)
         val part = (total + threads - 1) / threads
         val done = AtomicLong(0)
+        val lastByteAt = AtomicLong(System.currentTimeMillis())
         val startedAt = System.currentTimeMillis()
+        onStage("分 $threads 段并行下载")
+
+        // 心跳：服务器忽然不回数据时，界面上的数字就不动了。每 2 秒推一次（速度 0 表示
+        // "这段时间没收到任何字节"），让用户看得见"卡在哪"而不是"卡住了"。
+        val beat = Thread {
+            while (!Thread.currentThread().isInterrupted) {
+                runCatching { Thread.sleep(2_000) }.getOrNull() ?: break
+                val now = System.currentTimeMillis()
+                val got = done.get()
+                val stale = now - lastByteAt.get() > 9_000
+                val elapsed = (now - startedAt).coerceAtLeast(1)
+                onProgress(got, total, if (stale) 0.0 else got * 1000.0 / elapsed)
+            }
+        }.apply { isDaemon = true; name = "yg-dl-beat"; start() }
 
         try {
             RandomAccessFile(target, "rw").use { raf ->
                 raf.setLength(total)
                 val errors = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
-                var lastReport = 0L
                 val workers = (0 until threads).map { index ->
                     val start = index * part
                     val end = minOf(total, start + part) - 1
                     Thread {
                         if (start > end) return@Thread
                         try {
-                            fetchRange(url, headers, raf, start, end, done) { got ->
+                            fetchRange(url, headers, raf, start, end, done, lastByteAt) { got ->
                                 val now = System.currentTimeMillis()
-                                if (now - lastReport > 400 || got >= total) {
-                                    lastReport = now
-                                    val speed = got * 1000.0 / (now - startedAt).coerceAtLeast(1)
-                                    onProgress(got, total, speed)
-                                }
+                                val speed = got * 1000.0 / (now - startedAt).coerceAtLeast(1)
+                                onProgress(got, total, speed)
                             }
                         } catch (t: Throwable) {
                             errors += t
@@ -155,15 +174,18 @@ object Net {
                 }
                 workers.forEach { it.join() }
                 if (errors.isNotEmpty()) {
-                    // 只要有一个分片是被"服务器无视 Range"顶掉的，整包数据都不可信 → 整包重下。
+                    // 只要有一个分片被"服务器无视 Range"顶掉，整包数据都不可信 → 整包重下。
                     errors.filterIsInstance<RangeIgnored>().firstOrNull()?.let { throw it }
                     throw IOException("下载中断：${errors.first().message ?: errors.first().javaClass.simpleName}")
                 }
             }
         } catch (ignored: RangeIgnored) {
-            onProgress(0, total, 0.0)
+            beat.interrupt()
+            onStage("服务器无视分段，整包单流重下")
             target.delete()
             return stream(url, target, headers, onProgress)
+        } finally {
+            beat.interrupt()
         }
 
         val got = target.length()
@@ -182,16 +204,19 @@ object Net {
         start: Long,
         end: Long,
         done: AtomicLong,
+        lastByteAt: AtomicLong,
         onProgress: (Long) -> Unit
     ) {
         var pos = start
         var tries = 0
         while (pos <= end) {
             var c: HttpURLConnection? = null
+            var gained = 0L
             try {
                 val h = HashMap(headers)
                 h["Range"] = "bytes=$pos-$end"
-                c = open(url, h)
+                // 20 秒没数据就断掉重连：默认 45 秒会把"服务器半死"拖成"一直下载中"。
+                c = open(url, h, readMs = 20_000)
                 val code = c.responseCode
                 if (code == HttpURLConnection.HTTP_OK) {
                     // 整包回来了：绝不能往 pos 这个偏移写。
@@ -216,6 +241,8 @@ object Net {
                             raf.write(buf, 0, n)
                         }
                         pos += n
+                        gained += n
+                        lastByteAt.set(System.currentTimeMillis())
                         onProgress(done.addAndGet(n.toLong()))
                     }
                 }
@@ -226,6 +253,14 @@ object Net {
                 Thread.sleep(400L * tries)
             } finally {
                 runCatching { c?.disconnect() }
+            }
+            // 连接"正常结束"但一个字节都没拿到（服务器提前掐断 body）：这不算成功，
+            // 也得计入重试，否则 while(pos <= end) 会拿着同一个位置无限重连 —— 就是
+            // 界面上"一直下载中"却永远不动的那个死循环。
+            if (gained == 0L) {
+                tries++
+                if (tries > 4) throw IOException("偏移 $pos 处服务器一直不回数据")
+                Thread.sleep(400L * tries)
             }
         }
     }
@@ -266,10 +301,14 @@ object Net {
     }
 
     /** 探一次 `Range: 0-0`，返回 206 才算真的支持分段。 */
-    fun supportsRange(url: String, headers: Map<String, String> = emptyMap()): Boolean {
+    fun supportsRange(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 6_000
+    ): Boolean {
         var c: HttpURLConnection? = null
         try {
-            c = open(url, headers + mapOf("Range" to "bytes=0-0"))
+            c = open(url, headers + mapOf("Range" to "bytes=0-0"), timeoutMs, timeoutMs)
             return c.responseCode == HttpURLConnection.HTTP_PARTIAL
         } catch (_: Throwable) {
             return false
@@ -279,10 +318,10 @@ object Net {
     }
 
     /** 拿总长 + 是否支持 Range：先 HEAD，HEAD 不给长度再用 `Range: 0-0` 从 206 的 Content-Range 里读。 */
-    fun lengthOf(url: String, headers: Map<String, String> = emptyMap()): Long {
+    fun lengthOf(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 8_000): Long {
         var c: HttpURLConnection? = null
         try {
-            c = open(url, headers)
+            c = open(url, headers, timeoutMs, timeoutMs)
             c.requestMethod = "HEAD"
             if (c.responseCode in 200..299) {
                 val len = c.contentLengthLong
@@ -294,7 +333,7 @@ object Net {
         }
         var g: HttpURLConnection? = null
         try {
-            g = open(url, headers + mapOf("Range" to "bytes=0-0"))
+            g = open(url, headers + mapOf("Range" to "bytes=0-0"), timeoutMs, timeoutMs)
             if (g.responseCode !in 200..299) return -1
             val range = g.getHeaderField("Content-Range")
             if (range != null && '/' in range) {
