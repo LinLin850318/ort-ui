@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "versionName": "0.0.3",
+  "versionCode": 158,
+  "latestVersion": "0.0.3",
+  "title": "YouGuest 0.0.3",
+  "changelog": "- 更新检查改成四源（Gitee raw / Gitee API / jsDelivr / GitHub raw），一条线不通不至于永远看不到更新\n- 系统页常驻版本条：当前版本 + 已是最新 / 有更新 / 查不到（带失败原因），不再出现\"一片空白看不出有没有查\"\n- 打开应用即查一次更新，有新版本直接 snackbar 提示\n- 0.0.2 的内容：Alpine 装不上修复、下载 6 路并发、本地 Windows 导入、COUI 观感界面",
+  "describe": "PC 用户空间：PRoot 直接跑发行版（无 QEMU），自研 RFB 图形，应用容器与 Wine 底座。",
+  "force": false,
+  "channel": "stable",
+  "downloadUrl": "https://aka.doubaocdn.com/s/33ivxqHoUM",
+  "url": "https://aka.doubaocdn.com/s/33ivxqHoUM",
+  "apkUrl": "https://aka.doubaocdn.com/s/33ivxqHoUM",
+  "size": 58547342,
+  "sha256": "db308d05b8490dbcc398b07cc195728ee2f346ec501c0af7db93855518cb96f1",
+  "announcement": "",
+  "releaseNotes": "0.0.3：更新通道四源兜底 + 常驻版本条",
+  "downloadLinks": [
+    {
+      "name": "直链（国内）",
+      "url": "https://aka.doubaocdn.com/s/33ivxqHoUM"
+    },
+    {
+      "name": "GitHub",
+      "url": "https://github.com/LinLin850318/ort-ui/releases/download/v0.0.3/YouGuest-0.0.3-vc158-arm64.apk"
+    }
+  ],
+  "releasePage": "https://github.com/LinLin850318/ort-ui/releases/tag/v0.0.3"
+}

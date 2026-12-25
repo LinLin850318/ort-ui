@@ -119,6 +119,16 @@ fun YouGuestApp(app: OrtApp) {
             }
         }
 
+        // 启动时查一次更新：有新版本就提示一句，具体下载入口在「系统」页首与「设置 → 更新」。
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            com.ortui.data.UpdateStore.checkIfStale(com.ortui.BuildConfig.VERSION_CODE)
+            val st = com.ortui.data.UpdateStore.state.value
+            val rel = st.release
+            if (rel != null && rel.newerThan(com.ortui.BuildConfig.VERSION_CODE)) {
+                snack("有新版本 ${rel.versionName}：到「系统」页首或「设置 → 更新」下载")
+            }
+        }
+
         var tabIndex by rememberSaveable { mutableIntStateOf(0) }
         var showDevice by rememberSaveable { mutableStateOf(false) }
         // 页面里点了「打开桌面 / 终端」：这里接住并切页签。

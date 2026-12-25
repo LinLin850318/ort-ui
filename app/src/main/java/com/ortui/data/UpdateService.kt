@@ -15,7 +15,34 @@ object UpdateService {
 
     const val REPO = "Xie-2010/MoYun-UpdateService"
     const val CONFIG_PATH = "config/ort-ui.json"
-    private const val RAW = "https://gitee.com/$REPO/raw/master/"
+
+    /**
+     * 多源取同一份配置：Gitee raw（会 302 到 raw.giteeusercontent）→ Gitee API（base64）
+     * → GitHub 镜像仓库的 jsDelivr → raw.githubusercontent。
+     *
+     * 为什么要四个：只挂一个源的时候，某个域名在你那条运营商线路上不通，就成了
+     * "永远没有新版本"，而且界面上还看不出是"没更新"还是"根本没查到"。
+     */
+    private val SOURCES = listOf(
+        Source("Gitee raw", "https://gitee.com/$REPO/raw/master/$CONFIG_PATH", json = true),
+        Source(
+            "Gitee API",
+            "https://gitee.com/api/v5/repos/$REPO/contents/$CONFIG_PATH",
+            json = false
+        ),
+        Source(
+            "jsDelivr",
+            "https://cdn.jsdelivr.net/gh/LinLin850318/ort-ui@main/$CONFIG_PATH",
+            json = true
+        ),
+        Source(
+            "GitHub raw",
+            "https://raw.githubusercontent.com/LinLin850318/ort-ui/main/$CONFIG_PATH",
+            json = true
+        )
+    )
+
+    private data class Source(val label: String, val url: String, val json: Boolean)
 
     data class Release(
         val versionName: String,
@@ -25,26 +52,59 @@ object UpdateService {
         val releasePage: String,
         val size: Long,
         val sha256: String,
-        val force: Boolean
+        val force: Boolean,
+        /** 这份数据是从哪个源拿到的，界面上会显示，排查时不用猜。 */
+        val source: String = ""
     ) {
         fun newerThan(current: Int) = versionCode > current
     }
 
-    fun fetch(timeoutMs: Int = 6000): Result<Release> = runCatching {
-        val conn = (URL(RAW + CONFIG_PATH).openConnection() as HttpURLConnection).apply {
+    /** 依次试每个源，第一个解析成功的赢；全失败时把每个源的失败原因拼起来。 */
+    fun fetch(timeoutMs: Int = 6000): Result<Release> {
+        val errors = mutableListOf<String>()
+        for (source in SOURCES) {
+            val text = runCatching { readText(source.url, timeoutMs) }
+                .getOrElse {
+                    errors += "${source.label}: ${it.message ?: "失败"}"
+                    continue
+                }
+            val json = if (source.json) text else decodeContentApi(text)
+            if (json == null) {
+                errors += "${source.label}: 返回内容不是配置"
+                continue
+            }
+            val parsed = runCatching { parse(json) }
+            if (parsed.isSuccess) return Result.success(parsed.getOrThrow().copy(source = source.label))
+            errors += "${source.label}: ${parsed.exceptionOrNull()?.message ?: "解析失败"}"
+        }
+        return Result.failure(IllegalStateException(errors.joinToString("；")))
+    }
+
+    private fun readText(url: String, timeoutMs: Int): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = timeoutMs
             readTimeout = timeoutMs
             requestMethod = "GET"
+            instanceFollowRedirects = true
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "YouGuest-Update/2")
         }
-        val text = try {
+        return try {
             if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
             conn.inputStream.bufferedReader().use { it.readText() }
         } finally {
             conn.disconnect()
         }
-        parse(text)
     }
+
+    /** Gitee API 的 contents 接口返回 {"content":"<base64>","encoding":"base64"}。 */
+    private fun decodeContentApi(text: String): String? = runCatching {
+        val o = JSONObject(text)
+        val raw = o.optString("content")
+        if (raw.isBlank()) return null
+        val cleaned = raw.replace("\n", "").replace("\r", "").filterNot { it == '\n' || it == '\r' }
+        String(android.util.Base64.decode(cleaned, android.util.Base64.DEFAULT), Charsets.UTF_8)
+    }.getOrNull()
 
     fun parse(text: String): Release {
         val o = JSONObject(text)

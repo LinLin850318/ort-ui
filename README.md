@@ -500,3 +500,14 @@ Windows 内核跑不了。所以"本地 Windows"落地成两件真事：
   「下载更新」交给系统浏览器；「以后再说」只隐藏本次。
 - 「设置 → 更新」有手动检查入口，结果会 snackbar 出来。
 - 更新源与墨云其它应用共用：`gitee.com/Xie-2010/MoYun-UpdateService` 的 `config/ort-ui.json`。
+
+## 0.0.3（vc158）· 更新通道做扎实
+
+- **四源兜底**：Gitee raw → Gitee API（contents 接口，base64 解码）→ jsDelivr（本仓库
+  `config/ort-ui.json` 镜像）→ raw.githubusercontent。逐源试，全失败时把每源原因拼起来，
+  不再静默。
+- **系统页常驻版本条**：无条件显示当前版本与「已最新 / 有更新 / 查不到（带原因）/ 未查询」，
+  以及数据来源。空白 = 真的最新，而不是没跑。
+- **启动即查**（进程内 6 小时窗口），有新版本 snackbar 提示。
+- 仓库里放一份 `config/ort-ui.json` 镜像，jsDelivr / GitHub raw 靠它兜底；发布时与
+  `MoYun-UpdateService` 的配置同步更新。

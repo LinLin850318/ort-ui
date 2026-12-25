@@ -118,3 +118,56 @@ fun UpdateBanner(modifier: Modifier = Modifier) {
     }
 }
 
+
+/**
+ * 常驻的版本条：不管有没有新版本都会显示当前版本，并把"查没查到"讲清楚。
+ *
+ * 为什么需要它：只放"有新版本"的横幅时，用户看到一片空白根本分不清是
+ * "已经是最新" 还是 "检查更新根本没跑起来 / 源不通"。这一条就是用来消掉这个歧义的。
+ */
+@Composable
+fun VersionStrip(modifier: Modifier = Modifier) {
+    val state by UpdateStore.state.collectAsState()
+    val release = state.release
+    val newer = release != null && release.newerThan(BuildConfig.VERSION_CODE)
+
+    Panel(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "当前 ${BuildConfig.VERSION_NAME}（vc${BuildConfig.VERSION_CODE}）",
+                    style = TextStyle(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                )
+                Text(
+                    when {
+                        state.checking -> "正在向更新服务查询…"
+                        state.error != null -> "检查没通过：${state.error}"
+                        release != null && newer ->
+                            "最新 ${release.versionName}（vc${release.versionCode}）· 来源 ${release.source}"
+                        release != null ->
+                            "已是最新 · 来源 ${release.source}"
+                        else -> "还没查过"
+                    },
+                    style = TextStyle(
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    maxLines = 3
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            when {
+                state.checking -> StatusPill("查询中", Tone.NEUTRAL)
+                state.error != null -> StatusPill("查不到", Tone.WARN)
+                newer -> StatusPill("有更新", Tone.OK)
+                release != null -> StatusPill("已最新", Tone.OK)
+                else -> StatusPill("未查询", Tone.NEUTRAL)
+            }
+        }
+    }
+}
