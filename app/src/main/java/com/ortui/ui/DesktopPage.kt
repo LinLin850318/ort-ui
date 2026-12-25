@@ -171,7 +171,7 @@ fun DesktopPage(app: OrtApp) {
         scope.launch {
             // x11vnc 起来要一两秒，连不上就重试，最多 30 秒。
             repeat(30) { attempt ->
-                val c = app.desktop.connect()
+                val c = app.desktop.connect(app.desktop.activePort)
                 delay(1000)
                 if (c.state.value is RfbClient.State.Live) return@launch
                 if (attempt == 29) {
@@ -192,7 +192,7 @@ fun DesktopPage(app: OrtApp) {
             // 不用重启桌面、也不会丢掉刚才开着的窗口。
             phase = Phase.STARTING
             note = "看看之前的桌面还在不在…"
-            val probe = app.desktop.connect()
+            val probe = app.desktop.connect(app.desktop.activePort)
             repeat(4) {
                 delay(400)
                 if (probe.state.value is RfbClient.State.Live) {
@@ -212,7 +212,7 @@ fun DesktopPage(app: OrtApp) {
             note = "画面断了，正在重连…"
             repeat(2) { round ->
                 delay(1200L * (round + 1))
-                val c = app.desktop.connect()
+                val c = app.desktop.connect(app.desktop.activePort)
                 delay(900)
                 if (c.state.value is RfbClient.State.Live) {
                     note = null
@@ -392,7 +392,7 @@ fun DesktopPage(app: OrtApp) {
                 onReconnect = {
                     note = "重连中…"
                     scope.launch {
-                        val c = app.desktop.connect()
+                        val c = app.desktop.connect(app.desktop.activePort)
                         delay(1200)
                         if (c.state.value is RfbClient.State.Live) note = null
                         else note = (c.state.value as? RfbClient.State.Failed)?.reason ?: "还是连不上"

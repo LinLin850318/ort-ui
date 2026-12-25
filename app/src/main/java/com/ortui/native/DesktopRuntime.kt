@@ -19,9 +19,20 @@ class DesktopRuntime(private val app: OrtApp) {
     private val _audio = MutableStateFlow<GuestAudio?>(null)
     val audio: StateFlow<GuestAudio?> = _audio.asStateFlow()
 
+    /**
+     * 当前要连哪个端口。桌面是 5900；应用容器各自占一个（6000 起）。
+     * 应用页点「打开画面」时把它改掉，桌面页按这个值连。
+     */
+    @Volatile var activePort: Int = 5900
+
     /** 连到客机的 x11vnc。已连上就直接复用，正在连的也不重复建。 */
-    fun connect(port: Int = 5900): RfbClient {
+    fun connect(port: Int = activePort): RfbClient {
         val current = _client.value
+        if (current != null && port != current.port) {
+            // 换了容器：旧连接先收掉，否则会拿旧画面当新容器的画面。
+            current.close()
+            _client.value = null
+        }
         if (current != null) {
             when (current.state.value) {
                 is RfbClient.State.Live, RfbClient.State.Connecting -> return current

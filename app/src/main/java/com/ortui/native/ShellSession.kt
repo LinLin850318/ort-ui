@@ -25,7 +25,9 @@ class ShellSession(
     private val exe: File,
     private val shareDir: File? = null,
     /** x86_64 客机用的指令转换引擎；null 表示原生 arm64。 */
-    private val engine: File? = null
+    private val engine: File? = null,
+    /** 额外绑定：容器引擎用它把每个应用自己的 /opt、/usr/local、/root、/tmp 挂进去。 */
+    private val extraBinds: List<String> = emptyList()
 ) {
 
     data class Line(val text: String, val kind: Kind = Kind.OUT)
@@ -62,7 +64,7 @@ class ShellSession(
     fun start() {
         if (_running.value) return
         val builder = ProcessBuilder(
-            listOf(exe.absolutePath) + ProotRuntime.command(root, shareDir = shareDir, engine = engine) +
+            listOf(exe.absolutePath) + ProotRuntime.command(root, extraBinds = extraBinds, shareDir = shareDir, engine = engine) +
                 listOf("/bin/sh")
         )
         builder.environment().putAll(ProotRuntime.environment(engine = engine))

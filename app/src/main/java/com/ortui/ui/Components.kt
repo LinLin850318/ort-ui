@@ -56,6 +56,7 @@ import com.itos.coui.theme.CouiTheme
 
 enum class AppTab(val label: String, val code: String, val subtitle: String) {
     DESKTOP("桌面", "DISPLAY", "自研画面链 · 触摸直控"),
+    APPS("应用", "BOX", "一应用一容器 · 可多开"),
     TERMINAL("终端", "SHELL", "本机 arm64 直接执行"),
     SYSTEMS("系统", "ROOTFS", "Linux 用户空间"),
     HOST("宿主", "LINK", "设备能力直通"),
@@ -66,6 +67,7 @@ enum class AppTab(val label: String, val code: String, val subtitle: String) {
 @Composable
 fun AppTab.icon(): ImageVector = when (this) {
     AppTab.DESKTOP -> monitorIcon()
+    AppTab.APPS -> boxIcon()
     AppTab.TERMINAL -> terminalIcon()
     AppTab.SYSTEMS -> boxIcon()
     AppTab.HOST -> linkIcon()

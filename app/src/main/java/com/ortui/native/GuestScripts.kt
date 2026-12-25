@@ -709,6 +709,128 @@ object GuestScripts {
         """.trimIndent()
     )
 
+    /**
+     * 客机里的 `yg-box`：在**指定显示号**上起一套 X 与 VNC，然后拉应用。
+     *
+     * 它不管挂载——`/opt`、`/usr/local`、`/root`、`/tmp` 是 App 侧用 PRoot 的 `-b` 换掉的，
+     * 所以两个容器各有各的显示、各有各的 `/tmp`，互不抢锁文件。这里只负责"这一台怎么亮起来"。
+     */
+    val box: String get() = unescape(
+        """
+        #!/bin/sh
+        # yg-box — 一个应用一个容器：run / stop / status
+        CONF=/etc/yg-desktop.conf
+        LOG=§{YG_LOG:-/var/log}
+        log() { echo "[yg-box] §*"; }
+        has() { command -v "§1" >/dev/null 2>&1; }
+        load_conf() { [ -f "§CONF" ] && . "§CONF"; return 0; }
+
+        # 容器里的 X：优先 Xvnc（X 与 VNC 同进程，少一次拷贝），没有就 Xvfb + x11vnc。
+        start_x_disp() {
+          d="§1"; p="§2"; geom="§{3:-1280x800}"; dpi="§{4:-160}"
+          n="§{d#:}"
+          rm -f "/tmp/.X§{n}-lock" "/tmp/.X11-unix/X§{n}" 2>/dev/null
+          mkdir -p /tmp/.X11-unix 2>/dev/null
+          if has Xvnc; then
+            log "Xvnc :§n rfb :§p"
+            nohup Xvnc ":§n" -geometry "§geom" -depth 24 -dpi "§dpi" \
+              -rfbport "§p" -SecurityTypes None -AlwaysShared -localhost \
+              -nolisten tcp -ac -noreset -CompareFB=2 -FrameRate=30 -ZlibLevel=1 \
+              >"§LOG/yg-box-§p-xvnc.log" 2>&1 &
+            i=0
+            while [ "§i" -lt 60 ]; do
+              [ -S "/tmp/.X11-unix/X§n" ] && return 0
+              sleep 0.25; i=§((i+1))
+            done
+            log "Xvnc 没起来，改走 Xvfb + x11vnc"
+            pkill -f "Xvnc :§n " 2>/dev/null || true
+          fi
+          if ! has Xvfb; then
+            log "没有 Xvfb，也没有 Xvnc：先在「系统」页装桌面组件"
+            return 1
+          fi
+          nohup Xvfb ":§n" -screen 0 "§{geom}x24" -ac -nolisten tcp -noreset -dpi "§dpi" \
+            >"§LOG/yg-box-§p-xvfb.log" 2>&1 &
+          i=0
+          while [ "§i" -lt 40 ]; do
+            [ -S "/tmp/.X11-unix/X§n" ] && break
+            sleep 0.25; i=§((i+1))
+          done
+          [ -S "/tmp/.X11-unix/X§n" ] || { log "Xvfb 没起来"; return 1; }
+          if has x11vnc; then
+            log "x11vnc :§p"
+            nohup x11vnc -display ":§n" -rfbport "§p" -nopw -forever -shared \
+              -noxdamage -noxrecord -noxfixes -norc -noremoteedb -wait 5 -defer 10 -repeat \
+              -encodings "zrle,hextile,copyrect,raw" \
+              >"§LOG/yg-box-§p-vnc.log" 2>&1 &
+            i=0
+            while [ "§i" -lt 40 ]; do
+              grep -q "PORT=§p" "§LOG/yg-box-§p-vnc.log" 2>/dev/null && return 0
+              sleep 0.25; i=§((i+1))
+            done
+            pgrep -f "x11vnc .*-rfbport §p " >/dev/null 2>&1 && return 0
+            log "x11vnc 没起来"
+            return 1
+          fi
+          log "既没有 x11vnc 也没有 Xvnc：装桌面组件"
+          return 1
+        }
+
+        cmd_run() {
+          d="§{1:-21}"; p="§{2:-6000}"
+          shift 2
+          app="§*"
+          load_conf
+          export DISPLAY=":§d"
+          export XDG_RUNTIME_DIR=/tmp/.xdg
+          mkdir -p /tmp/.xdg 2>/dev/null
+          start_x_disp "§d" "§p" "§{YG_GEOM:-1280x800}" "§{YG_DPI:-160}" || return 1
+          wm="§{YG_WM:-}"
+          if [ -n "§wm" ] && has "§wm"; then
+            log "窗口管理器：§wm"
+            nohup "§wm" >"§LOG/yg-box-§p-wm.log" 2>&1 &
+            sleep 0.8
+          fi
+          if [ -z "§app" ]; then
+            log "容器已就绪（没有指定程序）：§DISPLAY → 127.0.0.1:§p"
+            app="§{YG_TERM:-xterm}"
+          fi
+          log "启动：§app"
+          # 前台跑：这个容器会话活着，应用就在；应用退了容器就闲下来（X 还留着，能接回去）。
+          §app
+          rc=§?
+          log "程序退出（code=§rc）；显示仍在 §DISPLAY:§p"
+          return "§rc"
+        }
+
+        cmd_stop() {
+          d="§{1:-21}"; p="§{2:-6000}"
+          n="§{d#:}"
+          pkill -f "x11vnc .*-rfbport §p " 2>/dev/null || true
+          pkill -f "Xvnc :§n " 2>/dev/null || true
+          pkill -f "Xvfb :§n " 2>/dev/null || true
+          rm -f "/tmp/.X§{n}-lock" 2>/dev/null
+          log "容器显示 :§n 已停"
+        }
+
+        cmd_status() {
+          d="§{1:-21}"; p="§{2:-6000}"; n="§{d#:}"
+          echo "显示 :§n · RFB :§p"
+          pgrep -a -f "Xvnc :§n " 2>/dev/null || pgrep -a -f "Xvfb :§n " 2>/dev/null || echo "X：未运行"
+          pgrep -a -f "x11vnc .*-rfbport §p " 2>/dev/null || true
+          [ -S "/tmp/.X11-unix/X§n" ] && echo "X 套接字：在" || echo "X 套接字：不在"
+          echo "PULSE_SERVER=§{PULSE_SERVER:-未设置}"
+        }
+
+        case "§1" in
+          run)    shift; cmd_run "§@" ;;
+          stop)   shift; cmd_stop "§@" ;;
+          status) shift; cmd_status "§@" ;;
+          *) echo "用法: yg-box run <显示号> <RFB端口> [程序] | stop <显示号> <端口> | status <显示号> <端口>" ;;
+        esac
+        """.trimIndent()
+    )
+
     /** 客机里的 `yg`：一行命令直接读手机的电量、位置、剪贴板，或往手机发通知。 */
     val cli: String get() = unescape(
         """

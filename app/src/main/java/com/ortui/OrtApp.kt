@@ -7,6 +7,8 @@ import com.ortui.data.CrashGuard
 import com.ortui.data.DeviceCapabilities
 import com.ortui.data.StorageGuard
 import com.ortui.host.HostBridge
+import com.ortui.native.BoxRuntime
+import com.ortui.native.BoxStore
 import com.ortui.native.DesktopRuntime
 import com.ortui.native.EngineStore
 import com.ortui.native.GuestArch
@@ -48,6 +50,13 @@ class OrtApp : Application() {
     lateinit var engines: EngineStore
         private set
 
+    /** 应用容器：一个应用一个容器，可多开。 */
+    lateinit var boxes: BoxStore
+        private set
+
+    lateinit var boxRuntime: BoxRuntime
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val _session = MutableStateFlow<ShellSession?>(null)
@@ -67,6 +76,8 @@ class OrtApp : Application() {
         PerfProfile.load(this)
 
         rootfs = RootfsStore(this)
+        boxes = BoxStore(this)
+        boxRuntime = BoxRuntime(this)
         engines = EngineStore(this)
         rootfs.engines = engines
         caps = DeviceCapabilities(this)
@@ -111,7 +122,7 @@ class OrtApp : Application() {
      * 这里不做阻塞探测——探测会挂在 UI 线程上；改成"先上 Box64，真挂了自动退回 qemu 并记住"，
      * 见 [startGuest] 里的 onEnd 判断。
      */
-    private fun engineFor(dir: File, arch: String): File? {
+    fun engineFor(dir: File, arch: String): File? {
         val qemu = engines.binary(arch)
         if (arch != GuestArch.X86_64) return qemu
         val box = engines.box64() ?: return qemu

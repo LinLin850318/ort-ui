@@ -92,6 +92,10 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.fillMaxSize()) {
                                     when (current) {
                                         AppTab.DESKTOP -> DesktopPage(app)
+                                        AppTab.APPS -> BoxPage(app) { _ ->
+                                            // 打开哪个容器的画面：DesktopRuntime 记端口，桌面页照它连。
+                                            tabIndex = AppTab.DESKTOP.ordinal
+                                        }
                                         AppTab.TERMINAL -> TerminalPage(app)
                                         AppTab.SYSTEMS -> RootfsPage(app)
                                         AppTab.HOST -> HostPage(app)

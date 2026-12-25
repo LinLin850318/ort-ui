@@ -35,7 +35,7 @@ import kotlin.math.min
  */
 class RfbClient(
     private val host: String = "127.0.0.1",
-    private val port: Int = 5900,
+    val port: Int = 5900,
     /** 是否尝试 ContinuousUpdates（服务端有变化就推，不用每帧一问一答）。 */
     private val lowLatency: Boolean = true
 ) {
