@@ -184,6 +184,15 @@ class OrtApp : Application() {
         return fresh
     }
 
+    /**
+     * 把某个容器的会话接到「终端」页看输出：只换引用，不停这个会话——
+     * 容器的生命周期归「应用」页管，终端只是旁观，不能一进终端就把应用掐了。
+     */
+    fun attachSession(s: ShellSession) {
+        if (_session.value === s) return
+        _session.value = s
+    }
+
     fun stopGuest() {
         _session.value?.stop()
         _session.value = null

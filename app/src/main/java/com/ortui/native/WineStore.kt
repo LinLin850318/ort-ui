@@ -90,8 +90,10 @@ class WineStore(private val app: OrtApp) {
             val text = session.lines.value.joinToString("\n") { it.text }
             _status.value = _status.value + (baseId to when {
                 text.contains("[yg-wine] == 底座就绪 ==") -> "可用"
-                text.contains("换 Debian") || text.contains("只有 arm64") -> "这套系统不支持（要 Debian/Ubuntu）"
-                text.contains("没装上 wine") -> "装不上（源里没有 amd64 包）"
+                text.contains("这个系统没有 apt") -> "这套系统没有 apt（要 Debian/Ubuntu）"
+                text.contains("跑不动") -> "装上了但起不来（缺 x86_64 库）"
+                text.contains("还是没拿到 wine") -> "装不上（没取到 amd64 wine）"
+                text.contains("缺 box64") -> "缺 box64 引擎"
                 else -> "失败（看日志）"
             })
             say("底座流程结束：${_status.value[baseId]}")
@@ -107,6 +109,24 @@ class WineStore(private val app: OrtApp) {
         session.send("/usr/local/bin/yg-wine setup; echo __YG_WINE_DONE__")
         say("开始装 Wine 底座（下载约 200–400 MB，慢是正常的）")
         return session
+    }
+
+    /**
+     * 不看内存看磁盘：底座其实装在客机里（`/usr/local/share/yg-wine/status`），
+     * 应用重启后这里读一眼就知道装没装过，不用再等一次 200 MB 的安装。
+     */
+    fun probe(baseId: String) {
+        if (_status.value[baseId] == "安装中") return
+        val base = app.rootfs.dirOf(baseId)
+        if (!File(base, "bin/sh").exists()) return
+        val f = File(base, "usr/local/share/yg-wine/status")
+        val state = when {
+            !f.isFile -> "未安装"
+            f.readText().contains("ready") -> "可用"
+            f.readText().contains("failed") -> "上次没装上"
+            else -> "未安装"
+        }
+        _status.value = _status.value + (baseId to state)
     }
 
     fun attach(baseId: String): ShellSession? = sessions[baseId]

@@ -344,3 +344,12 @@ NDK 27.2 + cmake：
 - `WineStore`：`stageBox64` → `yg-wine setup` → 状态机（idle/installing/ready/unsupported/failed），日志逐行镜像。
 - `BoxStore` 的 Windows 模板改为「依赖底座 + 每容器独立前缀」，`BoxRuntime` 叠加 `wine→/opt/wine-prefix` 绑定。
 - `BoxPage`：底座状态卡 + SAF 选 exe + 建容器后自动把 exe 拷入容器 `/opt`。
+
+## vc154 · 落地细节
+
+- `GuestScripts.wine`：`prepare_env` / `wine_elf` / `wine_dllpath` / `box64_bin` / `is_elf` 五个探测函数，`fetch_unpack` 拉 pool 索引取同版本 deb，`cmd_setup` 三级兜底 + `wine --version` 实测判定，`exec` 子命令给容器内脚本用。
+- `GuestScripts.box`：新增 `fetch` 子命令，退出码 127/126 直译。
+- `BoxStore.Box.extra`：容器级自定义安装前奏，持久化在 `index.json`。
+- `BoxRuntime`：`portBusy`（真实 connect 探测）+ `ensureFree`（顺延并回写）+ `clone`（目录拷贝）+ `copyTree` + 前台服务保活 + `/mnt/yg-share` 绑定。
+- `WineStore.probe`：磁盘优先的状态恢复；状态文案与 `yg-wine` 输出逐条对齐。
+- `BoxPage`：底座卡（探针 + 安装 + 看状态 + 日志）、SAF 选 exe、链接直装、克隆/进终端、Windows 模板与底座状态联动。

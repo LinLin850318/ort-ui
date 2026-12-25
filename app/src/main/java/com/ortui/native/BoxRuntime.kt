@@ -45,19 +45,52 @@ class BoxRuntime(private val app: OrtApp) {
             // Wine 前缀固定在容器里，显得像 C 盘；没有这个目录也无害。
             "${dir.absolutePath}/wine:/opt/wine-prefix"
         )
+        // 手机上的共享目录：容器里能直接读到用户放进去的文件（导出、拷 exe 都走这里）。
+        val share = File(app.filesDir, "share").apply { mkdirs() }
+        list += "${share.absolutePath}:/mnt/yg-share"
         File(base, "tmp/yg-pulse.sock").takeIf { it.exists() }?.let {
             list += "${it.absolutePath}:/tmp/yg-pulse.sock"
         }
         return list
     }
 
+    // ---- 端口与显示号的真实避让 ----
+    // 只按索引避开"别的容器登记过的号"是不够的：容器是异步起的，Xvnc 起来要几百毫秒，
+    // 上一台还没退干净时端口仍旧被占。这里直接去连一下，连得上就当它被占，换下一个号。
+
+    private fun portBusy(port: Int): Boolean = runCatching {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", port), 200) }
+        true
+    }.getOrDefault(false)
+
+    /** 给容器找一组真能用的（显示号, 端口）；冲突就顺延，并把新号码写回索引。 */
+    private fun ensureFree(box: BoxStore.Box, base: File): BoxStore.Box {
+        // 正在跑的容器登记过的端口也算占用——它可能刚起、还没来得及 listen。
+        val runningPorts = sessions.keys.mapNotNull { id ->
+            app.boxes.boxes.value.firstOrNull { it.id == id }?.rfbPort
+        }.toSet()
+        var port = box.rfbPort
+        var n = 0
+        while (n < 64 && (runningPorts.contains(port) || portBusy(port))) {
+            port++
+            n++
+        }
+        if (port == box.rfbPort) return box
+        val moved = box.copy(rfbPort = port, display = 21 + (port - 6000))
+        app.boxes.update(moved)
+        say("端口 ${box.rfbPort} 被占，${box.name} 改到 :${moved.display} · ${moved.rfbPort}")
+        return moved
+    }
+
     /**
      * 起容器。`install = true` 表示这次是"装应用"，否则是"跑应用"。
      * 两条都走同一条会话——装完直接把程序拉起来，用户不用点第二次。
      */
-    fun start(box: BoxStore.Box, install: Boolean = false): ShellSession? {
-        if (sessions.containsKey(box.id)) return sessions[box.id]
-        val base = app.rootfs.dirOf(box.baseId)
+    fun start(boxIn: BoxStore.Box, install: Boolean = false): ShellSession? {
+        if (sessions.containsKey(boxIn.id)) return sessions[boxIn.id]
+        val baseDir = app.rootfs.dirOf(boxIn.baseId)
+        val box = ensureFree(boxIn, baseDir)
+        val base = baseDir
         if (!File(base, "bin/sh").exists()) {
             say("底座系统不在：${box.baseId}，先到「系统」页装一套")
             return null
@@ -82,6 +115,10 @@ class BoxRuntime(private val app: OrtApp) {
         session.onEnd = {
             sessions.remove(box.id)
             _running.value = sessions.keys.toSet()
+            // 一张卡片都没剩下、桌面也没在跑，才把前台服务收掉。
+            if (sessions.isEmpty() && app.session.value?.running?.value != true) {
+                runCatching { GuestSessionService.stop(app) }
+            }
         }
         session.start()
         sessions[box.id] = session
@@ -103,6 +140,8 @@ class BoxRuntime(private val app: OrtApp) {
                     "/usr/local/bin/yg-box run ${box.display} ${box.rfbPort} ${shellQuote(box.command)}"
             )
         }
+        // 容器同样要保活：屏幕一黑就冻住，等于白装。
+        runCatching { GuestSessionService.start(app, "容器：${box.name}") }
         say("容器 ${box.name} 已启动（显示 :${box.display} · 端口 ${box.rfbPort}）")
         return session
     }
@@ -128,6 +167,7 @@ class BoxRuntime(private val app: OrtApp) {
             |  return 1
             |}
             |echo "== 安装 ${box.name} =="
+            |${box.extra.ifBlank { ":" }}
             |$body
             |""".trimMargin()
     }
@@ -147,6 +187,59 @@ class BoxRuntime(private val app: OrtApp) {
     }
 
     fun sessionOf(id: String): ShellSession? = sessions[id]
+
+    /**
+     * 克隆一个容器：opt / home / wine 三份拷过去，端口显示号重新分配。
+     * 用途很直接——同一套软件要开两份（两个文档、两个工程）时，不必再装一遍。
+     */
+    fun clone(src: BoxStore.Box, newName: String): BoxStore.Box? {
+        if (isRunning(src.id)) {
+            say("先停掉 ${src.name} 再克隆：运行中的目录拷出来是脏的")
+            return null
+        }
+        val created = app.boxes.create(newName, src.kind, src.baseId, null)
+        val updated = created.copy(
+            template = src.template,
+            command = src.command,
+            stage = src.stage
+        )
+        app.boxes.update(updated)
+        val from = app.boxes.dirOf(src.id)
+        val to = app.boxes.dirOf(updated.id)
+        var bytes = 0L
+        listOf("opt", "home", "wine").forEach { sub ->
+            bytes += copyTree(File(from, sub), File(to, sub))
+        }
+        say("已克隆 ${src.name} → ${newName}（${bytes / 1024 / 1024} MB，:${updated.display}）")
+        return updated
+    }
+
+    private fun copyTree(from: File, to: File): Long {
+        if (!from.exists()) return 0L
+        if (from.isFile) {
+            return runCatching {
+                to.parentFile?.mkdirs()
+                from.copyTo(to, overwrite = true)
+                to.length()
+            }.getOrDefault(0L)
+        }
+        to.mkdirs()
+        var sum = 0L
+        from.listFiles()?.forEach { child ->
+            sum += copyTree(child, File(to, child.name))
+        }
+        return sum
+    }
+
+    /** 容器里这个程序在不在：给界面判断"装好了没"用，不猜。 */
+    fun hasApp(box: BoxStore.Box): Boolean {
+        val dir = app.boxes.dirOf(box.id)
+        val exe = box.command.trim().substringBefore(' ').substringAfterLast('/')
+        if (exe.isEmpty()) return false
+        return File(dir, "opt/$exe").exists() ||
+            File(dir, "usrlocal/bin/$exe").exists() ||
+            (box.kind == BoxStore.Kind.WINDOWS && File(dir, "wine/drive_c").exists())
+    }
 
     private fun shellQuote(text: String): String =
         "'" + text.replace("'", "'\\''") + "'"

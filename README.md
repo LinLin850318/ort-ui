@@ -399,3 +399,17 @@ yg-desktop status                        # 回显「显示后端：xvnc（偏好
 - **容器化**：每个 Windows 应用一个 box，`BoxRuntime` 把 `opt→/opt`、`home→/root`、`tmp→/tmp`、`wine→/opt/wine-prefix` 私绑，前缀即它的 C 盘，注册表互不影响，可同时多开。
 - **UI**：`BoxPage` 新增「Wine 底座」卡（状态 chip + 装底座 + 看状态 + 最近 4 行日志），Windows 模板改为「选一个 .exe → 建容器 → 装进容器」，挑的 exe 经 SAF 拷到应用私有 `wine-inbox` 再落到容器 `/opt/<name>.exe`，启动命令按文件名生成。
 - **口径**：链路是 exe → Wine(amd64) → Box64 重编译 → arm64 CPU，属用户态翻译。2D 办公类可干活，三维重负载会掉帧；**该链路未在真机验证**，首次使用请以 `yg-wine status` 的实际输出为准。
+
+## vc154 · Wine 底座可落地 + 容器多开实战化
+
+- **底座兜底路**：`yg-wine setup` 变成三级：① apt 开 amd64 多架构装 `wine64:amd64 + libwine:amd64`；② 装不上就 `fetch_unpack`——直接从阿里云/中科大/清华/deb.debian.org 的 `pool/main/w/wine/` 索引里挑最新的 `wine64_*_amd64.deb` 与同版本 `libwine_*_amd64.deb`，用 `dpkg-deb -x` 摊到 `/opt/wine-amd64`，绕开 dpkg 的多架构开关；③ 都不行时提示把 WineHQ 的 amd64 包摊进 `/opt/wine-amd64`，`status` 会认。
+- **诚实判定**：装完必跑 `wine --version`；出现 `error while loading shared libraries` 就写 `broken` 并直说"缺 x86_64 的系统库"，不再把"装上了但起不来"说成可用。五态：可用 / 装上了但起不来 / 这套系统没有 apt / 装不上 / 缺 box64。
+- **环境自解析**：`prepare_env` 自动定位 wine 主程序（`/usr/lib/wine`、`/usr/bin`、`/opt/wine-amd64/*` 全树找 ELF）、`WINEDLLPATH`（找 `x86_64-windows` 目录）、`LD_LIBRARY_PATH`（拼 amd64 库目录），不靠写死路径。
+- **底座状态持久化**：`WineStore.probe` 读客机 `/usr/local/share/yg-wine/status`，重开应用不会把装好的底座显示成「未安装」。
+- **端口真实避让**：`BoxRuntime.ensureFree` 起容器前真的去连 `127.0.0.1:port`，连得上就顺延并回写索引，同时把运行中容器登记的端口也算占用——多开第三个、第四个不会再抢端口。
+- **容器克隆**：`clone` 拷 `opt/home/wine` 三份目录，端口重新分配，同一套软件开两份不用重装。
+- **从链接装**：`yg-box fetch <url> <dest>`（客机内 curl/wget 下载）+ 容器的 `extra` 前奏字段 + 界面「从链接下 exe」，可以直接贴直链装，取不到把真实报错写进日志。
+- **共享目录**：每个容器都挂了 `/mnt/yg-share`（应用私有 share 目录），设备上的文件能直接给 PC 程序打开。
+- **保活**：容器起来也挂前台服务（`容器：<名字>`），屏幕黑了不会被冻；最后一张卡停了才收服务。
+- **应用清单 +6**：Thunderbird、Kdenlive、Audacity、FileZilla、Okular、Xarchiver。
+- **退出码直译**：`yg-box` 把 127 说成"没找到这个程序，先装进容器"、126 说成"权限或架构不对"。

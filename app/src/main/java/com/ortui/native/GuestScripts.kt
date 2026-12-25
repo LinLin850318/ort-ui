@@ -799,8 +799,33 @@ object GuestScripts {
           # 前台跑：这个容器会话活着，应用就在；应用退了容器就闲下来（X 还留着，能接回去）。
           §app
           rc=§?
-          log "程序退出（code=§rc）；显示仍在 §DISPLAY:§p"
+          case "§rc" in
+            127) log "没找到这个程序（code=127）：先点「装进容器」把它装上" ;;
+            126) log "程序不可执行（code=126）：权限或架构不对（x86 程序要走 box64）" ;;
+            0)   log "程序正常退出；显示仍在 §DISPLAY:§p" ;;
+            *)   log "程序退出（code=§rc）；显示仍在 §DISPLAY:§p" ;;
+          esac
+          # 程序退了不等于容器废了：X 还留着，再点「启动并打开」能接回去。
           return "§rc"
+        }
+
+        # 从链接下安装包到容器里：源地址不猜，下不来就明说，别装半截。
+        cmd_fetch() {
+          url="§1"; dest="§2"
+          [ -n "§url" ] || { log "用法：yg-box fetch <url> <落到哪儿>"; return 2; }
+          [ -n "§dest" ] || dest="/opt/§(basename "§url")"
+          mkdir -p "§(dirname "§dest")" 2>/dev/null || true
+          log "下载：§url → §dest"
+          if has curl; then
+            curl -fL --retry 2 --max-time 1800 -o "§dest" "§url" || { log "下载失败"; return 3; }
+          elif has wget; then
+            wget -O "§dest" "§url" || { log "下载失败"; return 3; }
+          else
+            log "客机里没有 curl / wget：先去系统页装 curl"
+            return 3
+          fi
+          sz="§(wc -c < "§dest" 2>/dev/null || echo 0)"
+          log "下载完成：§dest（§sz 字节）"
         }
 
         cmd_stop() {
@@ -826,7 +851,8 @@ object GuestScripts {
           run)    shift; cmd_run "§@" ;;
           stop)   shift; cmd_stop "§@" ;;
           status) shift; cmd_status "§@" ;;
-          *) echo "用法: yg-box run <显示号> <RFB端口> [程序] | stop <显示号> <端口> | status <显示号> <端口>" ;;
+          fetch)  shift; cmd_fetch "§@" ;;
+          *) echo "用法: yg-box run <显示号> <RFB端口> [程序] | stop <显示号> <端口> | status <显示号> <端口> | fetch <url> [落到哪儿]" ;;
         esac
         """.trimIndent()
     )
@@ -844,114 +870,195 @@ object GuestScripts {
     val wine: String get() = unescape(
         """
         #!/bin/sh
-        # yg-wine — Wine 底座：setup / status / prefix / run
+        # yg-wine — Wine 底座：setup / status / prefix / run / exec / fetch
         STATE=/usr/local/share/yg-wine
         LOG=/var/log/yg-wine.log
         WINE_ROOT=/opt/wine-amd64
         mkdir -p "§STATE" /var/log 2>/dev/null
         log() { echo "[yg-wine] §*"; echo "[yg-wine] §*" >> "§LOG"; }
         has() { command -v "§1" >/dev/null 2>&1; }
-        arch_ok() { dpkg --print-foreign-architectures 2>/dev/null | grep -qx amd64; }
 
-        # box64 是这一整套的地基：没有它，amd64 的 wine 连一条指令都执行不了。
-        check_box64() {
-          if has box64; then echo "box64：§(command -v box64)"; return 0; fi
-          if [ -x /usr/local/bin/box64 ]; then echo "box64：/usr/local/bin/box64"; return 0; fi
-          echo "box64：缺失（应用会把内置引擎拷到 /usr/local/bin/box64）"
+        box64_bin() {
+          if has box64; then command -v box64; return 0; fi
+          [ -x /usr/local/bin/box64 ] && { echo /usr/local/bin/box64; return 0; }
           return 1
         }
 
-        wine_bin() {
-          for c in wine64 wine; do
-            if has "§c"; then echo "§c"; return 0; fi
+        is_elf() {
+          [ -f "§1" ] || return 1
+          head -c 4 "§1" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n' | grep -qi '^7f454c46'
+        }
+
+        # amd64 的 wine 主程序：apt 装的在 /usr/lib 或 /usr/bin，手工摊开的在 WINE_ROOT 里。
+        wine_elf() {
+          for f in /usr/lib/wine/wine64 /usr/lib/x86_64-linux-gnu/wine/wine64 /usr/bin/wine64 \
+                   "§WINE_ROOT/usr/lib/wine/wine64" "§WINE_ROOT/usr/lib/x86_64-linux-gnu/wine/wine64" \
+                   "§WINE_ROOT/bin/wine64" "§WINE_ROOT/bin/wine"; do
+            if is_elf "§f"; then echo "§f"; return 0; fi
           done
-          for f in /usr/lib/wine/wine64 /usr/lib/x86_64-linux-gnu/wine/wine64 /opt/wine-amd64/bin/wine; do
-            [ -x "§f" ] && { echo "§f"; return 0; }
+          if [ -d "§WINE_ROOT" ]; then
+            for f in §(find "§WINE_ROOT" -type f \( -name wine64 -o -name wine \) 2>/dev/null | head -20); do
+              if is_elf "§f"; then echo "§f"; return 0; fi
+            done
+          fi
+          return 1
+        }
+
+        wine_dllpath() {
+          for d in /usr/lib/x86_64-linux-gnu/wine "§WINE_ROOT/usr/lib/x86_64-linux-gnu/wine" \
+                   /usr/lib/wine "§WINE_ROOT/usr/lib/wine" "§WINE_ROOT/lib/wine"; do
+            if [ -d "§d/x86_64-windows" ] || [ -d "§d/x86_64-unix" ]; then echo "§d"; return 0; fi
           done
           return 1
+        }
+
+        # 把 amd64 的库目录挂进 LD_LIBRARY_PATH：box64 认这个变量给 x86_64 的 .so 找路。
+        prepare_env() {
+          W_ELF="§(wine_elf)" || { log "没有 wine 主程序"; return 3; }
+          W_BOX="§(box64_bin)" || { log "没有 box64（应用会把内置引擎拷到 /usr/local/bin/box64）"; return 2; }
+          W_DLL="§(wine_dllpath)" || W_DLL=""
+          lp=""
+          for d in /usr/lib/x86_64-linux-gnu "§WINE_ROOT/usr/lib/x86_64-linux-gnu" \
+                   "§WINE_ROOT/lib" "§WINE_ROOT/lib64" "§WINE_ROOT/usr/lib"; do
+            [ -d "§d" ] && lp="§lp§d:"
+          done
+          [ -n "§lp" ] && LD_LIBRARY_PATH="§lp§LD_LIBRARY_PATH"
+          export LD_LIBRARY_PATH
+          [ -n "§W_DLL" ] && { WINEDLLPATH="§W_DLL"; export WINEDLLPATH; }
+          WINEDEBUG="§{WINEDEBUG:--all}"; export WINEDEBUG
+          WINEDLLOVERRIDES="§{WINEDLLOVERRIDES:-mscoree,mshtml=}"; export WINEDLLOVERRIDES
+          # Box64 这三档是"不崩"和"不慢"之间的折中：大基本块提速、强内存序保兼容。
+          BOX64_DYNAREC=1; BOX64_DYNAREC_BIGBLOCK=3; BOX64_DYNAREC_STRONGMEM=1
+          BOX64_NOBANNER=1; BOX64_LOG=0
+          export BOX64_DYNAREC BOX64_DYNAREC_BIGBLOCK BOX64_DYNAREC_STRONGMEM BOX64_NOBANNER BOX64_LOG
+          return 0
+        }
+
+        wine_do() {
+          prepare_env || return §?
+          "§W_BOX" "§W_ELF" "§@"
+        }
+
+        mirrors() {
+          echo "https://mirrors.aliyun.com/debian"
+          echo "https://mirrors.ustc.edu.cn/debian"
+          echo "https://mirrors.tuna.tsinghua.edu.cn/debian"
+          echo "https://deb.debian.org/debian"
+        }
+
+        dl() {
+          if has curl; then curl -fsSL --retry 2 --max-time 600 -o "§2" "§1" 2>>"§LOG"
+          elif has wget; then wget -q -T 120 -O "§2" "§1" 2>>"§LOG"
+          else log "既没有 curl 也没有 wget"; return 127; fi
+        }
+
+        # 兜底路：绕过 dpkg 多架构，直接从镜像站 pool 里取 wine64 / libwine 的 deb 摊到 /opt/wine-amd64。
+        # 只要本机有 x86_64 的 glibc（Debian/Ubuntu 底座通常有），这条路就能把 wine 立起来。
+        fetch_unpack() {
+          work=/var/tmp/yg-wine
+          mkdir -p "§work"
+          has dpkg-deb || { log "没有 dpkg-deb，解不了 deb"; return 4; }
+          for m in §(mirrors); do
+            log "试镜像：§m"
+            dl "§m/pool/main/w/wine/" "§work/index.html" || continue
+            [ -s "§work/index.html" ] || continue
+            v="§(grep -o 'wine64_[^"<>]*_amd64\.deb' "§work/index.html" \
+              | sed 's/^wine64_//; s/_amd64\.deb§//' | sort -uV 2>/dev/null | tail -1)"
+            [ -n "§v" ] || v="§(grep -o 'wine64_[^"<>]*_amd64\.deb' "§work/index.html" \
+              | sed 's/^wine64_//; s/_amd64\.deb§//' | sort -u | tail -1)"
+            [ -n "§v" ] || { log "索引里没有 amd64 的 wine64"; continue; }
+            ok=1
+            for p in "wine64_§{v}_amd64.deb" "libwine_§{v}_amd64.deb"; do
+              dl "§m/pool/main/w/wine/§p" "§work/§p" || { log "取不到 §p"; ok=0; break; }
+            done
+            [ "§ok" = 1 ] || continue
+            for p in "§work/wine64_§{v}_amd64.deb" "§work/libwine_§{v}_amd64.deb"; do
+              dpkg-deb -x "§p" "§WINE_ROOT" >>"§LOG" 2>&1 || log "解包失败：§p"
+            done
+            echo "wine_source=deb:§m" >> "§STATE/status"
+            log "已把 wine §v 摊到 §WINE_ROOT"
+            return 0
+          done
+          return 3
         }
 
         cmd_setup() {
           log "== Wine 底座安装开始 =="
-          if ! check_box64; then
-            log "先放 box64 到 /usr/local/bin/box64 再跑我"
-            return 2
-          fi
-          k=""
-          if command -v apt-get >/dev/null 2>&1; then k=apt
-          elif command -v dnf >/dev/null 2>&1; then k=dnf
-          elif command -v apk >/dev/null 2>&1; then k=apk
-          fi
-          case "§k" in
-            apt)
-              log "开启 amd64 多架构（只为了让 apt 认得 wine64:amd64）"
-              dpkg --add-architecture amd64 2>/dev/null || true
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get -o APT::Sandbox::User=root update >/dev/null 2>&1 || log "apt update 有告警，继续"
-              log "装 wine64:amd64 + libwine:amd64（约 200–400 MB，慢是正常的）"
+          : > "§STATE/status" 2>/dev/null
+          box64_bin >/dev/null || { log "缺 box64，先让应用把内置引擎放进来"; return 2; }
+          log "box64：§(box64_bin)"
+          if wine_elf >/dev/null; then
+            log "已经有 wine：§(wine_elf)"
+          else
+            if has apt-get; then
+              log "开 amd64 多架构，装 wine64:amd64 + libwine:amd64（约 200–400 MB，慢是正常的）"
+              dpkg --add-architecture amd64 >/dev/null 2>&1 || log "dpkg 不让加多架构，稍后走兜底"
+              DEBIAN_FRONTEND=noninteractive
+              export DEBIAN_FRONTEND
+              apt-get -o APT::Sandbox::User=root update >>"§LOG" 2>&1 || log "apt update 有告警，继续"
               apt-get -o APT::Sandbox::User=root install -y --no-install-recommends \
-                wine64:amd64 libwine:amd64 fontconfig:amd64 libfreetype6:amd64 >>"§LOG" 2>&1 \
-                || log "第一次装失败，去掉 fontconfig 重试"
-              if ! wine_bin >/dev/null; then
-                apt-get -o APT::Sandbox::User=root install -y --no-install-recommends \
-                  wine64:amd64 libwine:amd64 >>"§LOG" 2>&1 || true
-              fi ;;
-            dnf)
-              log "Fedora/Rocky 的 wine 只有 arm64 版，跑不了 x86_64 的 exe"
-              log "这里的做法是：装 arm64 wine 做壳没用，需要 amd64 的 libwine —— 换 Debian/Ubuntu 底座"
-              return 4 ;;
-            apk)
-              log "Alpine 没有官方 wine 包，换 Debian/Ubuntu 底座"
-              return 4 ;;
-            *)
-              log "这个系统没有 apt/dnf/apk"
-              return 4 ;;
-          esac
-          if ! wine_bin >/dev/null; then
-            log "没装上 wine：多半是源里没有 amd64 包，或 dpkg 在这个环境里不让加多架构"
-            echo "failed" > "§STATE/status"
+                wine64:amd64 libwine:amd64 >>"§LOG" 2>&1 || log "apt 没装上，改直接取包"
+            else
+              log "这个系统没有 apt：§(. /etc/os-release 2>/dev/null; echo §{PRETTY_NAME:-unknown})"
+            fi
+            wine_elf >/dev/null || { log "走兜底：直接从镜像站取 amd64 的 wine deb"; fetch_unpack || true; }
+          fi
+          if ! wine_elf >/dev/null; then
+            echo "failed" >> "§STATE/status"
+            log "还是没拿到 wine。三条路都堵住时，把 WineHQ 的 amd64 包摊开丢进 §WINE_ROOT 再来一次，status 会认它"
             return 3
           fi
-          echo "wine=§(wine_bin)" > "§STATE/status"
-          echo "box64=§(command -v box64 || echo /usr/local/bin/box64)" >> "§STATE/status"
-          log "验证：§(box64 "§(wine_bin)" --version 2>&1 | head -2 | tr '\n' ' ')"
+          out="§(wine_do --version 2>&1 | head -3 | tr '\n' ' ')"
+          log "验证：§out"
+          case "§out" in
+            *"error while loading"*|*"cannot open shared object"*|"")
+              echo "broken" >> "§STATE/status"
+              log "wine 立起来了但跑不动：缺 x86_64 的系统库（libc6 等）。在 Debian/Ubuntu 上让它走多架构那条路最稳"
+              return 5 ;;
+          esac
+          {
+            echo "wine=§(wine_elf)"
+            echo "box64=§(box64_bin)"
+            echo "dllpath=§(wine_dllpath || echo none)"
+          } >> "§STATE/status"
           echo "ready" >> "§STATE/status"
           log "== 底座就绪 =="
           return 0
         }
 
         cmd_status() {
-          echo "系统：§(. /etc/os-release 2>/dev/null; echo "§{PRETTY_NAME:-unknown}")"
-          check_box64 || true
-          w="§(wine_bin || true)"
-          [ -n "§w" ] && echo "wine：§w" || echo "wine：未安装"
+          echo "系统：§(. /etc/os-release 2>/dev/null; echo §{PRETTY_NAME:-unknown})"
+          if box64_bin >/dev/null; then echo "box64：§(box64_bin)"; else echo "box64：缺失"; fi
+          if wine_elf >/dev/null; then echo "wine：§(wine_elf)"; else echo "wine：未安装"; fi
+          if wine_dllpath >/dev/null; then echo "dll：§(wine_dllpath)"; else echo "dll：未找到（wine 的自带 dll 目录）"; fi
           [ -f "§STATE/status" ] && { echo "--- 记录 ---"; cat "§STATE/status"; }
-          [ -f "§LOG" ] && { echo "--- 日志尾 ---"; tail -5 "§LOG"; }
+          [ -f "§LOG" ] && { echo "--- 日志尾 ---"; tail -6 "§LOG"; }
         }
 
         # 每个 Windows 应用一个前缀：相当于它自己的一台 C 盘，注册表互不影响。
         cmd_prefix() {
           d="§{1:-/opt/wine-prefix}"
-          w="§(wine_bin)" || { log "没有 wine，先 yg-wine setup"; return 3; }
-          export WINEPREFIX="§d"
-          export WINEDEBUG=-all
+          prepare_env || return §?
+          WINEPREFIX="§d"; export WINEPREFIX
           mkdir -p "§d"
           log "初始化前缀：§d"
-          box64 "§w" wineboot -i >>"§LOG" 2>&1 || true
-          box64 "§w" wineboot -u >>"§LOG" 2>&1 || true
+          "§W_BOX" "§W_ELF" wineboot -i >>"§LOG" 2>&1 || log "wineboot -i 有报错（前缀也可能可用）"
+          "§W_BOX" "§W_ELF" wineboot -u >>"§LOG" 2>&1 || true
+          # 面板里最常见的两件事：字号和中文。设不上不影响跑。
+          "§W_BOX" "§W_ELF" reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD /d 120 /f >>"§LOG" 2>&1 || true
           log "前缀完成：§d"
         }
 
         cmd_run() {
-          d="§{1:-/opt/wine-prefix}"; shift 2>/dev/null || true
-          exe="§1"; shift 2>/dev/null || true
-          w="§(wine_bin)" || { log "没有 wine，先 yg-wine setup"; return 3; }
-          export WINEPREFIX="§d" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
-          # Box64 的几档：大基本块 + 强内存序保兼容。这组值是"不崩"和"不慢"之间的折中。
-          export BOX64_DYNAREC=1 BOX64_DYNAREC_BIGBLOCK=3 BOX64_DYNAREC_STRONGMEM=1
-          export BOX64_NOBANNER=1 BOX64_LOG=0 BOX64_NOPULSE=0
+          d="§{1:-/opt/wine-prefix}"
+          shift 2>/dev/null || true
+          exe="§1"
+          shift 2>/dev/null || true
+          prepare_env || return §?
+          WINEPREFIX="§d"; export WINEPREFIX
+          [ -z "§exe" ] && { log "没给 exe：yg-wine run <前缀> <exe>"; return 2; }
           log "启动：§exe"
-          box64 "§w" "§exe" "§@"
+          "§W_BOX" "§W_ELF" "§exe" "§@"
         }
 
         case "§1" in
@@ -959,7 +1066,9 @@ object GuestScripts {
           status) cmd_status ;;
           prefix) shift; cmd_prefix "§@" ;;
           run)    shift; cmd_run "§@" ;;
-          *) echo "用法: yg-wine setup | status | prefix <目录> | run <前缀> <exe> [参数]" ;;
+          exec)   shift; wine_do "§@" ;;
+          fetch)  fetch_unpack ;;
+          *) echo "用法: yg-wine setup | status | prefix <目录> | run <前缀> <exe> [参数] | exec <wine参数> | fetch" ;;
         esac
         """.trimIndent()
     )

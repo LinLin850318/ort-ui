@@ -147,6 +147,33 @@ fun BoxPage(app: OrtApp, onOpenDesktop: (Int) -> Unit) {
                         }
                     }
                     Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // 克隆：同一套软件要开两份时不用重装一遍（拷 opt/home/wine 三份目录）。
+                        BoxTag("克隆一份") {
+                            if (isRunning) {
+                                note = "先停掉 ${box.name} 再克隆"
+                            } else {
+                                scope.launch {
+                                    note = "正在克隆 ${box.name}…"
+                                    val c = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        app.boxRuntime.clone(box, box.name + " 副本")
+                                    }
+                                    note = if (c == null) "克隆没成功，看日志" else "克隆好了：${c.name}（:${c.display}）"
+                                }
+                            }
+                        }
+                        BoxTag("进终端") {
+                            app.boxRuntime.start(box, install = false)
+                            scope.launch {
+                                delay(600)
+                                app.boxRuntime.sessionOf(box.id)?.let { s2 ->
+                                    note = "终端已接到 ${box.name}，到「终端」页看输出"
+                                    app.attachSession(s2)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                     BasicText(
                         "删除容器",
                         Modifier
@@ -202,6 +229,10 @@ fun BoxPage(app: OrtApp, onOpenDesktop: (Int) -> Unit) {
         val wineBusy by app.wine.busy.collectAsState()
         val wineLog by app.wine.log.collectAsState()
         val baseState = wineStatus[baseId] ?: "未安装"
+        // 进页面先按磁盘实际情况探一次：装过的底座不该显示成"未安装"。
+        androidx.compose.runtime.LaunchedEffect(baseId) {
+            if (baseId.isNotEmpty()) app.wine.probe(baseId)
+        }
         GlassPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -334,6 +365,59 @@ fun BoxPage(app: OrtApp, onOpenDesktop: (Int) -> Unit) {
             }
         }
 
+        // 没有本地 exe 时，给个链接也行：容器里用 curl 取，取不到会把真实报错写进日志。
+        Spacer(Modifier.height(8.dp))
+        var dlUrl by remember { mutableStateOf("") }
+        var dlName by remember { mutableStateOf("") }
+        GlassPanel(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                BasicText(
+                    "从链接下 exe",
+                    style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                )
+                Spacer(Modifier.height(4.dp))
+                BasicText(
+                    "填安装包的直链（.exe / .msi），建容器时由客机里的 curl 下到 /opt，再交给 Wine。",
+                    style = TextStyle(color = TextMuted, fontSize = 11.sp, lineHeight = 17.sp)
+                )
+                Spacer(Modifier.height(6.dp))
+                UrlField(dlUrl, "https://…/setup.exe") { dlUrl = it }
+                Spacer(Modifier.height(6.dp))
+                UrlField(dlName, "文件名，如 setup.exe") { dlName = it }
+                Spacer(Modifier.height(6.dp))
+                ActionButton(
+                    "下载并建容器",
+                    Modifier.fillMaxWidth(),
+                    primary = false
+                ) {
+                    val url = dlUrl.trim()
+                    if (!url.startsWith("http")) {
+                        note = "链接要以 http/https 开头"
+                        return@ActionButton
+                    }
+                    if (baseId.isEmpty()) {
+                        note = "先去「系统」页装一套底座"
+                        return@ActionButton
+                    }
+                    if (baseState != "可用") {
+                        note = "先装 Wine 底座，否则 exe 没有运行时"
+                        return@ActionButton
+                    }
+                    val name = dlName.trim().ifBlank { url.substringAfterLast('/').ifBlank { "setup.exe" } }
+                    val safe = if (name.endsWith(".exe", true) || name.endsWith(".msi", true)) name else "$name.exe"
+                    val box = app.boxes.create(
+                        safe.substringBeforeLast('.'),
+                        BoxStore.Kind.WINDOWS,
+                        baseId,
+                        BoxStore.TEMPLATES.first { it.kind == BoxStore.Kind.WINDOWS }
+                            .copy(command = "yg-wine run /opt/wine-prefix /opt/$safe"),
+                        extra = "/usr/local/bin/yg-box fetch '$url' '/opt/$safe'"
+                    )
+                    note = "建好 ${box.name}（:${box.display}），点「装进容器」开始下载并初始化"
+                }
+            }
+        }
+
         if (log.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             SectionLabel("容器日志", "LOG")
@@ -384,6 +468,46 @@ private fun TemplateCard(tpl: BoxStore.Template, enabled: Boolean, onClick: () -
             }
         }
     }
+}
+
+@Composable
+private fun UrlField(value: String, hint: String, onChange: (String) -> Unit) {
+    BasicTextFieldCompat(value, hint, onChange)
+}
+
+@Composable
+private fun BasicTextFieldCompat(value: String, hint: String, onChange: (String) -> Unit) {
+    androidx.compose.foundation.text.BasicTextField(
+        value = value,
+        onValueChange = onChange,
+        singleLine = true,
+        textStyle = TextStyle(color = TextMain, fontSize = 12.sp),
+        cursorBrush = androidx.compose.ui.graphics.SolidColor(Jade),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(Color(0x0FFFFFFF))
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        decorationBox = { inner ->
+            if (value.isEmpty()) {
+                BasicText(hint, style = TextStyle(color = TextMuted, fontSize = 12.sp))
+            }
+            inner()
+        }
+    )
+}
+
+@Composable
+private fun BoxTag(label: String, onClick: () -> Unit) {
+    BasicText(
+        label,
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0x14FFFFFF))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        style = TextStyle(color = TextMuted, fontSize = 11.sp)
+    )
 }
 
 @Composable

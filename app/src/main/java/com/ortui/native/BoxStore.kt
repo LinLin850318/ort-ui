@@ -46,7 +46,9 @@ class BoxStore(private val context: Context) {
         val rfbPort: Int = 6000,
         val createdAt: Long = System.currentTimeMillis(),
         /** 安装进度标记：pending / installing / ready / failed。 */
-        val stage: String = "pending"
+        val stage: String = "pending",
+        /** 建容器时带的自定义前奏（如从链接下 exe 到 /opt），在模板脚本之前跑。 */
+        val extra: String = ""
     )
 
     /** 一个可装的 PC 应用。`install` 是客机里执行的安装脚本，`command` 是装完之后怎么起。 */
@@ -93,7 +95,8 @@ class BoxStore(private val context: Context) {
                         display = o.optInt("display", 21),
                         rfbPort = o.optInt("rfbPort", 6000),
                         createdAt = o.optLong("createdAt"),
-                        stage = o.optString("stage", "pending")
+                        stage = o.optString("stage", "pending"),
+                        extra = o.optString("extra", "")
                     )
                 }
             }
@@ -111,13 +114,14 @@ class BoxStore(private val context: Context) {
                 put("command", b.command); put("display", b.display)
                 put("rfbPort", b.rfbPort); put("createdAt", b.createdAt)
                 put("stage", b.stage)
+                if (b.extra.isNotEmpty()) put("extra", b.extra)
             })
         }
         runCatching { indexFile.writeText(arr.toString()) }
     }
 
     /** 建一个容器：分配显示号与端口，把目录骨架搭好。 */
-    fun create(name: String, kind: Kind, baseId: String, template: Template?): Box {
+    fun create(name: String, kind: Kind, baseId: String, template: Template?, extra: String = ""): Box {
         val taken = _boxes.value.map { it.rfbPort }.toSet()
         var port = 6000
         while (taken.contains(port)) port++
@@ -130,7 +134,8 @@ class BoxStore(private val context: Context) {
             command = template?.command ?: "",
             display = 21 + (port - 6000),
             rfbPort = port,
-            stage = if (template == null) "ready" else "pending"
+            stage = if (template == null) "ready" else "pending",
+            extra = extra
         )
         val dir = dirOf(box.id)
         listOf("opt", "usrlocal", "home", "tmp", "wine").forEach { File(dir, it).mkdirs() }
@@ -226,6 +231,32 @@ class BoxStore(private val context: Context) {
                 "blender", "Blender", "三维建模 / 渲染",
                 Kind.LINUX, install = "pkg_try blender", command = "blender", approxMb = 600,
                 caveat = "软件渲染，渲染一张图比真机慢很多"
+            ),
+            Template(
+                "thunderbird", "Thunderbird", "邮件客户端 · 收发与本地归档",
+                Kind.LINUX, install = "pkg_try thunderbird", command = "thunderbird", approxMb = 180
+            ),
+            Template(
+                "kdenlive", "Kdenlive", "视频剪辑 · 多轨时间线",
+                Kind.LINUX, install = "pkg_try kdenlive", command = "kdenlive", approxMb = 320,
+                caveat = "剪 1080p 预览会掉帧，导出慢；软件渲染的通病"
+            ),
+            Template(
+                "audacity", "Audacity", "音频录制 / 剪辑",
+                Kind.LINUX, install = "pkg_try audacity", command = "audacity", approxMb = 120
+            ),
+            Template(
+                "filezilla", "FileZilla", "FTP / SFTP 传文件",
+                Kind.LINUX, install = "pkg_try filezilla", command = "filezilla", approxMb = 60
+            ),
+            Template(
+                "okular", "Okular", "PDF / 文档阅读 · KDE 出品",
+                Kind.LINUX, install = "pkg_try okular", command = "okular", approxMb = 140
+            ),
+            Template(
+                "xarchiver", "Xarchiver", "压缩包管理 · zip/7z/rar",
+                Kind.LINUX, install = "pkg_try xarchiver", command = "xarchiver", approxMb = 40,
+                caveat = "rar 需要额外装 unrar（源里可能没有）"
             ),
             Template(
                 "wine-app", "Windows 应用（.exe）", "Wine + Box64 · 一个 exe 一个容器",
