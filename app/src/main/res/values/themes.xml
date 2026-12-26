@@ -22,10 +22,10 @@
     </style>
 
     <!-- ORT-UI host theme: blue-black, the app's own palette. -->
-    <style name="Theme.OrtUI" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/orth_bg</item>
-        <item name="android:statusBarColor">@color/orth_bg</item>
-        <item name="android:navigationBarColor">@color/orth_bg</item>
-        <item name="android:windowLightStatusBar">false</item>
+    <style name="Theme.OrtUI" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/orth_window</item>
+        <item name="android:colorBackground">@color/orth_window</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 </resources>

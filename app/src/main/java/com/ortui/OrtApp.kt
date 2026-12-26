@@ -81,6 +81,10 @@ class OrtApp : Application() {
 
         // 有临时目录才起得来：PRoot 默认往 $TMPDIR 落临时文件，Android 上没有可写的 /tmp。
         ProotRuntime.tmpDir = File(cacheDir, "proot-tmp").apply { mkdirs() }
+        // 内置 busybox：所有进客机的命令都先过它，客机自己的 /bin/sh 坏不坏都能进去。
+        // 内置 busybox 要落到 files 目录再 chmod：nativeLibraryDir 里的 lib*.so 是 0644，
+        // dlopen 能加载但 execve 会 EACCES（真机上那句 Permission denied 的来源）。
+        runCatching { ProotRuntime.prepareShell(this) }
         CrashGuard.install(this)
 
         // 性能档位是持久化的（seccomp 能否用取决于这台机器的内核，测一次记一辈子）。
@@ -178,6 +182,7 @@ class OrtApp : Application() {
     fun startGuest(dir: File): ShellSession? = guestSessionFor(dir, focus = true)
 
     private fun buildSession(dir: File): ShellSession? {
+        runCatching { ProotRuntime.prepareShell(this) }
         val exe = ProotRuntime.binary(this) ?: run {
             CrashGuard.note(this, "guest", "找不到 libproot.so，无法启动")
             return null

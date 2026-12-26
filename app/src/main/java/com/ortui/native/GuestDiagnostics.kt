@@ -43,6 +43,7 @@ object GuestDiagnostics {
         p ARCH "§(uname -m 2>/dev/null)"
         p KERNEL "§(uname -r 2>/dev/null)"
         p SH "§(test -x /bin/sh && echo ok || echo no)"
+        p SHELLLIB "§(test -x /ygsh/busybox && echo ok || echo no)"
         p APK "§(apk --version 2>/dev/null | head -1)"
         p PKG "§(if command -v apk >/dev/null 2>&1; then echo apk; elif command -v apt-get >/dev/null 2>&1; then echo apt; elif command -v pacman >/dev/null 2>&1; then echo pacman; elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then echo rpm; else echo none; fi)"
         p DNS "§(grep -m1 '^nameserver' /etc/resolv.conf 2>/dev/null)"
@@ -132,7 +133,8 @@ object GuestDiagnostics {
         } else {
             checks += Check(
                 "proot-run", "PRoot 执行客机命令", Level.PASS,
-                "客机 shell 已回话（${map.size} 项探测有值）"
+                "客机已回话（${map.size} 项探测有值）· 执行器：" +
+                    if (map["SHELLLIB"] == "ok") "内置 busybox" else "客机 /bin/sh"
             )
         }
 
@@ -141,13 +143,33 @@ object GuestDiagnostics {
         // shell 本体能不能跑：比 /bin/sh 在不在更关键（符号链接在，目标没解出来一样白搭）。
         val shellIssue = RootfsCheck.shellIssue(dir)
         checks += if (shellIssue == null) {
-            Check("shellfile", "shell 本体", Level.PASS, "/bin/sh → busybox 可执行")
+            Check("shellfile", "shell 本体", Level.PASS, RootfsCheck.shellSummary(dir))
         } else {
             Check("shellfile", "shell 本体", Level.FAIL, shellIssue, "到「系统」页点「删除」后重装这一套")
         }
+        // 内置 shell 执行器：这一项比"客机 /bin/sh"更靠前，因为它是进客机的入口。
+        val probe = ProotRuntime.shellProbe
+        checks += Check(
+            "shellexec",
+            "内置 shell 执行器",
+            if (probe.startsWith("宿主 exec 成功")) Level.PASS else Level.FAIL,
+            probe,
+            "把这一行原文发我：宿主侧成功而客机侧失败，问题在内核/proot；两边都失败是文件权限"
+        )
         checks += archCheck(v("ARCH"))
         checks += kernelCheck(v("KERNEL"))
-        checks += simple("shell", "客机 /bin/sh", v("SH") == "ok", v("SH").ifBlank { "没有输出" }, "rootfs 解包不完整，重新安装")
+        // 客机 /bin/sh 不可执行时不再判死：内置 busybox 已经接管执行，终端和 yg 都能用。
+        val shellOk = v("SH") == "ok"
+        val viaBuiltin = v("SHELLLIB") == "ok"
+        checks += when {
+            shellOk -> Check("shell", "客机 /bin/sh", Level.PASS, "/bin/sh 可执行")
+            viaBuiltin -> Check(
+                "shell", "客机 /bin/sh", Level.WARN,
+                "客机 /bin/sh 不可执行，已由内置 busybox 接管（终端、yg 可用）",
+                "点「修复」会重摆执行位；仍不行就重装这套系统"
+            )
+            else -> Check("shell", "客机 /bin/sh", Level.FAIL, "没有输出", "rootfs 解包不完整，重新安装")
+        }
         checks += simple("write", "/tmp 可写", v("WRITE") == "ok", v("WRITE").ifBlank { "—" }, "PRoot 没有正确挂载，重启应用")
         checks += simple(
             "pkg", "包管理器",

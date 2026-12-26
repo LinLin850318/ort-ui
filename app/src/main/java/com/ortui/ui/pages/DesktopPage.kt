@@ -98,7 +98,12 @@ fun DesktopPage(app: OrtApp) {
     // 桌面按系统分开：每套系统有自己的会话、自己的显示号（5900+n）、自己的画面。
     // 选中的这套决定"这一页看谁"，切走别的系统的桌面不会被踢掉。
     var selectedId by remember { mutableStateOf<String?>(null) }
-    val selected = entries.firstOrNull { it.id == selectedId } ?: entries.firstOrNull()
+    // 默认挑"内置桌面版"（离线、图形栈齐全），而不是列表里随便第一套。
+    // 之前装过 Ubuntu 的机器上，第一套往往是没有图形栈的旧环境，点进来必然连不上 :5900，
+    // 用户看到的就是"桌面还是不行"。
+    val selected = entries.firstOrNull { it.id == selectedId }
+        ?: entries.firstOrNull { it.id == "alpine" }
+        ?: entries.firstOrNull()
     // 会话在 LaunchedEffect 里起（后台线程），不在 composition 里起：在 remember 里直接
     // 拉 proot 会在切系统时把界面冻住几秒。
     var session by remember(selected?.id) { mutableStateOf<com.ortui.native.ShellSession?>(null) }
@@ -267,7 +272,8 @@ fun DesktopPage(app: OrtApp) {
         onDispose { window?.clearFlags(keepOn) }
     }
 
-    Column(Modifier.fillMaxSize()) {
+    // 同终端页：底栏浮在画面之上，画面和操作条都要让出它的高度。
+    Column(Modifier.fillMaxSize().padding(bottom = 88.dp)) {
     if (entries.isNotEmpty()) {
         Row(
             Modifier

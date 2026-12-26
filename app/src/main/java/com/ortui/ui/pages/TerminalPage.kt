@@ -87,7 +87,8 @@ fun TerminalPage(app: OrtApp) {
         input = ""
     }
 
-    Column(Modifier.fillMaxSize().imePadding()) {
+    // 底部 88dp 给浮起的胶囊底栏让位：底栏是 overlay，不占布局，输入行会被它压住。
+    Column(Modifier.fillMaxSize().imePadding().padding(bottom = 88.dp)) {
         // 顶部状态条
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),

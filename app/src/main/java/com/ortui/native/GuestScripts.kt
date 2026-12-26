@@ -119,7 +119,14 @@ object GuestScripts {
           apt-get -o APT::Sandbox::User=root update >/tmp/yg-apt-update.log 2>&1
         }
 
-        # 换源前先留底，全部镜像都不通时按原样放回去——换源失败不该等于"这台机器废了"。
+        # apt update 返回 0 也可能一半源取不到（Debian/Ubuntu 的 base 镜像里没有 ca-certificates，
+        # https 源整片 handshake 失败，只在 W: 行里说一句）。日志里只要还有取不到的源，
+        # 这个源就算不完整——换过去的结果是装包时再从那个源上慢慢超时。
+        apt_ok() {
+          apt_update || return 1
+          ! grep -qE "^(Err:|E:)|^W: Failed to fetch" /tmp/yg-apt-update.log 2>/dev/null
+        }
+
         apt_backup() {
           rm -rf /tmp/yg-apt-bak 2>/dev/null
           mkdir -p /tmp/yg-apt-bak 2>/dev/null
@@ -137,56 +144,92 @@ object GuestScripts {
           return 0
         }
 
-        # 换源按发行版走。国产系统里只有 deepin 20.x（apricot）和 openKylin（nile/yangtze）
-        # 在阿里云镜像站上；deepin 25（crimson）、openKylin 3.0（huanghe）还没同步，保留官方源。
-        # 麒麟 / UOS 的商业源要授权，一律不动，只把失败原因说清楚。
+        # 清干净再写。Debian 12+ / Ubuntu 24.04+ / Kali 把源写在 sources.list.d/*.sources（deb822），
+        # 只改 /etc/apt/sources.list 而留着 debian.sources，apt 会同时用两套源：国内镜像 + 国外官方。
+        # 慢的那套把 apt 拖到超时，真机上看到的就是"一直下载中"。
+        apt_clear() {
+          rm -f /etc/apt/sources.list 2>/dev/null
+          rm -f /etc/apt/sources.list.d/*.sources 2>/dev/null
+          rm -f /etc/apt/sources.list.d/*.list 2>/dev/null
+          mkdir -p /etc/apt/sources.list.d 2>/dev/null
+        }
+
+        # 一律走 http 源。base 镜像里没有 ca-certificates，换成 https 源在换源这一步就会
+        # "Certificate verification failed"，四个镜像全判不通，退回国外官方源慢慢下。
+        # apt 对 http 一样校验 GPG 签名，包不会因此变形；ca-certificates 会作为第一批包装上，
+        # 之后 yg 自己的 curl 才有 https 能力。
         apt_sources() {
           id=§(os_id)
           code=§(os_code)
-          mkdir -p /etc/apt/sources.list.d 2>/dev/null
           case "§id" in
             ubuntu)
               [ -n "§code" ] || code=noble
-              rm -f /etc/apt/sources.list 2>/dev/null
-              for m in https://mirrors.aliyun.com/ubuntu-ports https://mirrors.ustc.edu.cn/ubuntu-ports http://ports.ubuntu.com/ubuntu-ports; do
-                cat > /etc/apt/sources.list.d/ubuntu.sources <<EOF
-        Types: deb
-        URIs: §m/
-        Suites: §code §code-updates §code-security
-        Components: main universe restricted multiverse
-        Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-        EOF
-                if apt_update; then log "软件源：§m"; return 0; fi
+              for m in http://mirrors.aliyun.com/ubuntu-ports http://mirrors.ustc.edu.cn/ubuntu-ports http://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports; do
+                apt_clear
+                cat > /etc/apt/sources.list <<EOF
+deb §m/ §code main universe restricted multiverse
+deb §m/ §code-updates main universe restricted multiverse
+deb §m/ §code-security main universe restricted multiverse
+EOF
+                apt_ok && { log "软件源：§m"; return 0; }
                 log "换源：§m 不通"
               done
+              apt_clear
+              printf 'deb http://ports.ubuntu.com/ubuntu-ports/ %s main universe\ndeb http://ports.ubuntu.com/ubuntu-ports/ %s-updates main universe\ndeb http://ports.ubuntu.com/ubuntu-ports/ %s-security main universe\n' "§code" "§code" "§code" > /etc/apt/sources.list
+              apt_update && { log "软件源：官方 ports"; return 0; }
               return 1 ;;
             debian)
               [ -n "§code" ] || code=bookworm
-              for m in https://mirrors.aliyun.com/debian https://mirrors.ustc.edu.cn/debian http://deb.debian.org/debian; do
-                printf 'deb %s %s main contrib non-free-firmware\ndeb %s %s-updates main contrib non-free-firmware\ndeb %s %s-security main contrib non-free-firmware\n' \
-                  "§m" "§code" "§m" "§code" "§m" "§code" > /etc/apt/sources.list
-                if apt_update; then log "软件源：§m"; return 0; fi
+              for m in http://mirrors.aliyun.com/debian http://mirrors.ustc.edu.cn/debian http://mirror.nju.edu.cn/debian; do
+                case "§m" in
+                  *aliyun*) sec=http://mirrors.aliyun.com/debian-security ;;
+                  *ustc*) sec=http://mirrors.ustc.edu.cn/debian-security ;;
+                  *) sec=http://mirror.nju.edu.cn/debian-security ;;
+                esac
+                apt_clear
+                cat > /etc/apt/sources.list <<EOF
+deb §m/ §code main contrib non-free non-free-firmware
+deb §m/ §code-updates main contrib non-free non-free-firmware
+deb §sec/ §code-security main contrib non-free non-free-firmware
+EOF
+                apt_ok && { log "软件源：§m"; return 0; }
+                log "换源：§m 不通"
+              done
+              apt_clear
+              printf 'deb http://deb.debian.org/debian/ %s main\ndeb http://deb.debian.org/debian/ %s-updates main\ndeb http://deb.debian.org/debian-security/ %s-security main\n' "§code" "§code" "§code" > /etc/apt/sources.list
+              apt_update && { log "软件源：官方"; return 0; }
+              return 1 ;;
+            kali)
+              for m in http://mirrors.aliyun.com/kali http://mirrors.ustc.edu.cn/kali http://http.kali.org/kali; do
+                apt_clear
+                printf 'deb %s kali-rolling main contrib non-free non-free-firmware\n' "§m" > /etc/apt/sources.list
+                apt_ok && { log "软件源：§m"; return 0; }
                 log "换源：§m 不通"
               done
               return 1 ;;
             deepin)
+              # 阿里云只同步到 apricot（deepin 20）；crimson（25）官方源在国内本来就能直连。
               if [ "§code" = "apricot" ]; then
-                printf 'deb https://mirrors.aliyun.com/deepin apricot main contrib non-free\n' > /etc/apt/sources.list
-                apt_update && { log "软件源：阿里云 deepin apricot"; return 0; }
+                apt_clear
+                printf 'deb http://mirrors.aliyun.com/deepin apricot main contrib non-free\n' > /etc/apt/sources.list
+                apt_ok && { log "软件源：阿里云 deepin apricot"; return 0; }
               fi
+              apt_restore
               apt_update && { log "软件源：deepin 官方（§code）"; return 0; }
-              log "deepin §code 源不通；看 /tmp/yg-apt-update.log，或改用 openKylin"
+              log "deepin §code 源不通；看 /tmp/yg-apt-update.log"
               return 1 ;;
             openkylin)
+              # 官方 archive.build.openkylin.top 就在国内，比换阿里云更全（security/updates/proposed 都在）。
+              apt_update && { log "软件源：openKylin 官方（§code）"; return 0; }
               case "§code" in
                 nile|yangtze)
-                  printf 'deb https://mirrors.aliyun.com/openkylin %s main cross pty\n' "§code" > /etc/apt/sources.list
-                  apt_update && { log "软件源：阿里云 openKylin §code"; return 0; } ;;
+                  apt_clear
+                  printf 'deb http://mirrors.aliyun.com/openkylin %s main cross pty\n' "§code" > /etc/apt/sources.list
+                  apt_ok && { log "软件源：阿里云 openKylin §code"; return 0; } ;;
               esac
-              apt_update && { log "软件源：openKylin 官方（§code）"; return 0; }
-              log "openKylin §code 源不通；§code 只有官方 archive.build.openkylin.top"
+              log "openKylin §code 源不通；只有官方 archive.build.openkylin.top"
               return 1 ;;
-            kylin|uos|uniontech)
+            kylin|uos|uniontech|kylinsec)
               apt_update && { log "软件源：§id 自带授权源"; return 0; }
               log "§id 的软件源需要授权：把能用的 deb 行写进 /etc/apt/sources.list 再试"
               return 1 ;;
@@ -213,43 +256,68 @@ object GuestScripts {
           return 1
         }
 
-        # rpm 系列的源：Fedora 走阿里云 fedora 镜像、openSUSE 走清华、Rocky 走阿里云 rockylinux。
-        # 只在能连通时替换，替换前把原文件备份成 .yg-orig，出问题 yg-desktop 里的 status 能看到。
+        rpm_restore() {
+          for f in /etc/yum.repos.d/*.yg-orig /etc/zypp/repos.d/*.yg-orig; do
+            [ -f "§f" ] && cp "§f" "§{f%.yg-orig}"
+          done
+          return 0
+        }
+
+        # rpm 系三家的路径规则完全不一样，都是实测出来的：
+        #   Fedora  阿里云是 /fedora/releases/<ver>/…，镜像站模板里写的是 /fedora/linux/releases/，
+        #           照抄会 404 —— 元数据一条都拉不到，装桌面当场失败。
+        #   Rocky   repo 里的 §contentdir 要换成 rockylinux，否则还是 dl.rockylinux.org 境外直连。
+        #   openSUSE  arm64 的仓库在 /ports/aarch64/ 下，中科大和清华只同步了 x86 的 tumbleweed
+        #           （一个 404 一个 403），国内能用的只有 SJTUG（跳 ftp.sjtu.edu.cn）。
+        # 判据不是"curl 得通"，而是包管理器真能拉到元数据——那才等于能装包。
         rpm_mirror() {
           k=§(pkg_kind)
+          id=§(os_id)
           case "§k" in
             dnf)
-              id=§(os_id)
               case "§id" in
                 fedora)
-                  for m in https://mirrors.aliyun.com/fedora https://mirrors.ustc.edu.cn/fedora; do
-                    if curl -fsS --max-time 8 "§m/releases/" >/dev/null 2>&1; then
-                      for f in /etc/yum.repos.d/fedora*.repo; do
-                        [ -f "§f" ] || continue
-                        [ -f "§f.yg-orig" ] || cp "§f" "§f.yg-orig"
-                        sed -i "s|^metalink=|#metalink=|; s|^#baseurl=http://download.example/pub/fedora|baseurl=§m|" "§f" 2>/dev/null
-                        sed -i "s|https\?://download.fedoraproject.org/pub/fedora|§m|g; s|https\?://dl.fedoraproject.org/pub/fedora|§m|g" "§f" 2>/dev/null
-                      done
-                      log "软件源：§m"
-                      return 0
+                  for m in https://mirrors.aliyun.com/fedora https://mirrors.ustc.edu.cn/fedora https://mirrors.nju.edu.cn/fedora; do
+                    for f in /etc/yum.repos.d/fedora.repo /etc/yum.repos.d/fedora-updates.repo /etc/yum.repos.d/fedora-modular.repo /etc/yum.repos.d/fedora-updates-modular.repo; do
+                      [ -f "§f" ] || continue
+                      [ -f "§f.yg-orig" ] || cp "§f" "§f.yg-orig"
+                      sed -i "s|^metalink=|#metalink=|; s|^#baseurl=http://download.example/pub/fedora/linux|baseurl=§m|; s|^#baseurl=https://download.example/pub/fedora/linux|baseurl=§m|" "§f" 2>/dev/null
+                      sed -i "s|https\?://download.fedoraproject.org/pub/fedora/linux|§m|g; s|https\?://dl.fedoraproject.org/pub/fedora/linux|§m|g" "§f" 2>/dev/null
+                    done
+                    if dnf -q --setopt=metadata_expire=0 makecache >/tmp/yg-rpm.log 2>&1; then
+                      log "软件源：§m"; return 0
                     fi
-                    log "换源：§m 不通"
+                    log "换源：§m 拉不到元数据"
+                    rpm_restore
+                  done ;;
+                rocky|rockylinux)
+                  for m in https://mirrors.aliyun.com/rockylinux https://mirrors.ustc.edu.cn/rocky; do
+                    for f in /etc/yum.repos.d/*.repo; do
+                      [ -f "§f" ] || continue
+                      [ -f "§f.yg-orig" ] || cp "§f" "§f.yg-orig"
+                      sed -i "s|^mirrorlist=|#mirrorlist=|; s|^#baseurl=http://dl.rockylinux.org/[^/]*|baseurl=§m|" "§f" 2>/dev/null
+                    done
+                    if dnf -q --setopt=metadata_expire=0 makecache >/tmp/yg-rpm.log 2>&1; then
+                      log "软件源：§m"; return 0
+                    fi
+                    log "换源：§m 拉不到元数据"
+                    rpm_restore
                   done ;;
                 *)
                   log "软件源：保持官方（§id）" ;;
               esac ;;
             zypper)
-              for m in https://mirrors.ustc.edu.cn/opensuse https://mirrors.tuna.tsinghua.edu.cn/opensuse; do
-                if curl -fsS --max-time 8 "§m/tumbleweed/repo/" >/dev/null 2>&1; then
-                  for f in /etc/zypp/repos.d/*.repo; do
-                    [ -f "§f" ] || continue
-                    [ -f "§f.yg-orig" ] || cp "§f" "§f.yg-orig"
-                    sed -i "s|https\?://download.opensuse.org|§m|g" "§f" 2>/dev/null
-                  done
-                  log "软件源：§m"
-                  return 0
+              for m in https://mirrors.sjtug.sjtu.edu.cn/opensuse https://mirrors.ustc.edu.cn/opensuse; do
+                for f in /etc/zypp/repos.d/*.repo; do
+                  [ -f "§f" ] || continue
+                  [ -f "§f.yg-orig" ] || cp "§f" "§f.yg-orig"
+                  sed -i "s|https\?://download.opensuse.org|§m|g" "§f" 2>/dev/null
+                done
+                if zypper --non-interactive --no-gpg-checks refresh >/tmp/yg-zypper.log 2>&1; then
+                  log "软件源：§m"; return 0
                 fi
-                log "换源：§m 不通"
+                log "换源：§m 拉不到元数据"
+                rpm_restore
               done ;;
           esac
           return 0
@@ -287,14 +355,21 @@ object GuestScripts {
             *) log "找不到 apk/apt/pacman/dnf/zypper，装不了桌面"; exit 2 ;;
           esac
 
-          log "装 X 服务器、VNC、基础工具…"
-          case "§k" in
-            apk) pkg_install curl xvfb x11vnc xdotool xkeyboard-config xsetroot || true ;;
-            apt) pkg_install ca-certificates curl xvfb x11vnc xdotool x11-utils x11-xserver-utils xkb-data xauth dbus-x11 || true ;;
-            pacman) pkg_install xorg-server-xvfb x11vnc xdotool xorg-xsetroot xkeyboard-config dbus curl || true ;;
-            dnf) pkg_install xorg-x11-server-Xvfb x11vnc xdotool xorg-x11-server-utils xkeyboard-config dbus-x11 curl || true ;;
-            zypper) pkg_install xvfb x11vnc xdotool xkeyboard-config dbus-1-x11 curl || true ;;
-          esac
+          # 内置的桌面版 rootfs 已经把图形栈装齐了：这种情况下**一个包都不装**，
+          # 断网也能直接开机。以前这里无条件 apk add / apt install，每次都去拉索引，
+          # 网络一慢用户看到的就是"卡在装 X 服务器不动"。
+          if has Xvfb && has x11vnc && { has icewm || has icewm-session || has xfce4-session || has startfluxbox; }; then
+            log "图形栈随系统内置：Xvfb + x11vnc + 窗口管理器已就绪，跳过下载"
+          else
+            log "装 X 服务器、VNC、基础工具…"
+            case "§k" in
+              apk) pkg_install curl xvfb x11vnc xdotool xkeyboard-config xsetroot || true ;;
+              apt) pkg_install ca-certificates curl xvfb x11vnc xdotool x11-utils x11-xserver-utils xkb-data xauth dbus-x11 || true ;;
+              pacman) pkg_install xorg-server-xvfb x11vnc xdotool xorg-xsetroot xkeyboard-config dbus curl || true ;;
+              dnf) pkg_install xorg-x11-server-Xvfb x11vnc xdotool xorg-x11-server-utils xkeyboard-config dbus-x11 curl || true ;;
+              zypper) pkg_install xvfb x11vnc xdotool xkeyboard-config dbus-1-x11 curl || true ;;
+            esac
+          fi
 
           # 两条显示路线，哪条通走哪条：
           #   1) Xvfb + x11vnc：老路线，Alpine / Ubuntu / Arch 上最稳；
@@ -344,10 +419,10 @@ object GuestScripts {
             command -v xfce4-session >/dev/null 2>&1 && wm=xfce4-session
           fi
           if [ -z "§wm" ]; then
-            log "装轻量桌面 IceWM…"
+            has icewm || log "装轻量桌面 IceWM…"
             case "§k" in
-              apk) pkg_install icewm pcmanfm dbus || true ;;
-              *) pkg_install icewm pcmanfm || true ;;
+              apk) has icewm || pkg_install icewm pcmanfm dbus || true ;;
+              *) has icewm || pkg_install icewm pcmanfm || true ;;
             esac
             command -v icewm-session >/dev/null 2>&1 && wm=icewm-session
             [ -n "§wm" ] || { command -v icewm >/dev/null 2>&1 && wm=icewm; }
@@ -369,10 +444,12 @@ object GuestScripts {
             has xfce4-session && wm=xfce4-session
           fi
           # 无论选到什么都塞一个 icewm 兜底：DDE/UKUI 在软件渲染下偶尔起不来，降级要有东西接
-          case "§k" in
-            apk) pkg_install icewm >/dev/null 2>&1 || true ;;
-            *) pkg_install icewm >/dev/null 2>&1 || true ;;
-          esac
+          if ! has icewm; then
+            case "§k" in
+              apk) pkg_install icewm >/dev/null 2>&1 || true ;;
+              *) pkg_install icewm >/dev/null 2>&1 || true ;;
+            esac
+          fi
           [ -n "§wm" ] && log "窗口管理器：§wm" || log "没有可用的窗口管理器，只留 xterm 也能用"
 
           # 字体：DejaVu 保底；中文按体量分档——轻量用文泉驿（9 MB），全套才上 Noto CJK（75 MB）。

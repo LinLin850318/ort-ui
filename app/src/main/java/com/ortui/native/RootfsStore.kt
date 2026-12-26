@@ -81,8 +81,9 @@ class RootfsStore(private val context: Context) {
         const val DISTRO_ALPINE = "alpine"
         val DISTROS = listOf(
             Distro(
-                DISTRO_ALPINE, "Alpine Linux", "3.20 · musl · 内置 4 MB · 最轻，装桌面约 60 MB",
-                null, 4, "apk"
+                DISTRO_ALPINE, "Ubuntu 24.04 amd64 桌面版",
+                "glibc · x86_64 · 内置 88 MB · Xvfb + x11vnc + IceWM 已装好，离线直接开机（经 Box64 转换，慢一截）",
+                null, 88, "apt", arch = "x86_64"
             ),
             Distro(
                 "ubuntu", "Ubuntu 24.04 LTS", "noble · glibc · 下载 30 MB · 装桌面约 400 MB",
@@ -231,9 +232,10 @@ class RootfsStore(private val context: Context) {
 
     /** 内置 Alpine：解压到 guest/alpine，装完就能用（事务式，失败回滚）。 */
     suspend fun installBuiltin(onStep: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
-        _busy.value = "解包 Alpine"
+        _busy.value = "解包桌面系统"
         try {
-            requireSpace(need = 60L * 1024 * 1024)
+            // 这套内置镜像自带 129 个包（X 图形栈 + 字体 + mesa），解开约 300 MB。
+            requireSpace(need = 700L * 1024 * 1024)
             onStep("准备临时目录…")
             val staging = freshStaging("alpine")
             try {
@@ -252,7 +254,7 @@ class RootfsStore(private val context: Context) {
                 runCatching { staging.deleteRecursively() }
                 throw t
             }
-            register("alpine", "Alpine Linux", File(root, "alpine"), "Alpine 3.20 · arm64 · musl")
+            register("alpine", "Ubuntu 24.04 amd64 桌面版", File(root, "alpine"), "Ubuntu 24.04 · x86_64 · glibc")
         } finally {
             _busy.value = null
         }
@@ -496,8 +498,19 @@ class RootfsStore(private val context: Context) {
         return if (live > 0) live else entry.bytes
     }
 
+    /**
+     * 量这套系统占多少空间。
+     *
+     * 跳过 `tmp / proc / sys / dev / run`：这些是 PRoot 里的临时挂载点，装桌面、解包、
+     * 下软件包的中间文件都堆在 /tmp，算进来会让"占用"凭空多出几百 MB，跟用户在文件管理器
+     * 里看到的完全对不上。
+     */
     fun sizeOf(dir: File): Long = runCatching {
-        dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        val skip = setOf("tmp", "proc", "sys", "dev", "run")
+        dir.walkTopDown()
+            .onEnter { it == dir || it.name !in skip }
+            .filter { it.isFile }
+            .sumOf { it.length() }
     }.getOrDefault(0L)
 
     /** 体检：关键文件在不在，脚本还能不能跑。 */
@@ -650,6 +663,8 @@ class RootfsStore(private val context: Context) {
      * 这一步是幂等的，装完、修的时候都跑一次，代价只是几百次 chmod。
      */
     fun normalizePermissions(dir: File) {
+        // 先过一遍 ELF 兜底（只补丢了执行位的），再按目录摆正权限。
+        runCatching { TarExtractor.fixExecBits(dir) }
         val execDirs = listOf("bin", "sbin", "usr/bin", "usr/sbin", "usr/local/bin", "usr/local/sbin")
         runCatching {
             File(dir, "tmp").mkdirs()
@@ -736,15 +751,42 @@ class RootfsStore(private val context: Context) {
             "var/lib/pacman", "var/cache/pacman/pkg", "etc/pacman.d", "var/lib/dbus"
         ).forEach { File(dir, it).mkdirs() }
         runCatching { File(dir, "dev/shm").mkdirs() }
+        // 内置 busybox 的绑定目标：PRoot 把 APK 里的 libygsh.so 绑到 /ygsh/busybox。
+        // 名字必须以 busybox 结尾——busybox 只在 argv[0] 认得出自己是 busybox 时才接受
+        // `busybox <applet>` 这种调用，叫别的名字会直接 "applet not found"。
+        runCatching {
+            File(dir, "ygsh").mkdirs()
+            val placeholder = File(dir, "ygsh/busybox")
+            if (!placeholder.exists()) placeholder.writeText("")
+        }
         // X 服务器的套接字目录必须是 1777，否则非 root 起的客户端连不上。
         runCatching { Os.chmod(File(dir, "tmp").absolutePath, 511) }        // 0777
         runCatching { Os.chmod(File(dir, "tmp/.X11-unix").absolutePath, 1023) } // 1777
         runCatching { Os.chmod(File(dir, "tmp/.xdg").absolutePath, 493) }    // 0755
     }
 
+    /**
+     * 写 DNS，并在客机里留一份 `/etc/yg-dns`。
+     *
+     * OCI 镜像里的 /etc/resolv.conf 是给 Docker 运行时注入的占位：ubuntu / fedora / rocky /
+     * opensuse 的官方镜像里它是**空文件**，kali 是 169.254.169.254，deepin 系的镜像里是 WSL 的
+     * 10.255.255.254。不解包后重写，客机里所有 apt/dnf/zypper 都是 "Temporary failure
+     * resolving"，表现就是"一直下载中"。留副本是为了客机内脚本能自愈。
+     */
     private fun writeDns(dir: File) {
-        runCatching { File(dir, "etc/resolv.conf").writeText(hostDns()) }
+        val text = hostDns()
+        runCatching { File(dir, "etc/resolv.conf").writeText(text) }
+        runCatching { File(dir, "etc/yg-dns").writeText(text) }
     }
+
+    /** 启动客机前重写一次 DNS：装过软件、升过级之后 resolv.conf 常被 dhcp/resolvconf 清掉。 */
+    fun refreshDns(id: String): Boolean = runCatching {
+        val dir = dirOf(id)
+        if (dir.isDirectory) {
+            writeDns(dir)
+            true
+        } else false
+    }.getOrDefault(false)
 
     /**
      * 软件源按发行版写，不硬塞 apk。
@@ -806,8 +848,8 @@ class RootfsStore(private val context: Context) {
                     writeDebianLikeSource(
                         dir,
                         listOf(
-                            "deb https://mirrors.aliyun.com/deepin apricot main contrib non-free",
-                            "deb https://mirrors.aliyun.com/deepin apricot-updates main contrib non-free"
+                            "deb http://mirrors.aliyun.com/deepin apricot main contrib non-free",
+                            "deb http://mirrors.aliyun.com/deepin apricot-updates main contrib non-free"
                         )
                     )
                 } else {
@@ -817,8 +859,8 @@ class RootfsStore(private val context: Context) {
                     writeDebianLikeSource(
                         dir,
                         listOf(
-                            "deb https://mirrors.aliyun.com/openkylin $code main cross pty",
-                            "deb https://mirrors.aliyun.com/openkylin $code-updates main cross pty"
+                            "deb http://mirrors.aliyun.com/openkylin $code main cross pty",
+                            "deb http://mirrors.aliyun.com/openkylin $code-updates main cross pty"
                         )
                     )
                 } else {
@@ -831,34 +873,53 @@ class RootfsStore(private val context: Context) {
         }
     }
 
+    /**
+     * Ubuntu 用 http，不用 https。
+     *
+     * ubuntu-base 和 docker 的 ubuntu 镜像里都没有 ca-certificates，https 源第一次
+     * `apt update` 就是 "Certificate verification failed"，四个镜像全判不通。apt 对 http
+     * 一样校验 GPG 签名，包不会因此变形；ca-certificates 是换源成功后装的第一批包。
+     */
     private fun writeUbuntuSources(dir: File, code: String) {
-        File(dir, "etc/apt/sources.list").delete()
-        File(dir, "etc/apt/sources.list.d").mkdirs()
-        File(dir, "etc/apt/sources.list.d/ubuntu.sources").writeText(
-            """
-            Types: deb
-            URIs: https://mirrors.aliyun.com/ubuntu-ports/
-            Suites: $code $code-updates $code-security
-            Components: main universe restricted multiverse
-            Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-            """.trimIndent() + "\n"
-        )
-    }
-
-    private fun writeDebianSources(dir: File, code: String) {
-        File(dir, "etc/apt/sources.list.d").mkdirs()
-        runCatching { File(dir, "etc/apt/sources.list.d/ubuntu.sources").delete() }
         writeDebianLikeSource(
             dir,
             listOf(
-                "deb https://mirrors.aliyun.com/debian $code main contrib non-free-firmware",
-                "deb https://mirrors.aliyun.com/debian $code-updates main contrib non-free-firmware",
-                "deb https://mirrors.aliyun.com/debian-security $code-security main contrib non-free-firmware"
+                "deb http://mirrors.aliyun.com/ubuntu-ports/ $code main universe restricted multiverse",
+                "deb http://mirrors.aliyun.com/ubuntu-ports/ $code-updates main universe restricted multiverse",
+                "deb http://mirrors.aliyun.com/ubuntu-ports/ $code-security main universe restricted multiverse"
             )
         )
     }
 
+    /**
+     * Debian 的 security 是独立域名（`debian-security`），拼在 `debian/` 下面一定 404。
+     * 一起走 http，理由同 [writeUbuntuSources]。
+     */
+    private fun writeDebianSources(dir: File, code: String) {
+        writeDebianLikeSource(
+            dir,
+            listOf(
+                "deb http://mirrors.aliyun.com/debian/ $code main contrib non-free non-free-firmware",
+                "deb http://mirrors.aliyun.com/debian/ $code-updates main contrib non-free non-free-firmware",
+                "deb http://mirrors.aliyun.com/debian-security/ $code-security main contrib non-free non-free-firmware"
+            )
+        )
+    }
+
+    /**
+     * 写老式 sources.list 并把 deb822 的 *.sources 清掉。
+     *
+     * Debian 12+ / Ubuntu 24.04+ / Kali 的源在 `/etc/apt/sources.list.d/` 下的 `.sources` 文件里（deb822）。
+     * 只写 sources.list 而留着 debian.sources，apt 会同时拉国内镜像和国外官方两套源，
+     * 慢的那套把它拖到超时——真机上看到的就是"一直下载中"。这里必须先清再用。
+     */
     private fun writeDebianLikeSource(dir: File, lines: List<String>) {
+        runCatching {
+            val d = File(dir, "etc/apt/sources.list.d")
+            d.listFiles()?.forEach { f ->
+                if (f.name.endsWith(".sources") || f.name.endsWith(".list")) f.delete()
+            }
+        }
         File(dir, "etc/apt/sources.list").apply {
             parentFile?.mkdirs()
             writeText(lines.joinToString("\n") + "\n")
@@ -1063,5 +1124,26 @@ object RootfsCheck {
             return "shell 本体没有执行位（${cur.name}）"
         }
         return null
+    }
+
+    /** 一句话说清 shell 是怎么通的：`/bin/sh → /usr/bin/dash`、`/bin/sh → busybox`。 */
+    fun shellSummary(dir: File): String {
+        val link = when {
+            existsEntry(dir, "bin/sh") -> "bin/sh"
+            existsEntry(dir, "usr/bin/sh") -> "usr/bin/sh"
+            else -> return "没有 /bin/sh"
+        }
+        var cur = File(dir, link)
+        val chain = mutableListOf(link)
+        repeat(4) {
+            val target = runCatching { android.system.Os.readlink(cur.absolutePath) }.getOrNull()
+                ?: return@repeat
+            chain += target.substringAfterLast('/')
+            cur = if (target.startsWith("/")) File(dir, target.trimStart('/'))
+            else File(cur.parentFile, target)
+        }
+        val mode = runCatching { android.system.Os.stat(cur.absolutePath).st_mode and 0x1FF }
+            .getOrDefault(0)
+        return chain.joinToString(" → ") + " · ${Integer.toOctalString(mode)}"
     }
 }

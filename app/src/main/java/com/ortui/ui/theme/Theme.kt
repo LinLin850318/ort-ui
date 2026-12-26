@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.ortui.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import com.ortui.ui.moyun.MoyunDarkColors
+import com.ortui.ui.moyun.MoyunLightColors
+import com.ortui.ui.moyun.MoyunShapes
+import com.ortui.ui.moyun.MoyunTypography
 
 /**
  * 配色方案：换了 UI 这一层之后，颜色不再是散落在各个页面里的十六进制常量，
@@ -173,6 +173,17 @@ fun darkScheme(seed: Color): ColorScheme = darkColorScheme(
     surfaceTint = seed.tone(0.80f, 0.75f)
 )
 
+/**
+ * 全站主题：改成墨云工具箱（MoYun-Toolbox）那一套完整方案 —— 固定色板、统一圆角阶梯、
+ * 统一字阶，外加换主题时的颜色补间。
+ *
+ * 之前是"种子色推导整条色阶"，好处是任意配色都能自洽，坏处是每换一个种子色，卡片、
+ * 描边、按钮的对比关系都要重新对一遍，页面里几处压字看不清就是这么来的。现在色板是
+ * 定值，界面在浅色/深色下都有唯一正确答案。
+ *
+ * [palette] / [custom] 仍然接收：默认档就是墨云定色板，其余种子色继续按旧推导链生成，
+ * 设置页里换配色依然是真的会换，选回默认就回到墨云。
+ */
 @Composable
 fun YouGuestTheme(
     mode: Int,
@@ -180,25 +191,23 @@ fun YouGuestTheme(
     custom: Color,
     content: @Composable () -> Unit
 ) {
-    val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
     val dark = when (mode) {
         1 -> false
         2 -> true
         else -> systemDark
     }
-    val sdk = Build.VERSION.SDK_INT
-    val seed = when (palette) {
-        Palette.CUSTOM -> custom
-        // DYNAMIC 在 SDK<31 上取不到壁纸色，退回青玉，不要用 0（透明）当种子。
-        Palette.DYNAMIC -> if (sdk >= 31) Color(Palette.JADE.seed) else Color(Palette.JADE.seed)
-        else -> Color(palette.seed)
+    // 默认那档（青玉 / 跟随壁纸）走墨云定色板；其余种子色仍按 HSL 推导整条色阶，
+    // 这样设置页的配色选择不是摆设 —— 选墨云外的颜色是真的会换，选回来就回到墨云。
+    val scheme: ColorScheme = when (palette) {
+        Palette.JADE, Palette.DYNAMIC -> if (dark) MoyunDarkColors else MoyunLightColors
+        Palette.CUSTOM -> if (dark) darkScheme(custom) else lightScheme(custom)
+        else -> if (dark) darkScheme(Color(palette.seed)) else lightScheme(Color(palette.seed))
     }
-    val scheme: ColorScheme = when {
-        palette == Palette.DYNAMIC && sdk >= 31 ->
-            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        dark -> darkScheme(seed)
-        else -> lightScheme(seed)
-    }
-    MaterialTheme(colorScheme = scheme, content = content)
+    MaterialTheme(
+        colorScheme = scheme,
+        shapes = MoyunShapes,
+        typography = MoyunTypography,
+        content = content,
+    )
 }

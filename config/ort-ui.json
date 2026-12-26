@@ -1,29 +1,25 @@
 {
   "schemaVersion": 1,
-  "versionName": "0.0.9",
-  "versionCode": 164,
-  "latestVersion": "0.0.9",
-  "title": "YouGuest 0.0.9",
-  "changelog": "# YouGuest 0.0.9（vc164）\n\n0.0.8 之后又顺着\"客机里跑不通\"的路径把四个脚本全导出、在真实 proot + 真实 Alpine 里\n逐条跑了一遍，发现 `yg` 工具里还有一处只在 Alpine 上成立的写法。\n\n## 修：yg 工具把包管理器写死成 apk\n\n`yg` 是客机里直接调手机的小工具（`yg ping` / `yg clip` / `yg notify` ……）。它第一次\n用的时候要装 curl，原来这一句是：\n\n```sh\napk add -q --no-cache curl || { echo \"装不上 curl，检查网络\"; exit 3; }\n```\n\n在 Alpine 上没问题；在 Ubuntu、Debian、Arch、Fedora 上根本没有 `apk`，于是 `yg ping`\n第一句就是「装不上 curl，检查网络」——**网络明明是通的**。`yg turbo` 里的 ccache 是同一\n个毛病（`apk || apt-get || pacman` 串着写，漏了 dnf / zypper）。\n\n修法：加一个 `pkg_install_quiet()`，按 `apk / apt-get / pacman / dnf / zypper` 分派，\n`need_curl` 和 `yg turbo` 都走它；错误文案也改成「看系统页的体检，或先手动装 curl」。\n\n## 一致性检查（这一版顺带验的）\n\n四份客机脚本全部导出后过 `sh -n`，没有语法错；`yg help` / `yg ping` 在真实环境里跑通\n（桥没起时正确报「桥不通」，而不是报装包失败）。\n\n另外把发行版源与 rootfs 直链逐个探了一遍（HTTP 状态 + 是否能取到真实字节）：\n\n| 目标 | 结果 |\n| --- | --- |\n| 阿里云 / 华为云 ubuntu-base 24.04 arm64 | 200 |\n| 阿里云 ArchLinuxARM aarch64 | 200 |\n| 阿里云 / 中科大 ubuntu-ports noble | 200 |\n| 阿里云 / 中科大 debian bookworm | 200 |\n| 中科大 / 阿里云 / 上交 archlinuxarm aarch64 core.db | 200 |\n| 清华（rootfs 与 archlinuxarm） | 403（防盗链，已不在首选） |\n| cdimage.ubuntu.com / mirror.archlinuxarm.org | 503（网络侧，仅作末位兜底） |\n\n也就是每个发行版都至少有一条能真下到东西的路径，换源脚本的候选顺序是按这个顺序排的。\n\n## 版本\n\n- versionName `0.0.9`，versionCode `164`；\n- PRoot：`v5.1.107-youguest`（bionic 静态、16KB 页对齐，sha256 `c51cb8cf…`）；\n- 签名不变：`CN=MOYUN` / SHA-256 `cccd3c6a…`。\n",
-  "describe": "PC 用户空间：PRoot 直接跑发行版（无 QEMU），自研 RFB 图形，应用容器与 Wine 底座。",
+  "versionName": "0.0.1",
+  "versionCode": 173,
+  "latestVersion": "0.0.1",
+  "title": "YouGuest 0.0.1（vc173）",
+  "changelog": "# YouGuest 0.0.1（vc173）\n## 客机第一次真能起来：x86_64 + Box64\nvc171 的自检原文把两条路都摊开了：\n`files/yg/busybox → exit=159`（128+31，SIGSYS，被 seccomp 打死）\n`lib/arm64/libygsh.so → exit=127 · applet not found`（busybox 自己跑起来了，只是 argv[0] 不对）\n\n第二条说明 `/data/app/.../lib/arm64/` 下的执行是允许的——PRoot 与 Box64 正好住在那儿。\n于是客机换成 **x86_64 Ubuntu 24.04 桌面版**（内置 88 MB，解开 235 MB，离线可开机）：\nBox64 用 mmap 读客机里的 x86_64 程序，不需要 execve 私有目录任何文件。\n\n## 这一版修的两处\n1. 引擎模式下不再把 arm64 内置 busybox 喂给 Box64（它只认 x86_64 ELF，会 `not an x86 binary`），\n   一律改用客机自己的 `/bin/sh`。\n2. 首页红条不再误报：只要包里有 `libbox64.so`，x86 这条路就成立，红条只在两条路都没了时出现。\n\n## 怎么用\n「系统」页点 **Ubuntu 24.04 amd64 桌面版**（不是旧的 Ubuntu 24.04 LTS）→ 解包 → 「桌面」页启动，\n十几秒到一分钟出 IceWM 桌面。经 Box64 转换，比原生慢一截。\n\n内置 rootfs 已在 x86 proot 里实跑验证：Xvfb + icewm-session + x11vnc（5907）宿主侧探测 OPEN。\n",
+  "describe": "PC 用户空间：PRoot + Box64 跑 x86_64 Ubuntu 24.04 桌面（内置离线），自研 RFB 图形。",
   "force": false,
   "channel": "stable",
-  "downloadUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.9/YouGuest-0.0.9-vc164-arm64.apk",
-  "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.9/YouGuest-0.0.9-vc164-arm64.apk",
-  "apkUrl": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.9/YouGuest-0.0.9-vc164-arm64.apk",
-  "size": 58547342,
-  "sha256": "946cd8e5cd116caa3eeea92d36433a221bcec6ca05204556382fa9b666c24bbf",
-  "announcement": "",
-  "releaseNotes": "0.0.9：见 changelog",
+  "downloadUrl": "https://aka.doubaocdn.com/s/lbH39DBDtp",
+  "url": "https://aka.doubaocdn.com/s/lbH39DBDtp",
+  "apkUrl": "https://aka.doubaocdn.com/s/lbH39DBDtp",
+  "size": 147492052,
+  "sha256": "255c98a7ac8dabdb87bf582447744a1efc32df089e73ec984acea951765fed13",
+  "announcement": "客机架构换成 x86_64 + Box64：内置 Ubuntu 24.04 桌面可离线开机。",
+  "releaseNotes": "0.0.1（vc173）：见 changelog",
   "downloadLinks": [
     {
-      "name": "GitHub 直连",
-      "url": "https://github.com/LinLin850318/youguest-release/releases/download/v0.0.9/YouGuest-0.0.9-vc164-arm64.apk"
-    },
-    {
-      "name": "直链（国内）",
-      "url": "https://aka.doubaocdn.com/s/lI332rDD32"
+      "name": "直链（国内 · 豆包 CDN）",
+      "url": "https://aka.doubaocdn.com/s/lbH39DBDtp"
     }
   ],
-  "releasePage": "https://github.com/LinLin850318/youguest-release/releases/tag/v0.0.9"
+  "releasePage": "https://github.com/LinLin850318/youguest-release/releases"
 }

@@ -109,7 +109,7 @@ object PerfProbe {
             val builder = ProcessBuilder(
                 listOf(exe.absolutePath) +
                     ProotRuntime.command(root, engine = engine, link2symlink = false) +
-                    listOf("/bin/sh", "-c", script)
+                    ProotRuntime.shellArgv(script, engine)
             )
             builder.environment().putAll(ProotRuntime.environment(engine = engine))
             builder.redirectErrorStream(true)
@@ -129,7 +129,7 @@ object PerfProbe {
             val builder = ProcessBuilder(
                 listOf(exe.absolutePath) +
                     ProotRuntime.command(root, engine = engine, link2symlink = false) +
-                    listOf("/bin/sh", "-c", script)
+                    ProotRuntime.shellArgv(script, engine)
             )
             builder.environment().putAll(ProotRuntime.environment(seccomp))
             builder.redirectErrorStream(true)

@@ -72,10 +72,14 @@ class ShellSession(
     private val queued = ArrayDeque<String>()
 
     fun start() {
+        ProotRuntime.prepareGuestRoot(root)
         if (_running.value) return
+        // 先让内置 busybox 接管（它从 APK 的 nativeLibraryDir 执行，一定跑得起来），
+        // 由它把客机的 /bin/sh 修好再 exec 过去。客机 shell 坏掉时不再整条会话报废。
+        val tail = ProotRuntime.bootstrapArgv(engine).ifEmpty { listOf("/bin/sh") }
         val builder = ProcessBuilder(
             listOf(exe.absolutePath) + ProotRuntime.command(root, extraBinds = extraBinds, shareDir = shareDir, engine = engine) +
-                listOf("/bin/sh")
+                tail
         )
         builder.environment().putAll(ProotRuntime.environment(engine = engine))
         builder.redirectErrorStream(true)
@@ -127,7 +131,11 @@ class ShellSession(
             if (!everReady) {
                 // 一次握手都没成功，这就是"点了没反应"：把最后几行（通常正是 proot 的报错）
                 // 拼成一句人话挂到 failure 上。
-                val tail = _lines.value.takeLast(6).joinToString(" ⏎ ") { it.text }.take(320)
+                // 优先抓 proot 自己那一行（`proot error: execve(...): ...`）——它才是根因；
+                // 后面那串 "possible causes" 只是通用帮助，全抓过来会把首行挤掉。
+                val all = _lines.value.map { it.text.trim() }.filter { it.isNotEmpty() }
+                val key = all.lastOrNull { it.contains("proot error") }
+                val tail = (key ?: all.takeLast(4).joinToString(" ⏎ ")).take(360)
                 _failure.value = "客机没起来（退出码 $code）" + if (tail.isBlank()) "" else "：$tail"
             }
             append(Line("—— 客机会话已结束（退出码 $code）", Kind.NOTE))

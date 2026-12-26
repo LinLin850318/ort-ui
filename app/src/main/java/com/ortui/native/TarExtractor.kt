@@ -102,12 +102,14 @@ object TarExtractor {
                         runCatching { Os.symlink(nameOfLink(header), dest.absolutePath) }
                     }
                     '1' -> {
-                        // 硬链接：目标可能还没解开，退化成复制（真硬链接要 root 才能建普通文件链接）。
+                        // 硬链接：目标可能还没解开，退化成复制（真硬链接要建普通文件链接需要 root）。
+                        // 复制**必须带权限**：Alpine 的 /bin/sh 就是 /bin/busybox 的硬链接，
+                        // 复制出来的副本默认 0644，PRoot 一 exec 就是 "Permission denied"——
+                        // 整套系统"装上了但按什么都没反应"就是从这里来的。
                         dest.parentFile?.mkdirs()
                         val source = File(target, nameOfLink(header).trimStart('.', '/'))
-                        if (!runCatching { source.copyTo(dest, overwrite = true) }.isSuccess) {
-                            pendingLinks += source to dest
-                        }
+                        val copied = runCatching { copyWithMode(source, dest) }.isSuccess
+                        if (!copied) pendingLinks += source to dest
                         skipPadding(stream, size)
                         continue
                     }
@@ -128,8 +130,12 @@ object TarExtractor {
             skipPadding(stream, size)
         }
         pendingLinks.forEach { (source, dest) ->
-            if (!dest.exists()) runCatching { source.copyTo(dest, overwrite = true) }
+            if (!dest.exists()) runCatching { copyWithMode(source, dest) }
         }
+        // 兜底：把 bin/sbin/usr/bin/usr/sbin 里的 ELF 一律补回 0755。
+        // 丢执行位的路径不止硬链一条（老版本解包、导入的第三方 rootfs、Android 存储层），
+        // 这是最后一道保险，代价是几百次 stat。
+        runCatching { fixExecBits(target) }
         if (!sawEnd) {
             throw java.io.IOException("tar 包不完整：没有结束块（下载被截断，已解出 $count 个文件）")
         }
@@ -153,6 +159,41 @@ object TarExtractor {
         skipPadding(stream, size)
         return true
     }
+
+    /** 复制并继承源文件权限；源和目标都是 0755 的二进制才可能被执行。 */
+    private fun copyWithMode(source: File, dest: File) {
+        source.copyTo(dest, overwrite = true)
+        val mode = runCatching { Os.stat(source.absolutePath).st_mode and 0x1FF }.getOrDefault(0)
+        runCatching { Os.chmod(dest.absolutePath, if (mode == 0) 0x1ED else mode) }
+    }
+
+    private val EXEC_DIRS = listOf("bin", "sbin", "usr/bin", "usr/sbin", "lib", "usr/lib", "usr/local/bin", "usr/local/sbin")
+
+    /** 把可执行目录里的 ELF 补成 0755，目录本身补成 0755。幂等。 */
+    fun fixExecBits(root: File) {
+        EXEC_DIRS.forEach { rel ->
+            val d = File(root, rel)
+            if (!d.isDirectory) return@forEach
+            runCatching { Os.chmod(d.absolutePath, 0x1ED) }
+            val kids = d.listFiles() ?: return@forEach
+            for (f in kids) {
+                if (!f.isFile) continue
+                val mode = runCatching { Os.stat(f.absolutePath).st_mode and 0x1FF }.getOrDefault(0)
+                if (mode and 0x40 != 0) continue     // 已经有属主执行位
+                if (!isElf(f)) continue
+                runCatching { Os.chmod(f.absolutePath, 0x1ED) }
+            }
+        }
+    }
+
+    private fun isElf(f: File): Boolean = runCatching {
+        f.inputStream().use { input ->
+            val head = ByteArray(4)
+            if (input.read(head) != 4) return@runCatching false
+            head[0] == 0x7f.toByte() && head[1] == 'E'.code.toByte() &&
+                head[2] == 'L'.code.toByte() && head[3] == 'F'.code.toByte()
+        }
+    }.getOrDefault(false)
 
     private fun parsePaxPath(bytes: ByteArray): String? {
         val text = bytes.toString(Charsets.UTF_8)

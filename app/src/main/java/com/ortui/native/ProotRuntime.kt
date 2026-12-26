@@ -2,6 +2,7 @@
 package com.ortui.native
 
 import android.content.Context
+import com.ortui.data.CrashGuard
 import java.io.File
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
@@ -54,12 +55,183 @@ object ProotRuntime {
         }
     }
 
+    private const val YG_SHELL = "/ygsh/busybox"
+    private const val YG_SHELL_LIB = "libygsh.so"
+
+    /** 内置静态 shell（busybox，musl 静态 aarch64），由 [OrtApp] 启动时指过来。 */
+    @Volatile
+    var shellBinary: File? = null
+
+    /**
+     * 内置 shell 的自证结果，自检页直接显示。
+     *
+     * 这一条是"文件不可执行"和"proot 进不去"的分界线：宿主侧 exec 成功、proot 里失败，
+     * 问题在内核/proot 侧；两边都失败才是文件权限。
+     */
+    @Volatile
+    var shellProbe: String = "还没测"
+
+    /** 进客机执行一段脚本的 argv：优先内置 busybox，实在没有才退回客机 /bin/sh。 */
+    fun shellArgv(script: String, engine: File? = null): List<String> =
+        // 有指令转换引擎时（x86_64 客机 + Box64），必须是**客机自己的** /bin/sh：
+        // Box64 只认 x86_64 ELF，把 arm64 的内置 busybox 喂给它只会 "not an x86 binary"。
+        if (engine != null) listOf("/bin/sh", "-c", script)
+        else if (shellBinary?.isFile == true) listOf(YG_SHELL, "sh", "-c", script)
+        else listOf("/bin/sh", "-c", script)
+
+    /**
+     * 进客机时执行什么。
+     *
+     * 不再直接 exec 客机的 `/bin/sh`。Ubuntu/Debian 的 `/bin` 是 `/usr/bin` 的符号链接、
+     * Alpine 的 `/bin/sh` 是 `/bin/busybox` 的链接，只要中间任何一环丢了执行位或者链接
+     * 没解出来，PRoot 就只有一句 `execve("/usr/bin/sh"): Permission denied`，
+     * 整套系统"装上了但什么都跑不了"。内置 busybox 是从 APK 的 nativeLibraryDir 直接
+     * exec 的（Android 保证那里可执行），所以这一层永远能进去；进去之后再把客机的
+     * `/bin/sh` 修好交回去。
+     */
+    fun launchArgv(): List<String> =
+        if (shellBinary?.isFile == true) listOf(YG_SHELL, "sh") else listOf("/bin/sh")
+
+    /**
+     * 用内置 busybox 当引导：把客机里常见的 shell 执行位摆正，能修好就 exec 真 shell，
+     * 修不好就留在 busybox 里（至少终端和 yg 工具是可用的，不会整个卡死）。
+     */
+    private val BOOTSTRAP = """
+        for s in /bin/sh /usr/bin/sh /bin/bash /usr/bin/bash /bin/dash /usr/bin/dash /bin/ash /usr/bin/ash; do
+          if [ -x "${'$'}s" ]; then exec "${'$'}s"; fi
+        done
+        if [ -f /bin/busybox ] && [ ! -x /bin/busybox ]; then chmod 0755 /bin/busybox 2>/dev/null; fi
+        if [ ! -e /bin/sh ] && [ -x /bin/busybox ]; then ln -sf /bin/busybox /bin/sh 2>/dev/null; fi
+        if [ -x /bin/sh ]; then exec /bin/sh; fi
+        if [ -x /usr/bin/sh ]; then exec /usr/bin/sh; fi
+        exec /ygsh/busybox sh
+    """.trimIndent()
+
+    /** 引导用的 argv（busybox sh -c bootstrap，脚本里最后 exec 到真正的 shell）。 */
+    fun bootstrapArgv(engine: File? = null): List<String> = when {
+        engine != null -> listOf("/bin/sh")
+        shellBinary?.isFile == true -> listOf(YG_SHELL, "sh", "-c", BOOTSTRAP)
+        else -> emptyList()
+    }
+
+    /** 内置 shell 的落地副本：必须在 files 目录（app_data_file 允许 exec）。 */
+    private const val YG_SHELL_COPY = "yg/busybox"
+
+    /**
+     * 准备内置 shell，返回真正能 exec 的那个文件。
+     *
+     * 这里有一个很贵的坑：`/data/app/.../lib/arm64/libygsh.so` 是安装器解出来的 native lib，
+     * 权限是 0644 —— dlopen 不需要执行位所以能加载，但 PRoot 要 execve 它，内核直接 EACCES，
+     * 报出来就是 `proot error: execve("/ygsh/busybox"): Permission denied`，
+     * 而这句话极容易被误读成"rootfs 的 /bin/sh 坏了"。
+     *
+     * 结论是只走一条路：复制到 `files/yg/busybox` 再 chmod 0755。私有数据目录（app_data_file）
+     * 允许 exec，这也是 Termux 系应用放自带二进制的标准位置；nativeLibraryDir 只作为兜底。
+     */
+    fun prepareShell(context: Context): File? {
+        val src = File(context.applicationInfo.nativeLibraryDir, YG_SHELL_LIB).takeIf { it.isFile }
+        if (src == null) {
+            shellBinary = null
+            shellProbe = "APK 里没有 libygsh.so（打包漏了）"
+            return null
+        }
+        val dst = File(context.filesDir, YG_SHELL_COPY)
+        if (!dst.isFile || dst.length() != src.length()) {
+            runCatching {
+                dst.parentFile?.mkdirs()
+                src.inputStream().use { input -> dst.outputStream().use { out -> input.copyTo(out) } }
+            }.onFailure { CrashGuard.note(context, "guest", "内置 shell 落盘失败：${it.message}") }
+        }
+        // 两个候选位置都给上执行位，然后**用真跑一次来挑**，不看 canExecute()。
+        // canExecute 只反映 DAC 权限位，拦在 SELinux 上的那种它照样返回 true。
+        runCatching { dst.setExecutable(true, false) }
+        runCatching { src.setExecutable(true, false) }
+
+        val tried = mutableListOf<String>()
+        var picked: File? = null
+        for (cand in listOf(dst, src)) {
+            if (!cand.isFile || cand.length() <= 0) continue
+            val (ok, why) = tryExec(cand)
+            tried += "${cand.absolutePath} → $why"
+            if (ok) { picked = cand; break }
+        }
+        shellBinary = picked
+        shellProbe = if (picked != null) {
+            "宿主 exec 成功 · ${if (picked == dst) "私有目录" else "APK lib 目录"} · ${picked.length()} B"
+        } else {
+            "两条路都起不来｜" + tried.joinToString(" ｜ ")
+        }
+        if (picked == null || picked != dst) {
+            CrashGuard.note(context, "guest", "内置 shell 自测：$shellProbe")
+        }
+        return shellBinary
+    }
+
+    /** 真跑一次 `busybox true`：返回 (是否成功, 一句原因)。 */
+    private fun tryExec(file: File): Pair<Boolean, String> = runCatching {
+        val p = ProcessBuilder(file.absolutePath, "true").redirectErrorStream(true).start()
+        val text = p.inputStream.bufferedReader().readText().trim()
+        val done = p.waitFor(6, TimeUnit.SECONDS)
+        if (!done) {
+            p.destroyForcibly()
+            false to "超时"
+        } else if (p.exitValue() == 0) {
+            true to "exit=0"
+        } else {
+            false to ("exit=${p.exitValue()}" + if (text.isBlank()) "" else " · $text")
+        }
+    }.getOrElse { false to ("${it.javaClass.simpleName}: ${it.message ?: ""}") }
+
     fun binary(context: Context): File? =
         File(context.applicationInfo.nativeLibraryDir, BINARY_NAME).takeIf { it.isFile }
 
     fun isAvailable(context: Context): Boolean = binary(context)?.let {
         it.canExecute() || runCatching { it.setExecutable(true) }.getOrDefault(false)
     } == true
+
+    /** 上次摆执行位的时间：同一套 rootfs 十分钟内不重复 walk（几十万文件很贵）。 */
+    private val execFixedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * 把 rootfs 里 ELF 的执行位摆正。
+     *
+     * 离开客机 shell 做这件事是关键：`execve("/bin/sh"): Permission denied` 的时候，
+     * 客机里根本没有能用的命令去 chmod。宿主端改权限不需要客机配合。
+     */
+    /**
+     * 把内置 busybox 真正写进 rootfs 的 /ygsh/busybox。
+     *
+     * 只靠 `-b <源>:/ygsh/busybox` 单文件绑定是不够的：PRoot 的路径翻译在"目标已存在"
+     * 时会落到 rootfs 里的那个占位空文件上，execve 一个 0644 的空文件就是
+     * `proot error: execve("/ygsh/busybox"): Permission denied` —— 看起来像权限问题，
+     * 其实是"执行了个空壳"。所以直接把真文件放进去，bind 只当冗余。
+     */
+    fun installBuiltinShell(root: File) {
+        val src = shellBinary ?: return
+        runCatching {
+            val dir = File(root, "ygsh").apply { mkdirs() }
+            val dst = File(dir, "busybox")
+            if (!dst.isFile || dst.length() != src.length() || !dst.canExecute()) {
+                src.inputStream().use { input -> dst.outputStream().use { out -> input.copyTo(out) } }
+                dst.setExecutable(true, false)
+            }
+        }
+    }
+
+    /** 进客机前的准备：绑定目标目录、执行位、DNS。已经在的解包流程里做过，这里兜旧系统。 */
+    fun prepareGuestRoot(root: File) {
+        installBuiltinShell(root)
+        ensureExecBits(root)
+        ensureDns(root)
+    }
+
+    fun ensureExecBits(root: File) {
+        val now = System.currentTimeMillis()
+        val last = execFixedAt[root.absolutePath] ?: 0L
+        if (now - last < 10 * 60_000L) return
+        execFixedAt[root.absolutePath] = now
+        runCatching { TarExtractor.fixExecBits(root) }
+    }
 
     fun logDir(context: Context): File = File(context.filesDir, "logs").apply { mkdirs() }
 
@@ -225,7 +397,7 @@ object ProotRuntime {
     fun command(
         root: File,
         extraBinds: List<String> = emptyList(),
-        workDir: String = "/root",
+        workDir: String = "/",
         shareDir: File? = null,
         engine: File? = null,
         link2symlink: Boolean = true
@@ -249,6 +421,8 @@ object ProotRuntime {
             "-b", "/dev/null:/dev/null",
             "-w", workDir
         )
+        // 内置 shell 绑进客机 /yg-sh：客机自己的 /bin/sh 坏不坏都能进去。
+        shellBinary?.takeIf { it.isFile }?.let { base += listOf("-b", "${it.absolutePath}:$YG_SHELL") }
         // --link2symlink 只在"安装/写入"阶段需要（dpkg/rpm 会在同一文件系统里做硬链接，
         // 有些环境下内核不允许，PRoot 用符号链接兜住）。跑起来之后它只会让 link/rename
         // 多走一次改写，所以在运行期关掉。
@@ -284,7 +458,10 @@ object ProotRuntime {
         // PRoot 的 seccomp 快路径：开着能少走一部分 ptrace 往返，但在少数内核/安全模块上装过滤器
         // 会被拒（表现是 SIGSYS 或直接退出）。这里只是"按当前结论设置"，结论本身来自 PerfProbe
         // 在真机上跑出来的结果，见 PerfProfile。
-        if (!seccomp) env["PROOT_NO_SECCOMP"] = "1"
+        // 无条件关掉 PRoot 的 seccomp 加速：Android 的内核对应用进程装 seccomp 过滤器限制很死，
+        // 一旦 prctl(PR_SET_SECCOMP) 被拒，proot 表现成"一启动就退出、没有任何输出"——
+        // 这是最难查的一类失败（没有报错可看）。少一层 ptrace 往返换"一定能起来"，值。
+        env["PROOT_NO_SECCOMP"] = "1"
         if (EngineStore.isBox64(engine)) env.putAll(box64Env())
         tmpDir?.let {
             runCatching { it.mkdirs() }
@@ -324,6 +501,33 @@ object ProotRuntime {
     )
 
     /** 一次性命令：用于自检和"跑一条就走"的场景。 */
+    /**
+     * 每次启动客机前补一次 DNS。
+     *
+     * OCI 镜像里的 /etc/resolv.conf 是 Docker 运行时的占位：ubuntu / fedora / rocky / opensuse
+     * 的官方镜像里是**空文件**，kali 是 169.254.169.254，deepin 系是 WSL 的 10.255.255.254。
+     * 装完软件、跑过升级之后，resolvconf/dhcp 脚本还可能把它清空。没有 nameserver 时，
+     * 客机里 apt/dnf 全是 "Temporary failure resolving"，用户看到的就是"一直下载中"。
+     *
+     * 只在"一个 nameserver 都没有"时写：已经能用的 DNS 不覆盖，商业系统自带的内网
+     * DNS 也不会被动。
+     */
+    fun ensureDns(root: File) {
+        runCatching {
+            val f = File(root, "etc/resolv.conf")
+            val text = if (f.isFile) f.readText() else ""
+            if (text.lineSequence().any { it.trim().startsWith("nameserver") && it.trim().length > 10 }) return
+            f.parentFile?.mkdirs()
+            val fallback = File(root, "etc/yg-dns")
+            val body = if (fallback.isFile && fallback.readText().contains("nameserver")) {
+                fallback.readText()
+            } else {
+                "nameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 1.1.1.1\n"
+            }
+            f.writeText(body)
+        }
+    }
+
     fun runOnce(
         context: Context,
         root: File,
@@ -334,12 +538,15 @@ object ProotRuntime {
         link2symlink: Boolean = true
     ): Result<String> =
         runCatching {
+            ensureExecBits(root)
+            ensureDns(root)
+            installBuiltinShell(root)
             val exe = binary(context) ?: error("APK 里没有 libproot.so")
             val run = exec(
                 context = context,
                 exe = exe,
                 args = command(root, engine = engine, link2symlink = link2symlink) +
-                    listOf("/bin/sh", "-c", script),
+                    shellArgv(script, engine),
                 env = environment(seccomp, engine),
                 timeoutMs = timeoutMs,
                 tag = "once"
@@ -359,10 +566,13 @@ object ProotRuntime {
         engine: File? = null,
         seccomp: Boolean = PerfProfile.seccomp
     ): String = runCatching {
+        ensureExecBits(root)
+        ensureDns(root)
+        installBuiltinShell(root)
         val builder = ProcessBuilder(
             listOf(exe.absolutePath) +
                 command(root, engine = engine, link2symlink = false) +
-                listOf("/bin/sh", "-c", script)
+                shellArgv(script, engine)
         )
         builder.environment().putAll(environment(seccomp, engine))
         builder.redirectErrorStream(true)

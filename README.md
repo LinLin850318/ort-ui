@@ -1,85 +1,130 @@
 # YouGuest
 
-Android 上的 **Linux 用户空间**：同构 arm64，本机 CPU 直接执行，没有指令翻译、没有虚拟显卡、没有开机自检。
+Android 上的 **PC 用户空间**：一部 arm64 手机里跑一套完整的 **x86_64 Ubuntu 24.04 桌面**，离线、随包装好、点一下就开机。
 
-不是虚拟机。`arm64` 的手机跑 `arm64` 的 rootfs，PRoot 只把 `/usr/...` 这类路径重映射到应用私有目录，内核照常调度本机指令——所以点一下就是提示符，`apk add`、`gcc`、`python3`、`nginx` 都是原生速度。
+不是虚拟机，没有 KVM，也没有把整个 QEMU 塞进来。执行层只有两个静态二进制：`libproot.so`（路径重映射）
+和 `libbox64.so`（x86_64 → arm64 动态重编译）。PRoot 把客机的 `/usr`、`/etc` 折进应用私有目录，
+Box64 用**自己的加载器 mmap** 把客机里的 x86_64 程序读进来翻译执行——全程不需要 `execve` 一个
+x86 文件，也就绕开了 Android 对应用目录执行的拦截。
 
-界面：Jetpack Compose + [COUI-Kit](https://github.com/ItosEO/COUI-Kit) 17.0.0，深色科技感主题 + 薄荷绿强调色。五个页签：**桌面 / 终端 / 系统 / 宿主 / 兼容**。
+界面：Jetpack Compose + Material 3，深色科技感 + 薄荷绿强调色，底栏是液态玻璃胶囊（MoYun 工具箱同款）。
+五个页签：**系统 / 应用 / 桌面 / 终端 / 设置**。
 
-桌面不是画面转发，是**自己写的一整套显示链路**：客机里 Xvfb 出画面 → x11vnc 按 `zrle/hextile/copyrect/raw` 编码 → 应用里自研 RFB 客户端解成 Bitmap 直接画 → 手指与键盘按同一协议回送。没有 QEMU、没有 noVNC、没有 WebView 壳。
+桌面不是画面转发，是**自己写的一整套显示链路**：客机里 Xvfb 出画面 → x11vnc 按 `zrle/hextile/copyrect/raw`
+编码 → 应用里自研 RFB 客户端解成 Bitmap 直接画 → 手指与键盘按同一协议回送。没有 QEMU、没有 noVNC、没有 WebView 壳。
 
-## 为什么不用 QEMU
+## 为什么客机从 arm64 换成了 x86_64
 
-手机没有 KVM，QEMU 只能走 TCG：每条客机指令先翻译成宿主指令（几十倍开销），画面还要经 VNC 编码再解回来，中间任一环出问题就是黑屏，或卡在某个百分比。这条路在 Android 上能跑通，但"能跑"和"好用"是两件事。
+原本的设计是"同构最省"：arm64 手机跑 arm64 rootfs，本机 CPU 直接执行，零翻译。理论上更快，
+在这台机器上（Android 17 / 内核 6.1.157）却是**零可用**。真机自检给出的原文是：
 
-换掉整条执行层之后，剩下的只有三样东西：一个静态 PRoot、一套 Alpine rootfs、一条常驻 shell。
+```
+/data/user/0/com.ortui.vm/files/yg/busybox        → exit=159   ← 128+31，SIGSYS
+/data/app/~~dVoJ.../lib/arm64/libygsh.so          → exit=127 · applet not found
+```
+
+第一行是判决书：`exit=159` 不是"没有执行权限"（那是 13），而是进程**刚起来就被 seccomp 打死**。
+targetSdk 降到 28 的兼容域在这台机器上已经不生效，任何从应用私有目录 `execve` 的客机程序都这样死，
+换权限、换路径、换解包器都救不回来。第二行反而给出了出口：`applet not found` 是 busybox **自己在说话**
+——它跑起来了，只是 `argv[0]` 叫 `libygsh.so`，说明 **`/data/app/.../lib/arm64/` 下的执行是允许的**。
+
+PRoot 和 Box64 正好都住在那里。所以客机换成 x86_64 + Box64：翻译的代价换来一条真能起机的路。
+代价也写在明处：x86 程序要过一层 JIT，比原生慢一截；换来的是"点一下真能看到桌面"。
 
 ## 架构
 
 | 层 | 实现 | 说明 |
 | --- | --- | --- |
-| 执行 | `jniLibs/arm64-v8a/libproot.so` | PRoot 5.5.0 静态 aarch64，1.0 MB，随包分发 |
-| 根文件系统 | `assets/native/alpine-minirootfs.tgz` + 在线发行版 | 内置 Alpine 3.20.3（3.9 MB）；也可一键装 Ubuntu 24.04 LTS（阿里云 30 MB）、Arch Linux ARM（中科大） |
-| 解包 | `native/TarExtractor` | 自写 ustar / GNU 长名解析 + GZIP；符号链接真建（`/bin/sh → busybox` 必须）、权限位照搬、硬链接延后补 |
-| 运行时 | `native/ProotRuntime` | `-r root -0 --link2symlink -b /dev -b /proc -b /sys -w /root`，`PROOT_NO_SECCOMP=1` 防国产内核 SIGSYS |
-| 会话 | `native/ShellSession` | 常驻 `/bin/sh`；就绪握手后才灌命令，多行命令包成块，每条回传退出码与 cwd，支持中断/重启 |
+| 路径重映射 | `jniLibs/arm64-v8a/libproot.so` | PRoot 5.1.107-youguest 静态 aarch64，728 KB；住 `lib/` 目录，exec 不被拦 |
+| 指令转换 | `jniLibs/arm64-v8a/libbox64.so` | Box64 静态 aarch64，22.5 MB；`proot -q` 前缀到每次 exec，自带 x86_64 加载器 |
+| 根文件系统 | `assets/native/alpine-minirootfs.tgz`（文件名沿用，内容为 Ubuntu 24.04 amd64 桌面） | 内置 88 MB gz / 解开 235 MB：Xvfb + x11vnc + IceWM + xterm + DejaVu 字体 + ca-certificates，**离线可开机** |
+| 其他发行版 | `native/RootfsStore` | Debian / Kali / Fedora / openSUSE / Rocky / Arch / 国产发行版，在线装、事务式 |
+| 解包 | `native/TarExtractor` | 自写 ustar / GNU 长名解析 + GZIP；符号链接真建、权限位照搬、硬链接延后补 |
+| 运行时 | `native/ProotRuntime` | `-r root -0 --link2symlink -b /dev -b /proc -b /sys -w /root`，`PROOT_NO_SECCOMP=1` |
+| 会话 | `native/ShellSession` | 常驻 shell：有引擎时用**客机自己的** `/bin/sh`，无引擎时才用内置 arm64 busybox |
 | 保活 | `native/GuestSessionService` | specialUse 前台服务 + `PARTIAL_WAKE_LOCK`，切走不被系统冻住 |
 | 宿主直通 | `host/HostBridge` | 本地 HTTP（只监听 `127.0.0.1`），客机里 `yg` 或 `curl` 直接读电量、定位、传感器、剪贴板、装了什么应用、调音量、发通知、震动、开网址 |
 | 画面 | `native/RfbClient` | 自研 RFB 3.8 客户端：None 认证、32bpp ARGB、**ZRLE**/Hextile/Raw/CopyRect/DesktopSize、双向剪贴板、指针与键盘注入 |
-| 桌面 | `native/GuestScripts` → 客机 `/usr/local/bin/yg-desktop` | `install [light\|full]` 按 apk/apt/pacman 自适应装 Xvfb + x11vnc + 窗口管理器；`start <分辨率> <dpi>` 起桌面；`restart`/`status`/`logs` |
+| 桌面 | `native/GuestScripts` → 客机 `/usr/local/bin/yg-desktop` | `install` 先查图形栈是否已在（内置版直接跳过下载），`start <分辨率> <dpi>` 起桌面，`restart`/`status`/`logs` |
 | 安装 | `native/RootfsStore` | 事务式：解到 `.staging-*`，验过 `/bin/sh` 才原子换上；失败只删半成品，原系统不动 |
-| 体检 | `native/GuestDiagnostics` | 进客机跑一条脚本，17 项真值（指令集、/tmp 可写、包管理器、软件源、DNS、桥往返、桌面三件套）并给修复动作 |
+| 体检 | `native/GuestDiagnostics` | 进客机跑一条脚本，逐项真值（指令集、/tmp 可写、包管理器、软件源、DNS、桥往返、桌面三件套）并给修复动作 |
 | 日志 | `data/CrashGuard` | 未捕获异常落盘；事件日志；一键导出到系统「下载」目录 |
 
 客机与 App 共用同一网络栈，所以 `127.0.0.1:7801` 在两边是同一个地方——不需要网关地址、不需要 9p、不需要装驱动。
 
 ## 宿主能给的
 
-`/v1/health`（客机里的 `yg ping` 打这个，回 JSON 就说明整条链路通了）、`/v1/host`、`/v1/battery`、`/v1/network`、`/v1/sensors`、`/v1/location`、`/v1/permissions`、`/v1/mapping`、`/v1/clipboard`、`/v1/notify`、`/v1/files`、`/v1/file`。每条都要带 `?token=`，token 每次启动重新生成，显示在"宿主"页。
+`/v1/health`（客机里的 `yg ping` 打这个，回 JSON 就说明整条链路通了）、`/v1/host`、`/v1/battery`、
+`/v1/network`、`/v1/sensors`、`/v1/location`、`/v1/permissions`、`/v1/mapping`、`/v1/clipboard`、
+`/v1/notify`、`/v1/files`、`/v1/file`。每条都要带 `?token=`，token 每次启动重新生成，显示在「宿主」页。
 
 客机里预装了 `yg`，不用记 token：
 
 ```sh
-yg battery                 # 电量
-yg clip 你好               # 写进手机剪贴板
+yg battery                    # 电量
+yg clip 你好                  # 写进手机剪贴板
 yg notify 构建完成 用时 3 分钟
-yg open https://example.com   # 用手机浏览器打开
-yg ls inbox                # 看互传目录
-yg put ./a.txt inbox/      # 把文件放进手机
-```
-
-也可以直接 curl：
-
-```sh
-curl 'http://127.0.0.1:7801/v1/battery?token=<token>'
-curl -X POST -d 'text=hi' 'http://127.0.0.1:7801/v1/clipboard?token=<token>'
-curl -T ./a.txt 'http://127.0.0.1:7801/v1/file?path=inbox/a.txt&token=<token>'
+yg open https://example.com    # 用手机浏览器打开
+yg ls inbox                   # 看互传目录
+yg put ./a.txt inbox/         # 把文件放进手机
 ```
 
 共享目录 `files/share` 用 `-b` 绑到客机 `/mnt/share`，直接 `ls /mnt/share`。
 
 ## 边界
 
-- 只跑 **arm64 Linux**。x86 的 Windows 整机需要另一条路（box64 + Wine 跑单个应用），不属于这一版。
-- 图形桌面靠客机里的 Xvfb + x11vnc（在「桌面」页一键装，装在客机内部，不进 APK）。
+- 真机验证的只有一台：Android 17 / 内核 6.1.157 / arm64。别的机型上 seccomp 策略可能更松，arm64 客机
+  或许能直接跑，但代码里不再为此冒险——一律走引擎路线。
+- x86_64 桌面是**翻译执行**。能开机、能开窗、能操作，但不要拿它跑编译或视频，那是另一个量级。
+- 内置的是 Ubuntu 24.04 amd64 **桌面最小集**（Xvfb + x11vnc + IceWM + xterm），不是 GNOME。
 - 进程与网络和 App 共享、文件系统视图隔离——这是 PRoot 的语义，不是容器级隔离。
+- Windows 10/11 整机不在这一版：那是 QEMU 整机虚拟化，用户已明确不要。Windows 应用走 Wine 前缀（`兼容` 链路）。
 
 ## 构建
 
 ```sh
-./gradlew :app:assembleRelease
+./gradlew :app:assembleRelease --offline -g /path/to/gradle-home
 ```
 
-需要 JDK 17+、Android SDK（compileSdk 37 / minSdk 31）。签名口令从 `local.properties` 读，仓库不含密钥。
+需要 JDK 17+、Android SDK（compileSdk 37 / minSdk 28 / targetSdk 28）。签名口令从 `local.properties` 读，仓库不含密钥。
 
 ## 许可
 
 - 应用本体：**AGPL-3.0-or-later**（`LICENSE`）
 - PRoot：**GPL-2.0-or-later**（静态构建源码 <https://github.com/ysdragon/proot-static>，上游 <https://proot.gitlab.io/proot/>）
-- Alpine Linux 及其软件包：各自许可，镜像内 `/usr/share/licenses`
+- Box64：**MIT**（<https://github.com/ptitSeb/box64>）
+- Ubuntu 24.04 及其软件包：各自许可，镜像内 `/usr/share/doc/*/copyright`
 - 第三方组件与来源披露：`NOTICE.md`
 
 公开仓库：<https://github.com/LinLin850318/ort-ui> ｜ <https://gitee.com/Xie-2010/ort-ui>
+更新服务：<https://github.com/LinLin850318/youguest-release> ｜ <https://gitee.com/Xie-2010/MoYun-UpdateService>
+
+## vc164–vc173：从"装得上"到"第一次真能起客机"
+
+这一段是整个项目的分水岭，写清楚它值得占一节。
+
+**vc164**：客机里 `yg` 工具把包管理器写死成 `apk`，在 Ubuntu/Debian/Fedora 上一律报"装不上 curl，检查网络"。
+加 `pkg_install_quiet()` 按 `apk / apt-get / pacman / dnf / zypper` 分派，`yg turbo` 同步。
+
+**vc165**：「宿主」页与真机对齐，多发行版安装、桌面三件套、桥往返全部在真机走通一遍。
+
+**vc166–vc171：连续四版在同一个假设上打转。**
+假设是"targetSdk 29+ 禁止 exec 应用 home 目录，降到 28 就好"。于是：targetSdk 37 → 28；
+内置静态 busybox 真写进 rootfs 再复制到 `files/yg/busybox`；加宿主侧 exec 自测；甚至把自测原文
+直接显示在首页红条上。四版都装上了，四版都起不了客机。
+
+**vc171 的首页红条给了判决书**（原文见上一节）：`exit=159 = SIGSYS`。私有目录这条路是内核层面封死的，
+不是权限位问题——`canExecute()` 返回 true 也没用，SELinux/seccomp 拦掉时它照样说是。
+
+**vc172：换架构。** 客机改成 x86_64 Ubuntu 24.04 + Box64，内置 88 MB 桌面 rootfs（解开 235 MB）。
+Box64 用 mmap 读客机的 x86_64 程序，不需要 execve 私有目录任何文件。这套镜像在本机 x86 proot 里
+实跑过：`Xvfb :7` + `icewm-session` + `x11vnc -rfbport 5907`，宿主侧探测 5907 OPEN。
+
+**vc173：修掉换架构后必然踩的两个坑。**
+一是 `shellArgv()` 还在返回 arm64 的 `/ygsh/busybox`，而 Box64 只认 x86_64 ELF，把 arm64 busybox
+喂给它只会 `not an x86 binary`；改为有引擎时一律用客机自己的 `/bin/sh`。
+二是首页红条在"arm64 死、x86 活"的情况下仍然报红；改为只要 APK 带 `libbox64.so` 就不报，
+红条只在两条路都没了时出现。
 
 ## 0.0.1 (vc140) 这一轮修了什么
 

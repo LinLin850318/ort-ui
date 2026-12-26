@@ -3,6 +3,7 @@ package com.ortui.ui.kit
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -68,7 +69,8 @@ fun Screen(
     LazyColumn(
         state = state,
         modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+        // 底部 100dp 是给浮起的胶囊底栏让位：底栏不占布局，是 overlay。
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 100.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         content = content
     )
@@ -80,16 +82,15 @@ fun SectionTitle(text: String, hint: String? = null) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 2.dp),
+            .padding(start = 2.dp, top = 18.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text,
             style = TextStyle(
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.2.sp
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
             )
         )
         if (hint != null) {
@@ -111,17 +112,26 @@ fun Panel(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(20.dp)
     val colors = CardDefaults.cardColors(
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
     )
+    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
     if (onClick == null) {
-        Card(modifier = modifier.fillMaxWidth(), shape = shape, colors = colors) {
-            Column(Modifier.padding(14.dp), content = content)
+        Card(modifier = modifier.fillMaxWidth(), shape = shape, colors = colors, border = border) {
+            Column(
+                Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                content = content
+            )
         }
     } else {
-        Card(onClick = onClick, modifier = modifier.fillMaxWidth(), shape = shape, colors = colors) {
-            Column(Modifier.padding(14.dp), content = content)
+        Card(onClick = onClick, modifier = modifier.fillMaxWidth(), shape = shape, colors = colors, border = border) {
+            Column(
+                Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                content = content
+            )
         }
     }
 }
@@ -135,22 +145,23 @@ fun HeroCard(
     val scheme = MaterialTheme.colorScheme
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        border = BorderStroke(1.dp, scheme.primary.copy(alpha = 0.18f))
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .background(
-                    Brush.linearGradient(
+                    Brush.verticalGradient(
                         listOf(
-                            scheme.primaryContainer,
-                            scheme.tertiaryContainer.copy(alpha = 0.75f),
-                            scheme.primaryContainer.copy(alpha = 0.9f)
+                            scheme.primaryContainer.copy(alpha = 0.92f),
+                            scheme.primaryContainer.copy(alpha = 0.55f)
                         )
                     )
                 )
-                .padding(18.dp),
+                .padding(horizontal = 16.dp, vertical = 15.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             content = content
         )
     }
@@ -253,19 +264,23 @@ fun SettingRow(
 /** 键值行：等宽显示，值可以长换行。 */
 @Composable
 fun KeyValue(key: String, value: String, mono: Boolean = false) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Text(
             key,
-            modifier = Modifier.width(88.dp),
-            style = TextStyle(color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.5.sp)
+            modifier = Modifier.weight(0.9f),
+            style = TextStyle(color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.5.sp)
         )
         Text(
             value.ifBlank { "—" },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1.3f),
             style = TextStyle(
                 color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                fontWeight = FontWeight.Medium,
                 fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default
             )
         )
@@ -346,13 +361,13 @@ fun FilterRow(
         options.forEachIndexed { index, label ->
             val active = index == selected
             val bg by animateColorAsState(
-                targetValue = if (active) scheme.primary else scheme.surfaceContainerHigh,
-                animationSpec = spring(dampingRatio = 0.7f, stiffness = 900f),
+                targetValue = if (active) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                animationSpec = spring(dampingRatio = 0.75f, stiffness = 700f),
                 label = "chip-bg"
             )
             val fg by animateColorAsState(
-                targetValue = if (active) scheme.onPrimary else scheme.onSurfaceVariant,
-                animationSpec = spring(dampingRatio = 0.8f, stiffness = 900f),
+                targetValue = if (active) scheme.primary else scheme.onSurfaceVariant,
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = 700f),
                 label = "chip-fg"
             )
             Surface(
@@ -362,10 +377,10 @@ fun FilterRow(
             ) {
                 Text(
                     label,
-                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     style = TextStyle(
                         color = fg,
-                        fontSize = 12.5.sp,
+                        fontSize = 13.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                     )
                 )
@@ -384,8 +399,8 @@ fun LogPane(
     val shown = lines.takeLast(maxLines)
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        shape = RoundedCornerShape(12.dp)
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(14.dp)
     ) {
         Column(Modifier.padding(10.dp)) {
             if (shown.isEmpty()) {
