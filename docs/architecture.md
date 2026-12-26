@@ -10,19 +10,33 @@
 
 三层叠加的结果就是"开机几分钟""卡在 22%""黑屏"。这不是调参能解决的，是路线本身的问题。
 
-## 现在的做法
+## 现在的做法：arm64 宿主 + x86_64 客机 + Box64
 
-客机与宿主**同为 arm64**，于是不需要翻译：
+最初的方案是"同构最省"：客机与宿主同为 arm64，PRoot 只重映射路径，指令由本机 CPU 直接执行。
+这条路在这台真机（Android 17 / 内核 6.1.157）上被内核判死：
+
+```
+files/yg/busybox        → exit=159              128+31，SIGSYS，被 seccomp 打死
+lib/arm64/libygsh.so    → exit=127 · applet not found   busybox 跑起来了，只是 argv[0] 不对
+```
+
+第二行同时给出了出口：`/data/app/.../lib/arm64/` 下的执行是允许的，PRoot 与 Box64 都住在那里。
+于是客机改成 x86_64，指令翻译交给 Box64：
 
 ```
 App 进程
- └─ PRoot（ptrace 拦截路径类 syscall）
-     ├─ /usr/bin/apk → filesDir/guest/alpine/usr/bin/apk
-     ├─ execve 时把 ELF 装进内存（不经内核 exec，所以 rootfs 内无需可执行权限）
-     └─ 指令由本机 CPU 直接执行
+ └─ PRoot（ptrace 拦截路径类 syscall，自身在 nativeLibraryDir，可 exec）
+     └─ Box64（同样在 nativeLibraryDir；proot -q 前缀到每次 exec）
+         ├─ 读 rootfs 里的 x86_64 ELF（mmap 自加载，不经内核 execve）
+         ├─ 把 x86_64 指令翻译成 arm64 块并缓存（DynaRec）
+         └─ 客机程序跑在自己的 /usr、/etc 视图里
 ```
 
-PRoot 只做三件事：把 rootfs 内的绝对路径重定向到应用私有目录、伪造 `root` 身份、绑定 `/dev` `/proc` `/sys`。没有指令翻译、没有虚拟硬件、没有 VNC。
+PRoot 只做三件事：把 rootfs 内的绝对路径重定向到应用私有目录、伪造 `root` 身份、绑定 `/dev` `/proc` `/sys`。
+Box64 只做一件事：把 x86_64 指令翻译成 arm64。没有虚拟硬件、没有 QEMU、没有系统镜像启动流程。
+
+代价与收益都明确：x86 程序要过一层 JIT，比原生慢一截；换来的是在这台机器上**真能起机**。
+内置 rootfs 是 Ubuntu 24.04 amd64 桌面最小集（Xvfb + x11vnc + IceWM + xterm），88 MB gz / 235 MB 解开，离线开机。
 
 ## 关键约束与对策
 
@@ -41,19 +55,20 @@ PRoot 只做三件事：把 rootfs 内的绝对路径重定向到应用私有目
 filesDir/
 ├── guest/
 │   ├── index.json          已安装 rootfs 索引
-│   └── alpine/             一套 rootfs（Alpine 3.20.3）
+│   └── alpine/             一套 rootfs（内置 Ubuntu 24.04 amd64，目录名沿用）
 ├── bridge/inbox|outbox     与客机互传文件
 └── share/                  绑定到客机 /mnt/share
 ```
 
 ## 自检
 
-"兼容"页给出的是实测结果，不是声明：PRoot 是否存在、能否执行、`--version` 输出、跑 `uname -m` 是否通过、`/etc/resolv.conf` 内容、各目录占用。
+「系统」页的自检给出的是实测结果，不是声明：PRoot 与 Box64 是否存在、能否执行、`--version` 输出、跑 `uname -m` 是否返回 x86_64、`/etc/resolv.conf` 内容、各目录占用。
 
 ## 已知限制
 
-- 只支持 arm64 Linux 用户空间；x86 Windows 需要 box64 + Wine，另一条路线，未实现。
-- 无图形桌面；需要的话在客机里自己装 X server 与 VNC。
+- 客机是 x86_64（经 Box64 翻译）。arm64 客机在这台机器上被 seccomp 封死，代码里不再走那条路。
+- x86_64 桌面适合开窗、看文件、跑轻量 CLI；不要指望编译或播放视频。
+- Windows 10/11 整机不在这条路线里（那是 QEMU 整机虚拟化，已明确不采用）；Windows 应用走 Wine 前缀。
 - 进程与网络和 App 共享，隔离强度低于容器。
 
 ## 图形：为什么不是转发别人的画面
@@ -74,7 +89,7 @@ filesDir/
 
 ## 客机内部件（不进 APK）
 
-「桌面」页的一键安装会在客机里执行 `yg-desktop install`，用 `apk` 装 `xorg-server-xvfb`、`x11vnc`、`xterm`、以及窗口管理器（IceWM 轻量 / Xfce4 全套，失败自动降级 fluxbox → jwm → 只有 xterm）。这些是客机里的软件，许可各自独立（x11vnc GPL-2.0、X.Org MIT、IceWM LGPL、Xfce GPL/LGPL），不随 APK 分发。
+「桌面」页的一键安装会在客机里执行 `yg-desktop install`，先查图形栈是否已在（内置版直接跳过），否则用 `apk/apt/dnf/zypper` 装 `xorg-server-xvfb`、`x11vnc`、`xterm`、以及窗口管理器（IceWM 轻量 / Xfce4 全套，失败自动降级 fluxbox → jwm → 只有 xterm）。这些是客机里的软件，许可各自独立（x11vnc GPL-2.0、X.Org MIT、IceWM LGPL、Xfce GPL/LGPL），不随 APK 分发。
 
 ## vc140：把「能跑」变成「稳定能跑」
 
